@@ -51,6 +51,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import importlib.util
+import inspect
 import json
 import logging
 import re
@@ -512,7 +513,86 @@ def _replace_messages(self: Any, args: tuple, kwargs: dict, name: str = "message
     return args, kwargs
 
 
+def _work_answer_chars(manager: Any, session_id: Any, text: str) -> Optional[int]:
+    """The answer boundary recorded by Work, or None without an exact match.
+
+    A send can time out but still run, or start before the outbox ack. Match
+    the hidden turn itself, not its delivery status. Compression can move the
+    manager to a new id while the wake is running; a new chat resets SESSION.
+    """
+    home = getattr(manager, HOME, None)
+    sessions = getattr(manager, SESSION, ())
+    if not home or not session_id or session_id not in sessions:
+        return None
+    try:
+        path = Path(home) / "conduit" / "workstreams.db"
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.25)
+        try:
+            since = time.time() - 86400
+            for target in reversed(sessions):
+                row = conn.execute("SELECT wake_answer_chars FROM outbox WHERE ref = '' AND kind = 'wake' "
+                                   "AND created_at >= ? AND target = ? AND text = ? ORDER BY created_at DESC LIMIT 1",
+                                   (since, target, text)).fetchone()
+                if row:
+                    return row[0] if type(row[0]) is int and 0 <= row[0] <= len(text) else None
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+        # Includes older registries. Never log the message or the profile path.
+        logger.debug("conduit_push: can't check a Work wake for memory (%s)", type(error).__name__)
+    return None
+
+
+def _work_sync(manager: Any, args: tuple, kwargs: dict, accepts_author: bool) -> tuple:
+    """Give only the memory provider a bot author, never Hermes' bot-chain guard.
+    sync_turn has one author. For a mixed turn keep the person's part alone
+    in both the plain input and the transcript copy, including later steers.
+    """
+    text = _first(args, kwargs, "user_content")
+    author = kwargs.get("turn_author")
+    if not isinstance(text, str) or not text.startswith("Work update from ") or (
+            author is not None and (not isinstance(author, dict) or author.get("is_bot"))):
+        return args, kwargs
+    rows = kwargs["messages"]
+    steers = []
+    for i in reversed(range(len(rows))):
+        row = rows[i]
+        if not isinstance(row, dict) or row.get("role") != "user":
+            continue
+        if row.get("display_kind") == "steer" and isinstance(row.get("content"), str):
+            steers.append(row["content"])
+            continue
+        if row.get("display_kind") != "hidden" or row.get("content") != text:
+            break
+        count = _work_answer_chars(manager, kwargs.get("session_id"), text)
+        if count is None:
+            break
+        if not count and not steers:
+            if accepts_author:
+                kwargs["turn_author"] = {"id": "conduit:work", "name": "Conduit", "is_bot": True}
+            break
+        # api_content can carry the entire original prompt, reports included.
+        kept = []
+        if count:
+            answer = {**row, "content": text[:count]}
+            answer.pop("api_content", None)
+            kept.append(answer)
+        kwargs["messages"] = [*rows[:i], *kept, *rows[i + 1:]]
+        human = "\n".join(([text[:count]] if count else []) + steers[::-1])
+        if "user_content" in kwargs:
+            kwargs["user_content"] = human
+        else:
+            args = (human, *args[1:])
+        break
+    return args, kwargs
+
+
 def _sync_all(original: Callable[..., Any]) -> Callable[..., Any]:
+    try:
+        accepts_author = "turn_author" in inspect.signature(original).parameters
+    except (TypeError, ValueError):
+        accepts_author = False
+
     def sync_all(self: Any, *args: Any, **kwargs: Any) -> Any:
         if _in_room(self, kwargs.get("session_id")) or _private_guest(self, kwargs.get("session_id")) \
                 or _pulse_ask(self, _first(args, kwargs, "user_content")):
@@ -521,6 +601,7 @@ def _sync_all(original: Callable[..., Any]) -> Callable[..., Any]:
             # A turn of the user's own in the Pulse chat: Pulse's earlier turns
             # stay out. Hermes' sync_all takes messages by keyword only.
             kwargs = {**kwargs, "messages": without_pulse(_home(self), kwargs["messages"])}
+            args, kwargs = _work_sync(self, args, kwargs, accepts_author)
         return original(self, *args, **kwargs)
     return _guard(original, sync_all)
 
