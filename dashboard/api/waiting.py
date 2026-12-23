@@ -169,7 +169,8 @@ def _recent_replies(home: Any, after: Optional[float]) -> list:
     turn never answers twice and a chat's next turn is a new row. Past
     REPLIES_MAX, the oldest come first, so the next poll (from the newest
     answered) takes the rest. Nothing when the decisions can't be read, as
-    the waits still list."""
+    the waits still list. A scheduled report shown in a Bot Chat is one too,
+    with the job as its ``place`` (cron_bot_chat)."""
     try:
         module = core._plugin_package_module("quiet_turns")
         entries = module.QuietTurnStore(home).since(after)

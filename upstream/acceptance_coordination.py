@@ -140,6 +140,31 @@ DEPRECATED = {**USERS, "warning": "v1 is deprecated. Use /v2/users."}
 ORDERS = {"orders": [{"id": 7, "total": 12.5}]}
 
 
+def gateway_pid(home: Path) -> int:
+    """The gateway running ``home``, which the dashboard starts apart from
+    itself, by the record Hermes keeps in that home; 0 when none runs."""
+    try:
+        pid = int(json.loads((home / "gateway.pid").read_text())["pid"])
+        command = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    return pid if "gateway" in command else 0  # a left-over record's number may be another process by now
+
+
+def stop_gateway(home: Path, wait: float = 30) -> None:
+    """Stops the throwaway home's gateway, so runs don't pile them up (notifier issue 1921)."""
+    pid = gateway_pid(home)
+    for sign in (signal.SIGTERM, signal.SIGKILL):
+        if not pid:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, sign)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and gateway_pid(home) == pid:
+            time.sleep(0.2)
+        pid = gateway_pid(home)
+
+
 # One run: a home, a dashboard, a socket ----------------------------------------------
 
 class Run:
@@ -353,6 +378,8 @@ class Run:
                 os.killpg(proc.pid, signal.SIGTERM)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(30)
+            # After the dashboard, which could start another.
+            stop_gateway(self.home)
             log.close()
             self.api.stop()
 

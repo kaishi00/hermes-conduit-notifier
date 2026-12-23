@@ -25,7 +25,9 @@ reply a quiet turn of the same chat followed before the poll. A turn that
 ended without answering (failed or stopped: on_session_end sends its own
 notice, or none, and never the reply) is marked ``failed`` (``ended``), and
 the feed leaves it out. One whose failure the phone was pushed is loud from
-then on (``failure_pushed``), whatever its reply would have been.
+then on (``failure_pushed``), whatever its reply would have been. A scheduled
+report shown in a Bot Chat ran no turn there: it's kept as a ``note``, for the
+/waiting feed alone, so it never stands in for a turn's decision.
 
 State lives in the profile's ``conduit-quiet-turns.json``: the newest
 MAX_TURNS decisions, the oldest dropped first. A file that can't be read
@@ -85,11 +87,12 @@ class QuietTurnStore:
         self.path = Path(home) / FILE_NAME
         self.clock = clock
 
-    def note(self, session_id: Any, quiet: bool, place: Any = "", turn_id: Any = "") -> None:
+    def note(self, session_id: Any, quiet: bool, place: Any = "", turn_id: Any = "", *, no_turn: bool = False) -> None:
         """Keeps this reply's decision for ``session_id``, with where the chat
         lives (push_place: its job, the work a Bot Chat's answer is about, its
         project), which the desktop puts in its notification's title, and the
-        turn it ended (Hermes' turn id, when it names one) for ``ended``."""
+        turn it ended (Hermes' turn id, when it names one) for ``ended``.
+        ``no_turn``: a report written into the chat, which no turn answered."""
         ids = _ids([session_id])
         if not ids:
             return
@@ -99,7 +102,7 @@ class QuietTurnStore:
             now = self.clock()
             kept = [entry for entry in state["turns"] if now - entry["at"] <= MAX_AGE_S]
             kept.append({"id": ids[0], "quiet": bool(quiet), "at": now, **({"place": where} if where else {}),
-                         **({"turn": turn} if turn else {})})
+                         **({"turn": turn} if turn else {}), **({"note": True} if no_turn else {})})
             state["turns"] = kept[-MAX_TURNS:]
 
     def ended(self, session_id: Any, turn_id: Any) -> None:
@@ -159,7 +162,7 @@ class QuietTurnStore:
         found = None
         for entry in self._load()["turns"]:
             age = now - entry["at"]
-            if entry["id"] in wanted and -1 <= age <= MAX_AGE_S and (found is None or entry["at"] >= found["at"]):
+            if entry["id"] in wanted and not entry.get("note") and -1 <= age <= MAX_AGE_S and (found is None or entry["at"] >= found["at"]):
                 found = entry
         if found is None:
             return None
@@ -221,7 +224,8 @@ def _normalized(raw: Any) -> dict[str, Any]:
                 where = _place(entry.get("place"))
                 turn = _turn(entry.get("turn"))
                 turns.append({"id": ids[0], "quiet": entry["quiet"], "at": at, **({"place": where} if where else {}),
-                              **({"turn": turn} if turn else {}), **({"failed": True} if entry.get("failed") is True else {})})
+                              **({"turn": turn} if turn else {}), **({"failed": True} if entry.get("failed") is True else {}),
+                              **({"note": True} if entry.get("note") is True else {})})
     turns.sort(key=lambda entry: entry["at"])
     return {"version": VERSION, "turns": turns[-MAX_TURNS:]}
 

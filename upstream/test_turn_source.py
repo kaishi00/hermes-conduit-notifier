@@ -91,6 +91,13 @@ for kind in ("desktop", "webapp", "tui"):
         found[kind] = sources.turn_client_source()
 with surface_turn_scope(admit_surface({"surface": "hud"})["surface_v1"]):
     found["unlabelled"] = sources.turn_client_source()
+try:
+    committed = admit_surface({"surface": "tui"})["surface_v1"]
+except Exception:  # before v1.0.7 no client names its reply format
+    committed = None
+if committed is not None:
+    with surface_turn_scope(committed):
+        found["tui, unlabelled"] = sources.turn_client_source()
 open(sys.argv[2], "w").write(json.dumps(found))
 """
 
@@ -111,5 +118,7 @@ def test_a_turn_on_the_authority_names_the_client_that_sent_it(tmp_path):
         if ref and not re.fullmatch(r"v\d+\.\d+\.\d+", ref):
             pytest.fail(f"Hermes {ref} admits no client on a turn: Desktop's mute (notifier#1254) needs a look")
         pytest.skip("this Hermes stamps no client on a turn (before v0.23.4)")
+    # notifier#1775: the TUI names no client, only its reply format (since v1.0.7).
+    assert found.pop("tui, unlabelled", "terminal") == "terminal"
     assert found == {
         "outside": None, "desktop": "desktop", "webapp": "desktop", "tui": "terminal", "unlabelled": None}

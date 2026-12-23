@@ -3144,8 +3144,10 @@ already see those replies there. In Conduit's Settings > Notifications you
 choose, per profile, which sources send a "response ready" push: Conduit,
 Hermes Desktop and the web dashboard, messaging apps (Telegram, Discord,
 Slack, plugin platforms…), and the terminal. Everything is on until you turn
-it off. Approvals, questions, failed turns, background tasks, cron runs (they
-have their own switch) and calls don't follow this.
+it off. Questions, failed turns, background tasks, cron runs (they have their
+own switch) and calls don't follow this. An approval asked in a turn from a
+source you turned off waits 45 seconds for your answer there, and notifies only
+if it's still unanswered.
 
 - The source is where the message that started the reply's turn was sent,
   not where the chat began: a Telegram chat you continue in Conduit is a
@@ -3155,7 +3157,9 @@ have their own switch) and calls don't follow this.
 - Conduit's socket carries `X-Conduit-Client` (Watch jobs count as Conduit);
   another browser-engine socket is Desktop or the web dashboard. A turn
   with no app connection is placed by its Hermes platform: `cli` is the
-  terminal, a Hermes messaging platform is a messaging app.
+  terminal, a Hermes messaging platform is a messaging app. In a chat the
+  gateway runs, each message names its client; Hermes' TUI, which may not,
+  is known by the reply format it asks for.
 - A turn that can't be placed (an app connection run under `plugins.isolation:
   host`, the stdio TUI, a Hermes that moved these) pushes as before.
 - The choice lives in the profile's `conduit-notifications.json`.
@@ -3171,7 +3175,7 @@ or said it to CarPlay while driving. Just before Conduit sends a message it
 tells the plugin the surface and how the message was entered, and that
 message's turn gets one line of context, for example
 `[Conduit: this message came from CarPlay in the user's car, spoken. They are likely driving: …]`.
-A message typed on an iPhone, iPad, Mac, Vision Pro, Windows PC or Linux PC adds that several
+A message typed on an iPhone, iPad, Mac, Vision Pro, Windows PC, Linux PC or Android adds that several
 details only the user can give go in one clarify call with open questions,
 which Conduit shows as a form they may leave partly blank (0.82+). A spoken
 message adds that the answer is heard: Hermes says it in words, not with
@@ -3188,7 +3192,8 @@ card on the user's iPhone (0.251.0+, see Lock Screen progress).
   the UTF-8 text Conduit sends in `prompt.submit`. Surfaces: `iphone`,
   `ipad`, `mac`, `windows` (Conduit for desktop on a Windows PC, 0.182.0+;
   capability `turn-surface-windows`; on a Mac it says `mac`), `linux` (Conduit
-  for desktop on a Linux PC, 0.210.0+; capability `turn-surface-linux`),
+  for desktop on a Linux PC, 0.210.0+; capability `turn-surface-linux`), `android`
+  (Conduit for Android, the community's app; capability `turn-surface-android`),
   `vision`, `watch`, `carplay`, `siri`, and `widget` for a
   widget's button such as the Pulse widget's Do it (0.164.12+; an older
   plugin refuses it, and that turn has no line); `input` is `typed` or

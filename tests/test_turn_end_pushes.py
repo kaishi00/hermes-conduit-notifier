@@ -1288,6 +1288,72 @@ def test_an_approval_in_a_room_this_hermes_hosts_opens_the_room_and_needs_you_na
     assert (wait["room"], wait["title"]) == ("conduit-1", "Zoo trip")
 
 
+@pytest.fixture
+def muted_terminal(pushed, monkeypatch, tmp_path):
+    """An approval asked in a turn from the terminal, whose replies are off: the held pushes, by their delay."""
+    timers, waits, asked = [], [], [True]
+    monkeypatch.setattr(plugin, "_later", lambda delay, work: timers.append((delay, work)) or types.SimpleNamespace(cancel=lambda: None))
+    monkeypatch.setattr(plugin, "enqueue", lambda event: pushed.append(event) or True)
+    monkeypatch.setattr(plugin, "_muted_approvals", {})
+    monkeypatch.setattr(plugin, "_approval_routings", {})
+    monkeypatch.setattr(plugin, "_still_asked", lambda key: asked[0])
+    monkeypatch.setattr(plugin, "_emit_notifications_clear", lambda **kwargs: None)
+    monkeypatch.setattr(plugin.calls, "alert", lambda *args, **kwargs: waits.append("alert"))
+    monkeypatch.setattr(plugin.calls, "note_waiting", lambda *args, **kwargs: waits.append(kwargs["pushed"]) or False)
+    plugin.reply_sources.ReplySourcesStore(tmp_path).set_notify("terminal", False)
+    return types.SimpleNamespace(timers=timers, waits=waits, asked=asked, sent=pushed)
+
+
+APPROVAL = dict(session_key="s", session_id="s", description="rm -rf build", command="rm -rf build", pattern_key="rm",
+                surface="cli")
+
+
+def test_an_approval_from_a_muted_source_notifies_only_once_its_unanswered(muted_terminal):
+    # notifier issue 1777: answering at the terminal sends nothing.
+    plugin._pre_approval_request(**APPROVAL, turn_id="t")
+    assert muted_terminal.sent == [] and muted_terminal.waits == ["alert", False], "listed and its call set at once"
+    [(delay, due)] = muted_terminal.timers
+    assert delay == plugin.MUTED_APPROVAL_HOLD_S < plugin.calls.ALERT_DELAY_S
+    # Hermes joining the same request again neither notifies nor waits anew.
+    plugin._pre_approval_request(**APPROVAL, turn_id="t", coalesced=True)
+    assert len(muted_terminal.timers) == 1
+    due()
+    assert _types(muted_terminal.sent) == ["approval.needed"]
+    assert muted_terminal.waits[-1] is True and muted_terminal.waits.count("alert") == 2, "its Approve works; no new call"
+    due()
+    assert len(muted_terminal.sent) == 1
+
+
+def test_an_answered_or_interrupted_approval_from_a_muted_source_sends_nothing(muted_terminal):
+    plugin._pre_approval_request(**APPROVAL, turn_id="t")
+    # Another command's verdict in the same chat isn't its answer.
+    plugin._post_approval_response(**{**APPROVAL, "command": "ls"}, choice="once")
+    plugin._post_approval_response(**{**APPROVAL, "surface": "smart"}, choice="once")
+    assert len(plugin._muted_approvals) == 1
+    plugin._post_approval_response(**APPROVAL, choice="once")
+    muted_terminal.timers[0][1]()
+    assert muted_terminal.sent == [] and plugin._muted_approvals == {}
+    plugin._pre_approval_request(**APPROVAL, turn_id="t2")
+    muted_terminal.asked[0] = False  # stopped: Hermes reports no answer
+    muted_terminal.timers[1][1]()
+    assert muted_terminal.sent == []
+
+
+def test_an_approval_from_any_other_source_notifies_at_once(muted_terminal):
+    plugin._pre_approval_request(**{**APPROVAL, "surface": "gateway"}, turn_id="t")
+    assert _types(muted_terminal.sent) == ["approval.needed"] and muted_terminal.timers == []
+    assert muted_terminal.waits == ["alert", True]
+
+
+def test_an_approval_that_cant_be_held_notifies_at_once(muted_terminal, monkeypatch):
+    def refuse(delay, work):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(plugin, "_later", refuse)
+    plugin._pre_approval_request(**APPROVAL, turn_id="t")
+    assert _types(muted_terminal.sent) == ["approval.needed"] and plugin._muted_approvals == {}
+
+
 ROUTING_PROMPT = ('[Discussion: "Zoo trip"] You are @ada, the lead of this room.\n\nMembers:\n- @ada (you)\n- @linus\n\n'
                   "The message (from the user):\n  Plan the day\n\n"
                   f"{plugin.room_rules.LEAD_ROUTING_MARK}, so you decide who takes it: pick the member(s) whose role the request "

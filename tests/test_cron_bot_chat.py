@@ -125,6 +125,10 @@ def test_the_note_sends_the_one_push_for_the_run_and_it_opens_the_bot_chat(herme
     assert event["body"] == "Rain at 9. [REDACTED]"
     assert event["slot"] == events.slot_token(f"cron:{load}:a1b2c3d4e5f6")
     assert event["title_label"] == "response.ready"
+    # The /waiting replies feed has it too, for an app that polls instead (issue 1798).
+    quiet = importlib.import_module("conduit_push.quiet_turns")
+    (row,) = quiet.QuietTurnStore(hermes.home).since(0)
+    assert (row["id"], row["quiet"], row["place"]) == ("bot-chat-tip", False, "Morning 'news'")
 
 
 def test_a_job_whose_notifications_are_off_sends_no_push(hermes, monkeypatch):
@@ -140,6 +144,8 @@ def test_a_job_whose_notifications_are_off_sends_no_push(hermes, monkeypatch):
     assert hermes.delivery.deliver(dict(JOB), "Rain at 9.", "") is None
     assert hermes.notes != []  # the note still shows: the toggle holds pushes, not the delivery
     assert sent == []
+    quiet = importlib.import_module("conduit_push.quiet_turns")
+    assert quiet.QuietTurnStore(hermes.home).since(0) == [], "nor does the replies feed"
 
 
 def test_a_failure_notice_pushes_as_a_failure(hermes, monkeypatch):

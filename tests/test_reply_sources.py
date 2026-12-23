@@ -1,4 +1,5 @@
 """Reply-ready pushes only for the sources the user keeps on (#115)."""
+import contextvars
 import os
 import importlib.util
 import pathlib
@@ -252,6 +253,42 @@ def test_on_the_gateways_authority_a_turn_is_the_client_that_announced_itself(tm
     session.turn_client = lambda: (_ for _ in ()).throw(RuntimeError("gone"))
     surfaces.note(False, "again", session_id="local-3")
     assert plugin._turn_source("local", "local-3") is None
+
+
+def test_the_terminals_app_that_announces_nothing_is_known_by_its_reply_format(tmp_path, monkeypatch):
+    # notifier#1775: Hermes v1.0.7's TUI names no client, so muting the
+    # terminal did nothing; each message it sends asks for surface "tui".
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(plugin.reply_sources, "current_transport", lambda: None)
+    monkeypatch.delitem(sys.__dict__, plugin.turn_surface._AUTHORITY_STORE, raising=False)
+    client, child, turn = [None], [False], contextvars.ContextVar("surface_turn", default=None)
+    session, surface = types.ModuleType("hermes_cli.plugin_session"), types.ModuleType("gateway.session_surface")
+    session.turn_client, session.in_delegated_child = lambda: client[0], lambda: child[0]
+    surface._surface_turn = turn
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugin_session", session)
+    monkeypatch.setitem(sys.modules, "gateway.session_surface", surface)
+    surfaces = plugin.turn_surface
+    surfaces.note(False, "from the TUI", session_id="local-4")
+    Store(tmp_path).set_notify("terminal", False)
+    turn.set({"surface": "tui"})
+    assert plugin._turn_source("local", "local-4") == "terminal"
+    assert plugin._source_notifies("local", "local-4") is False
+    # A client that names itself is what it says, whatever format it asks for.
+    client[0] = {"name": "x", "kind": "mobile"}
+    assert plugin._turn_source("local", "local-4") is None
+    client[0] = None
+    # Automation in the same chat, a voice turn and a subagent still notify.
+    for sent in (None, {}, {"surface": "voice-live"}, {"surface": "desktop"}, "tui"):
+        turn.set(sent)
+        assert plugin._source_notifies("local", "local-4") is True, sent
+    turn.set({"surface": "tui"})
+    child[0] = True
+    assert plugin._turn_source("local", "local-4") is None
+    child[0] = False
+    # Conduit's report still says Conduit sent it.
+    surfaces.record_for_authority(surfaces.Report("local-4", surfaces.text_sha256("hi"), "iphone", "typed"))
+    assert surfaces.note(False, "hi", session_id="local-4")
+    assert plugin._turn_source("local", "local-4") == "conduit"
 
 
 def test_unreadable_fanout_clients_are_unknown():

@@ -228,3 +228,14 @@ def test_candidate_hook_decision_roundtrips_through_actual_route(client, tmp_pat
     if mode == 'passive':
         assert pushed[0]['level'] == 'passive'
     plugin.explicit_progress.readiness.clear()
+
+
+def test_a_report_no_turn_answered_is_for_the_feed_alone(tmp_path):
+    # notifier issue 1798: a scheduled report shown in a Bot Chat. The desktop
+    # asks about the turn that just ended, so the report never answers for it.
+    clock = Clock()
+    store = quiet_turns.QuietTurnStore(tmp_path, clock)
+    store.note("bot-chat", True, turn_id="t")
+    store.note("bot-chat", False, "Morning news", no_turn=True)
+    assert store.newest(["bot-chat"])["quiet"] is True
+    assert [(row["quiet"], row.get("place")) for row in store.since(0)] == [(True, None), (False, "Morning news")]
