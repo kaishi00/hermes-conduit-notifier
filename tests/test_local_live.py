@@ -1532,9 +1532,30 @@ def _agent(ws, instructions="You are Hermes' voice."):
 def test_status_reports_the_fast_model(client, hermes, front):
     body = client.get(f"{BASE}/local-live/status").json()
     assert body["front_model"] == {"configured": True, "available": True, "base_url": front.base_url,
-                                   "model": "fast-1", "has_key": True, "reason": None}
+                                   "model": "fast-1", "has_key": True, "reasoning_effort": None, "reason": None}
     del hermes.config["voice"]["local_live"]
     assert client.get(f"{BASE}/local-live/status").json()["front_model"]["configured"] is False
+
+
+def test_status_reports_the_fast_models_reasoning_effort(client, hermes, front, monkeypatch):
+    # Conduit's Local settings show it, and offer the choice only when the status names it.
+    def shown():
+        return client.get(f"{BASE}/local-live/status").json()["front_model"]
+
+    settings = hermes.config["voice"]["local_live"]["front_model"]
+    settings["reasoning_effort"] = " none "
+    assert (shown()["available"], shown()["reasoning_effort"]) == (True, "none")
+    settings["reasoning_effort"] = ""
+    assert (shown()["available"], shown()["reasoning_effort"]) == (True, None)
+    # One that can't be sent still shows, with the reason, so it can be changed there.
+    settings["reasoning_effort"] = "very hard"
+    assert (shown()["available"], shown()["reasoning_effort"]) == (False, "very hard")
+    assert "reasoning_effort" in shown()["reason"]
+
+    def unreadable():
+        raise api.core.TokenError(503, "The Hermes host could not read its config (OSError).")
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_model_settings", unreadable)
+    assert shown()["reasoning_effort"] is None
 
 
 def test_the_fast_models_address():
@@ -1561,14 +1582,18 @@ def test_the_fast_models_reasoning_effort_and_headers_are_checked():
     assert api.local_live_agent.local_live_front_model_target(settings)[3:] == (None, {})
     assert api.local_live_agent.local_live_front_model_target(
         {**settings, "reasoning_effort": "none"})[3] == "none"
+    # YAML reads a bare `off` as False.
+    assert api.local_live_agent.local_live_front_model_reasoning_effort(
+        {**settings, "reasoning_effort": False}) == "none"
     assert api.local_live_agent.local_live_front_model_target(
         {**settings, "headers": {"x-opencode-session": "s", "X-Test": " 1 "}})[4] == \
         {"x-opencode-session": "s", "X-Test": "1"}
-    for bad in ("no spaces", "x" * 33, "why\n", 3):
+    assert api.local_live_agent.local_live_front_model_headers({"headers": {"X-Test": "caf\u00e9"}}) == {"X-Test": "caf\u00e9"}
+    for bad in ("no spaces", "x" * 33, "why\n", 3, True):
         with pytest.raises(api.core.TokenError, match="reasoning_effort"):
             api.local_live_agent.local_live_front_model_reasoning_effort({**settings, "reasoning_effort": bad})
     for bad in (["not", "a", "mapping"], {"bad name": "v"}, {"X-Test": "a\r\nb"}, {"X-Test": 3},
-                {"": "v"}, {"X-" * 40: "v"}):
+                {"": "v"}, {"X-" * 40: "v"}, {"X-Test": "\u2603"}):
         with pytest.raises(api.core.TokenError, match="headers"):
             api.local_live_agent.local_live_front_model_headers({**settings, "headers": bad})
 
@@ -1686,7 +1711,8 @@ def test_the_fast_model_gets_its_reasoning_effort_and_headers(client, hermes, se
     hermes.config["voice"]["local_live"]["front_model"].update({
         "reasoning_effort": "none",
         "headers": {"x-opencode-session": "conduit-local-live", "X-Test": "yes",
-                    "Content-Type": "text/plain", "Authorization": "Bearer not-this"},
+                    "Content-Type": "text/plain", "Authorization": "Bearer not-this",
+                    "Accept": "text/plain", "user-agent": "not-this"},
     })
     front.answers = [[{"role": "assistant"}, {"content": "Hi."}]]
     headers = {"Authorization": f"Bearer {_key(hermes)}"}
@@ -1702,6 +1728,8 @@ def test_the_fast_model_gets_its_reasoning_effort_and_headers(client, hermes, se
     assert request["headers"]["x-test"] == "yes"
     # Headers the plugin sets itself cannot be replaced by the config.
     assert request["headers"]["content-type"] == "application/json"
+    assert request["headers"]["accept"] == "text/event-stream"
+    assert request["headers"]["user-agent"] == f"Hermes-Conduit-Notifier/{api.capabilities.LOADED_VERSION}"
     assert request["auth"] == "Bearer sk-front"
 
 

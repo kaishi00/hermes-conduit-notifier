@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
-import os
 import re
 import threading
 import urllib.error
@@ -17,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
-from . import core, gemini_qwen_live, local_live, speech_server
+from . import capabilities, core, gemini_qwen_live, local_live, speech_server
 
 logger = core.logger
 router = core.router
@@ -133,22 +132,6 @@ def local_live_front_model_url(raw: Any) -> str:
     return urllib.parse.urlunsplit((scheme, netloc, path, parts.query, ""))
 
 
-def _local_live_front_user_agent() -> str:
-    """The plugin's own User-Agent for the fast model: some providers refuse
-    Python's default one."""
-    version = "unknown"
-    try:
-        with open(os.path.join(core._plugin_root(), "plugin.yaml"), encoding="utf-8") as handle:
-            for line in handle:
-                key, _, value = line.partition(":")
-                if key.strip() == "version":
-                    version = value.strip().strip("\"'") or "unknown"
-                    break
-    except (OSError, UnicodeDecodeError):
-        pass
-    return f"Hermes-Conduit-Notifier/{version}"
-
-
 def local_live_front_model_reasoning_effort(settings: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """The fast model's ``reasoning_effort`` (for a model that thinks before
     it answers: ``none`` asks for no thinking), or None when unset.
@@ -158,6 +141,8 @@ def local_live_front_model_reasoning_effort(settings: Optional[Dict[str, Any]] =
     raw_effort = settings.get("reasoning_effort")
     if raw_effort is None:
         return None
+    if raw_effort is False:  # YAML's bare `off`
+        return "none"
     effort = raw_effort.strip() if isinstance(raw_effort, str) else ""
     if (not isinstance(raw_effort, str) or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_effort)
             or (effort and not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", effort))):
@@ -182,7 +167,8 @@ def local_live_front_model_headers(settings: Optional[Dict[str, Any]] = None) ->
     for name, value in raw_headers.items():
         if (not isinstance(name, str) or not _LOCAL_LIVE_HEADER_NAME.fullmatch(name)
                 or not isinstance(value, str) or len(value) > 2048
-                or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)):
+                # A header goes out as latin-1: anything past it would fail every request.
+                or any(ord(c) < 0x20 or ord(c) == 0x7F or ord(c) > 0xFF for c in value)):
             raise core.TokenError(503, "One of the fast model's headers has a name or value that is not valid "
                                        "(voice.local_live.front_model.headers).")
         headers[name] = value.strip()
@@ -210,23 +196,28 @@ def local_live_front_model_target(
 
 
 def local_live_front_model_status() -> Dict[str, Any]:
-    """What Conduit's Local settings show about the front model."""
+    """What Conduit's Local settings show about the front model. Conduit offers
+    the reasoning_effort choice only when the key is here (an older plugin
+    would ignore it), so it's in every answer."""
     try:
         settings = _local_live_front_model_settings()
     except core.TokenError as exc:
         return {"configured": False, "available": False, "base_url": None, "model": None, "has_key": False,
-                "reason": str(exc)}
+                "reasoning_effort": None, "reason": str(exc)}
     base_url = str(settings.get("base_url") or "").strip() or None
     model = str(settings.get("model") or "").strip() or None
     has_key = bool(str(settings.get("api_key") or "").strip() or str(settings.get("api_key_file") or "").strip())
     configured = base_url is not None or model is not None
+    raw_effort = settings.get("reasoning_effort")
+    # As it's set, valid or not, so Conduit can show it and change it.
+    effort = "none" if raw_effort is False else str(raw_effort or "").strip() or None
     try:
         local_live_front_model_target(settings)
     except core.TokenError as exc:
         return {"configured": configured, "available": False, "base_url": base_url, "model": model,
-                "has_key": has_key, "reason": str(exc) if configured else None}
+                "has_key": has_key, "reasoning_effort": effort, "reason": str(exc) if configured else None}
     return {"configured": True, "available": True, "base_url": base_url, "model": model, "has_key": has_key,
-            "reason": None}
+            "reasoning_effort": effort, "reason": None}
 
 
 def _local_live_sorted_keys(value: Any) -> Any:
@@ -550,7 +541,8 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
             name: value for name, value in extra_headers.items()
             if name.lower() not in ("accept", "authorization", "content-type", "user-agent")}
         headers.update({"Content-Type": "application/json", "Accept": "text/event-stream",
-                        "User-Agent": _local_live_front_user_agent()})
+                        # Some providers refuse Python's own.
+                        "User-Agent": f"Hermes-Conduit-Notifier/{capabilities.LOADED_VERSION or 'unknown'}"})
         if key:
             headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers,
