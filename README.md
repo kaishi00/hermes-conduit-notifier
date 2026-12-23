@@ -1089,7 +1089,7 @@ API key. First sign in on the Hermes host with `hermes auth` and choose OpenAI C
 | POST | `/api/plugins/conduit_push/gpt-live/session` | `{ok, auth, session: {id}, transport: {type, sdp}, source, voice, briefing_applied, briefing_clipped, greeting_applied}` (plus `briefing_rest` when the session took only part of the briefing, `model` on the API path, and `events: "ga"` for a call on Codex's GA endpoint, and `voice_instructions` when the session didn't take the briefing and the profile sets `voice.gpt_live.instructions`) |
 
 The session route takes `{"sdp": "<WebRTC offer>", "history": [...], "voice": "cove", "briefing": "..."}` (history
-optional, last 40 items kept; voice optional and, when given, used instead of `subscription_voice`; briefing optional, up to 65,536 characters (32,768 before 0.52.1), so the model has Conduit's rules before it speaks: on the API path it's added to the session instructions; on the subscription (0.164.5+) it's the first seeded item, a developer message, because gpt-live-1-codex doesn't read the instructions, and Codex allows the seeded items (briefing and history together) 8,192 estimated tokens, so the history keeps its newest turns within about 2,000 of them and what Hermes remembers is cut first, then the persona (`briefing_clipped` says so), then the history goes; when Conduit's rules and the call's own blocks still don't fit, the session takes as much of them as fits, from the start, with the language rule, and `briefing_rest` holds the rest, for Conduit to send after the start; `briefing_applied` is false when the briefing isn't in the session, and Conduit then sends it whole as context after the start; greeting optional: absent, the model is told to stay silent until the user speaks; `""` or text (up to 200 characters), Conduit opens the call with its own greeting turn; call_opening optional (0.17.1+): `true` for a call Hermes placed, which Conduit opens with its own turn saying why it rang. `greeting_applied` is always false since 0.130.4: the model no longer speaks first from its instructions (it stays silent until the session idles out), so Conduit's speakable turn is every call's opening) and returns the SDP answer plus the `voice` it used. The plugin posts the
+optional, last 40 items kept; voice optional and, when given, used instead of `subscription_voice`: a built-in voice's name, or the ID of a custom voice made in your OpenAI account (`voice_…`, capability `gpt-live-custom-voice`), which API-billed calls run on `gpt-live-1.1` unless `model` is set; briefing optional, up to 65,536 characters (32,768 before 0.52.1), so the model has Conduit's rules before it speaks: on the API path it's added to the session instructions; on the subscription (0.164.5+) it's the first seeded item, a developer message, because gpt-live-1-codex doesn't read the instructions, and Codex allows the seeded items (briefing and history together) 8,192 estimated tokens, so the history keeps its newest turns within about 2,000 of them and what Hermes remembers is cut first, then the persona (`briefing_clipped` says so), then the history goes; when Conduit's rules and the call's own blocks still don't fit, the session takes as much of them as fits, from the start, with the language rule, and `briefing_rest` holds the rest, for Conduit to send after the start; `briefing_applied` is false when the briefing isn't in the session, and Conduit then sends it whole as context after the start; greeting optional: absent, the model is told to stay silent until the user speaks; `""` or text (up to 200 characters), Conduit opens the call with its own greeting turn; call_opening optional (0.17.1+): `true` for a call Hermes placed, which Conduit opens with its own turn saying why it rang. `greeting_applied` is always false since 0.130.4: the model no longer speaks first from its instructions (it stays silent until the session idles out), so Conduit's speakable turn is every call's opening) and returns the SDP answer plus the `voice` it used. The plugin posts the
 offer to the Codex voice service with the host's Codex OAuth token and ChatGPT
 account id; neither is ever returned to Conduit or logged (a failure in Hermes' own exchange logs only its exception type).
 ChatGPT is moving accounts to Codex's GA Live endpoint
@@ -1180,7 +1180,7 @@ voice:
     conduit_api_billing: true      # allow API-billed calls from Conduit
     conduit_api_daily_calls: 20    # per profile per day
     model: gpt-live-1              # the API path's model and voice
-    voice: marin                   # marin, cedar, quartz, ripple, vesper, willow, ...
+    voice: marin                   # marin, cedar, quartz, ripple, vesper, willow, ... or a custom voice's ID
     # api_key: sk-...              # else VOICE_TOOLS_OPENAI_KEY / OPENAI_API_KEY
     # base_url: https://api.openai.com/v1
 ```
@@ -3157,8 +3157,10 @@ already see those replies there. In Conduit's Settings > Notifications you
 choose, per profile, which sources send a "response ready" push: Conduit,
 Hermes Desktop and the web dashboard, messaging apps (Telegram, Discord,
 Slack, plugin platforms…), and the terminal. Everything is on until you turn
-it off. Approvals, questions, failed turns, background tasks, cron runs (they
-have their own switch) and calls don't follow this.
+it off. Questions, failed turns, background tasks, cron runs (they have their
+own switch) and calls don't follow this. An approval asked in a turn from a
+source you turned off waits 45 seconds for your answer there, and notifies only
+if it's still unanswered.
 
 - The source is where the message that started the reply's turn was sent,
   not where the chat began: a Telegram chat you continue in Conduit is a
@@ -3168,7 +3170,9 @@ have their own switch) and calls don't follow this.
 - Conduit's socket carries `X-Conduit-Client` (Watch jobs count as Conduit);
   another browser-engine socket is Desktop or the web dashboard. A turn
   with no app connection is placed by its Hermes platform: `cli` is the
-  terminal, a Hermes messaging platform is a messaging app.
+  terminal, a Hermes messaging platform is a messaging app. In a chat the
+  gateway runs, each message names its client; Hermes' TUI, which may not,
+  is known by the reply format it asks for.
 - A turn that can't be placed (an app connection run under `plugins.isolation:
   host`, the stdio TUI, a Hermes that moved these) pushes as before.
 - The choice lives in the profile's `conduit-notifications.json`.
@@ -3184,7 +3188,7 @@ or said it to CarPlay while driving. Just before Conduit sends a message it
 tells the plugin the surface and how the message was entered, and that
 message's turn gets one line of context, for example
 `[Conduit: this message came from CarPlay in the user's car, spoken. They are likely driving: …]`.
-A message typed on an iPhone, iPad, Mac, Vision Pro, Windows PC or Linux PC adds that several
+A message typed on an iPhone, iPad, Mac, Vision Pro, Windows PC, Linux PC or Android adds that several
 details only the user can give go in one clarify call with open questions,
 which Conduit shows as a form they may leave partly blank (0.82+). A spoken
 message adds that the answer is heard: Hermes says it in words, not with
@@ -3201,7 +3205,8 @@ card on the user's iPhone (0.251.0+, see Lock Screen progress).
   the UTF-8 text Conduit sends in `prompt.submit`. Surfaces: `iphone`,
   `ipad`, `mac`, `windows` (Conduit for desktop on a Windows PC, 0.182.0+;
   capability `turn-surface-windows`; on a Mac it says `mac`), `linux` (Conduit
-  for desktop on a Linux PC, 0.210.0+; capability `turn-surface-linux`),
+  for desktop on a Linux PC, 0.210.0+; capability `turn-surface-linux`), `android`
+  (Conduit for Android, the community's app; capability `turn-surface-android`),
   `vision`, `watch`, `carplay`, `siri`, and `widget` for a
   widget's button such as the Pulse widget's Do it (0.164.12+; an older
   plugin refuses it, and that turn has no line); `input` is `typed` or

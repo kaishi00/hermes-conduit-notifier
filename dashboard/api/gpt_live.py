@@ -104,6 +104,8 @@ GPT_LIVE_NOT_OFFERED = ("ChatGPT didn't offer GPT-Live to this account: Codex's 
                         "HTTP {old}, and its newer one HTTP {ga}. The account's ChatGPT plan may not include "
                         "GPT-Live voice, or ChatGPT changed its voice endpoints.")
 _GPT_LIVE_VOICE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+# A voice made in the user's own OpenAI account (Conduit desktop issue 2301).
+_GPT_LIVE_CUSTOM_VOICE = re.compile(r"voice_[A-Za-z0-9_-]{1,64}")
 _GPT_LIVE_CALL_ID = re.compile(r"rtc_[A-Za-z0-9_-]+|[0-9a-fA-F-]{36}")
 
 # The two ways a GPT-Live call is paid for. A request names one; a request
@@ -114,6 +116,8 @@ GPT_LIVE_BILLINGS = ("subscription", "api")
 # voice.gpt_live's model / voice / api_key / base_url).
 GPT_LIVE_API_BASE_URL = "https://api.openai.com/v1"
 GPT_LIVE_API_DEFAULT_MODEL = "gpt-live-1"
+# The only model OpenAI lists for custom voices, at the same price (Conduit desktop issue 2301).
+GPT_LIVE_API_CUSTOM_VOICE_MODEL = "gpt-live-1.1"
 GPT_LIVE_API_DEFAULT_VOICE = "marin"
 # The profile's own switch for API-billed calls from Conduit.
 GPT_LIVE_API_SWITCH = "conduit_api_billing"
@@ -573,8 +577,9 @@ def _gpt_live_api_daily_calls(live: Dict[str, Any]) -> int:
 
 
 def _gpt_live_api_model_voice(live: Dict[str, Any]) -> tuple:
-    return (str(live.get("model") or "").strip() or GPT_LIVE_API_DEFAULT_MODEL,
-            str(live.get("voice") or "").strip() or GPT_LIVE_API_DEFAULT_VOICE)
+    voice = str(live.get("voice") or "").strip() or GPT_LIVE_API_DEFAULT_VOICE
+    default = GPT_LIVE_API_CUSTOM_VOICE_MODEL if _GPT_LIVE_CUSTOM_VOICE.fullmatch(voice) else GPT_LIVE_API_DEFAULT_MODEL
+    return str(live.get("model") or "").strip() or default, voice
 
 
 def _gpt_live_api_base_url(live: Dict[str, Any]) -> tuple:
@@ -663,7 +668,7 @@ def gpt_live_session_config(history: Optional[list], live: Dict[str, Any]) -> Di
     config: Dict[str, Any] = {
         "model": model,
         "instructions": _gpt_live_instructions(live),
-        "audio": {"output": {"voice": voice}},
+        "audio": {"output": {"voice": _session_voice(voice)}},
         "delegation": {"type": "client"},
     }
     if history:
@@ -681,7 +686,7 @@ def gpt_live_ga_session_config(history: Optional[list], live: Dict[str, Any]) ->
     config: Dict[str, Any] = {
         "model": model,
         "instructions": _gpt_live_instructions(live),
-        "audio": {"output": {"voice": voice}},
+        "audio": {"output": {"voice": _session_voice(voice)}},
         "delegation": {"type": "client"},
     }
     if history:
@@ -854,7 +859,7 @@ def gpt_live_api_session_config(history: Optional[list], live: Dict[str, Any]) -
     config: Dict[str, Any] = {
         "model": model,
         "instructions": _gpt_live_instructions(live),
-        "audio": {"output": {"voice": voice}},
+        "audio": {"output": {"voice": _session_voice(voice)}},
         "delegation": {"type": "client"},
     }
     if history:
@@ -947,18 +952,32 @@ def _clean_history(history: Any) -> Optional[list]:
     return history[-GPT_LIVE_MAX_HISTORY_ITEMS:] or None
 
 
+def _voice_name(voice: str) -> Optional[str]:
+    """A built-in voice's name in lower case, a custom voice's ID as it is, or None for neither."""
+    voice = voice.strip()
+    if _GPT_LIVE_CUSTOM_VOICE.fullmatch(voice):
+        return voice
+    voice = voice.lower()
+    return voice if _GPT_LIVE_VOICE.fullmatch(voice) else None
+
+
+def _session_voice(voice: str) -> Any:
+    """How a session names its voice: OpenAI takes a built-in one as text and a custom one as an object."""
+    return {"id": voice} if _GPT_LIVE_CUSTOM_VOICE.fullmatch(voice) else voice
+
+
 def _clean_voice(voice: Any) -> Optional[str]:
     """The voice Conduit asked for, or None to keep the profile's configured one."""
     if voice is None:
         return None
     if not isinstance(voice, str):
         raise core.TokenError(400, "voice must be a voice name such as cove")
-    voice = voice.strip().lower()
-    if not voice:
+    if not voice.strip():
         return None
-    if _GPT_LIVE_VOICE.fullmatch(voice) is None:
-        raise core.TokenError(400, "voice must be a voice name such as cove")
-    return voice
+    name = _voice_name(voice)
+    if name is None:
+        raise core.TokenError(400, "voice must be a voice name such as cove, or a custom voice's ID (voice_…)")
+    return name
 
 
 # Conduit's rules plus the user's persona and memory. 32 KB turned away
@@ -1185,9 +1204,19 @@ def _built_voice(config: Any) -> Optional[str]:
     audio = _built_session(config).get("audio")
     output = audio.get("output") if isinstance(audio, dict) else None
     voice = output.get("voice") if isinstance(output, dict) else None
-    if not isinstance(voice, str) or _GPT_LIVE_VOICE.fullmatch(voice.strip().lower()) is None:
-        return None
-    return voice.strip().lower()
+    if isinstance(voice, dict):
+        voice = voice.get("id")
+    return _voice_name(voice) if isinstance(voice, str) else None
+
+
+def _with_custom_voice(config: Any) -> Any:
+    """A Hermes-built config with a custom voice named the way OpenAI takes it: Hermes sends
+    every voice as text (NousResearch/hermes-agent#167263), which only a built-in one can be."""
+    audio = _built_session(config).get("audio")
+    output = audio.get("output") if isinstance(audio, dict) else None
+    if isinstance(output, dict) and isinstance(output.get("voice"), str):
+        output["voice"] = _session_voice(output["voice"].strip())
+    return config
 
 
 def create_gpt_live_session(
@@ -1246,7 +1275,7 @@ def create_gpt_live_session(
     if upstream is not None:
         try:
             # Hermes seeds the items it's given, the briefing first among them.
-            config = upstream.build_session_config(items or None, live=live)
+            config = _with_custom_voice(upstream.build_session_config(items or None, live=live))
             result = upstream._create_subscription_session(sdp, config)
         except Exception as exc:
             # Only the type is logged: Hermes' text could quote a provider response.

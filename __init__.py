@@ -1477,6 +1477,11 @@ def _unload() -> None:
         _unnamed_ends.clear()
     for _ready, _send, timer, _home, _task_id in held:
         _cancel(timer)
+    with _muted_approvals_lock:
+        muted = list(_muted_approvals.values())
+        _muted_approvals.clear()
+    for _token, timer, _request in muted:
+        _cancel(timer)
     with _continuable_lock:
         waits = list(_continuable_waits)
         _continuable_waits.clear()
@@ -2141,6 +2146,84 @@ def _pre_approval_request(**kwargs: Any) -> None:
         _owner_approval(kwargs)
 
 
+# An approval asked in a turn whose source the user muted (Settings >
+# Notifications) is most likely answered right there, at the terminal or in the
+# chat it came from: its push waits this long for that answer, then goes
+# (notifier issue 1777, Eric 2026-12-23). Under the minute an alert call waits.
+MUTED_APPROVAL_HOLD_S = 45.0
+# (session key, _approval_named) -> the held push's token, timer and _queued_approval.
+_muted_approvals: dict[tuple[str, str], tuple[object, Any, str | None]] = {}
+_muted_approvals_lock = threading.Lock()
+
+
+def _approval_source_muted(kwargs: dict[str, Any], session_id: str) -> bool:
+    try:
+        platform = "cli" if kwargs.get("surface") == "cli" else reply_sources.current_platform()
+        return not _source_notifies(platform, session_id)
+    except Exception:  # noqa: BLE001 — whose turn it is can't be told: it notifies
+        return False
+
+
+def _queued_approval(kwargs: dict[str, Any]) -> str | None:
+    """The id Hermes' queue holds this very request under. "" when it isn't
+    there: one asked at the terminal itself never is, and always reports how
+    its prompt ended. None when the queue can't be read (an older Hermes)."""
+    try:
+        from approval.gate import list_gateway_approvals
+        waiting = list_gateway_approvals(_text(kwargs.get("session_key")))
+        asked = _text(kwargs.get("request_id"))
+        same = ("command", "description", "pattern_key")
+        return next((_text(entry.get("request_id")) for entry in reversed(waiting)
+                     if (entry.get("request_id") == asked if asked
+                         else all(entry.get(k, "") == kwargs.get(k, "") for k in same))), "")
+    except Exception:  # noqa: BLE001 — go by what Hermes reports
+        return None
+
+
+def _hold_muted_approval(kwargs: dict[str, Any], named: str, send: Callable[[], None]) -> bool:
+    """Sends an approval's push once nobody has answered it for
+    MUTED_APPROVAL_HOLD_S. False when it can't be held, so it goes now."""
+    session_key = _text(kwargs.get("session_key"))
+    key, token, request = (session_key, named), object(), _queued_approval(kwargs)
+
+    def due() -> None:
+        with _muted_approvals_lock:
+            held = _muted_approvals.get(key)
+            if held is None or held[0] is not token:
+                return
+            del _muted_approvals[key]
+        # One that was interrupted may never report an answer, and another
+        # approval waiting in the chat by then isn't this one.
+        if request:
+            asked = _queued_approval({**kwargs, "request_id": request}) != ""
+        else:
+            asked = request == "" or _still_asked(session_key)
+        if asked:
+            _quietly(send)
+
+    with _muted_approvals_lock:
+        held = _muted_approvals.get(key)
+        if held is not None and held[2] == request:
+            return True  # the same one asked again (Hermes joins the two): its push is on its way
+        if held is not None:
+            _cancel(held[1])  # stopped, then asked anew: the new one waits its own time
+            del _muted_approvals[key]
+        if len(_muted_approvals) >= MAX_TURN_STARTS:
+            return False
+        try:
+            _muted_approvals[key] = (token, _later(MUTED_APPROVAL_HOLD_S, due), request)
+        except Exception:  # noqa: BLE001 — couldn't start a timer
+            return False
+    return True
+
+
+def _drop_muted_approval(session_key: str, named: str) -> None:
+    with _muted_approvals_lock:
+        held = _muted_approvals.pop((session_key, named), None)
+    if held is not None:
+        _cancel(held[1])
+
+
 def _approval_turn(kwargs: dict[str, Any]) -> str:
     """The session whose turn an approval holds up, "" when Hermes names none:
     a workstream's own for one its delegate agent asks (notifier issue 1897)."""
@@ -2182,7 +2265,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
     # (notifier issue 908): this push is how the user hears of it.
     wait = "" if room_title else work_tool.wait_title(wait_session)
     named = room_title or wait
-    queued = enqueue(push_event(
+    event = push_event(
         "approval.needed",
         identifier=event_id("approval", session_id, turn_id, kwargs.get("pattern_key"), kwargs.get("command")),
         session_id=session_id,
@@ -2209,10 +2292,29 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
             if session_id and description
             else None
         ),
-    ))
-    if queued:
-        # Its push went: the Bot Chat's answer to the wait needs none (notifier issue 908).
-        _quietly(work_tool.wait_pushed, wait_session)
+    )
+    named_as = _approval_named(kwargs)
+
+    def push() -> None:
+        nonlocal queued
+        queued = enqueue(event)
+        if queued:
+            # Its push went: the Bot Chat's answer to the wait needs none (notifier issue 908).
+            _quietly(work_tool.wait_pushed, wait_session)
+
+    def push_late() -> None:
+        push()
+        with _approval_routings_lock:
+            routing = _approval_routings.get(session_id)
+            newest = routing is None or not routing[2] or list(routing[2])[-1] == named_as
+        if queued and newest:
+            # Its notification may answer it from now on; its alert call keeps its minute.
+            keep_waiting()
+
+    held = _approval_source_muted(kwargs, _text(kwargs.get("session_id")) or session_id) \
+        and _hold_muted_approval(kwargs, named_as, push_late)
+    if not held:
+        push()
 
     def list_waiting() -> None:
         # Again when an approval delivered after this one is answered first: the
@@ -2221,6 +2323,9 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         # user too (#449), beside the answerable notification.
         calls.alert(session_id, "approval", description, profile=_current_profile(),
                     turn_session_id=turn_session)
+        keep_waiting()
+
+    def keep_waiting() -> None:
         # The command and description, for Conduit's "Needs you" list, and for a
         # call answered with no chat open (the Watch) to read out; its spoken
         # answer reaches Hermes from here (followed only with alert calls on).
@@ -2266,6 +2371,8 @@ def _post_approval_response(**kwargs: Any) -> None:
     # attribution already established when this run's owner card was sent.
     # Never treat an ambiguous *new* request as the owner's to get a clear.
     named = _approval_named(kwargs)
+    if kwargs.get("surface") != "smart":  # a smart verdict's was never asked of the user
+        _drop_muted_approval(session_key, named)
     others: tuple[str, ...] = ()
     newest = False
     with _approval_routings_lock:

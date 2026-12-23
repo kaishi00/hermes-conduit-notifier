@@ -79,7 +79,9 @@ jobs:
     name: Hermes ${{ matrix.ref }}
     needs: refs
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A run takes 15 to 19 minutes, and a canary's more: at 20 a slow one was
+    # cut off and read as Hermes breaking us (notifier issue 1925).
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -182,7 +184,7 @@ jobs:
             if [ -f "$dir/junit.xml" ]; then
               report "$dir/junit.xml" --ref "$ref" --run-url "$RUN_URL" --changed "$dir/changed.txt"
             else
-              # The run left no JUnit results (for example, pytest was interrupted).
+              # The run left no JUnit results (for example, pytest was interrupted or ran out of time).
               report --no-results --ref "$ref" --run-url "$RUN_URL"
             fi
           done

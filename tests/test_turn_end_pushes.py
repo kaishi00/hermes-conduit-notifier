@@ -1288,6 +1288,127 @@ def test_an_approval_in_a_room_this_hermes_hosts_opens_the_room_and_needs_you_na
     assert (wait["room"], wait["title"]) == ("conduit-1", "Zoo trip")
 
 
+@pytest.fixture
+def muted_terminal(pushed, monkeypatch, tmp_path):
+    """An approval asked in a turn from the terminal, whose replies are off: the held pushes, by their delay."""
+    timers, waits, queue = [], [], []
+    monkeypatch.setattr(plugin, "_later", lambda delay, work: timers.append((delay, work)) or types.SimpleNamespace(cancel=lambda: None))
+    monkeypatch.setattr(plugin, "enqueue", lambda event: pushed.append(event) or True)
+    monkeypatch.setattr(plugin, "_muted_approvals", {})
+    monkeypatch.setattr(plugin, "_approval_routings", {})
+    gate = types.ModuleType("approval.gate")
+    gate.list_gateway_approvals = lambda key: [dict(entry) for entry in queue]
+    gate.get_pending_gateway_approval = lambda key: dict(queue[0]) if queue else None
+    monkeypatch.setitem(sys.modules, "approval", types.ModuleType("approval"))
+    monkeypatch.setitem(sys.modules, "approval.gate", gate)
+    monkeypatch.setattr(plugin, "_emit_notifications_clear", lambda **kwargs: None)
+    monkeypatch.setattr(plugin.calls, "alert", lambda *args, **kwargs: waits.append("alert"))
+    monkeypatch.setattr(plugin.calls, "note_waiting", lambda *args, **kwargs: waits.append(kwargs["pushed"]) or False)
+    plugin.reply_sources.ReplySourcesStore(tmp_path).set_notify("terminal", False)
+    return types.SimpleNamespace(timers=timers, waits=waits, queue=queue, gate=gate, sent=pushed)
+
+
+APPROVAL = dict(session_key="s", session_id="s", description="rm -rf build", command="rm -rf build", pattern_key="rm",
+                surface="cli")
+
+
+def test_an_approval_from_a_muted_source_notifies_only_once_its_unanswered(muted_terminal):
+    # notifier issue 1777: answering at the terminal sends nothing. A terminal's
+    # own prompt is never in Hermes' queue of approvals.
+    plugin._pre_approval_request(**APPROVAL, turn_id="t")
+    assert muted_terminal.sent == [] and muted_terminal.waits == ["alert", False], "listed and its call set at once"
+    [(delay, due)] = muted_terminal.timers
+    assert delay == plugin.MUTED_APPROVAL_HOLD_S < plugin.calls.ALERT_DELAY_S
+    # Hermes joining the same request again neither notifies nor waits anew.
+    plugin._pre_approval_request(**APPROVAL, turn_id="t", coalesced=True)
+    assert len(muted_terminal.timers) == 1
+    due()
+    assert _types(muted_terminal.sent) == ["approval.needed"]
+    assert muted_terminal.waits[-1] is True and muted_terminal.waits.count("alert") == 2, "its Approve works; no new call"
+    due()
+    assert len(muted_terminal.sent) == 1
+
+
+def test_an_answered_or_interrupted_approval_from_a_muted_source_sends_nothing(muted_terminal):
+    plugin._pre_approval_request(**APPROVAL, turn_id="t")
+    # Another command's verdict in the same chat isn't its answer.
+    plugin._post_approval_response(**{**APPROVAL, "command": "ls"}, choice="once")
+    plugin._post_approval_response(**{**APPROVAL, "surface": "smart"}, choice="once")
+    assert len(plugin._muted_approvals) == 1
+    plugin._post_approval_response(**APPROVAL, choice="once")
+    muted_terminal.timers[0][1]()
+    assert muted_terminal.sent == [] and plugin._muted_approvals == {}
+
+
+def _asked_in_the_app(muted_terminal, monkeypatch, request, **fields):
+    """An approval from the terminal app, which waits in Hermes' queue."""
+    monkeypatch.setattr(plugin.reply_sources, "current_platform", lambda: "cli")
+    approval = {**APPROVAL, "surface": "tui", **fields}
+    muted_terminal.queue.append({k: approval[k] for k in ("command", "description", "pattern_key")} | {"request_id": request})
+    plugin._pre_approval_request(**approval, turn_id="t-" + request)
+
+
+def test_a_stopped_approval_from_a_muted_source_sends_nothing_while_another_waits(muted_terminal, monkeypatch):
+    _asked_in_the_app(muted_terminal, monkeypatch, "r1")
+    muted_terminal.queue.clear()  # stopped: Hermes reports no answer
+    _asked_in_the_app(muted_terminal, monkeypatch, "r2", command="ls", description="ls")
+    muted_terminal.timers[0][1]()
+    assert muted_terminal.sent == []
+    muted_terminal.timers[1][1]()
+    assert [event["body"] for event in muted_terminal.sent] == ["ls"]
+
+
+def test_a_stopped_approval_asked_again_waits_its_own_time(muted_terminal, monkeypatch):
+    _asked_in_the_app(muted_terminal, monkeypatch, "r1")
+    muted_terminal.queue.clear()
+    _asked_in_the_app(muted_terminal, monkeypatch, "r2")
+    [(_, first), (_, second)] = muted_terminal.timers
+    first()
+    assert muted_terminal.sent == []
+    second()
+    assert _types(muted_terminal.sent) == ["approval.needed"]
+
+
+def test_a_held_approval_goes_by_any_waiting_one_where_the_queue_cant_be_listed(muted_terminal, monkeypatch):
+    del muted_terminal.gate.list_gateway_approvals
+    _asked_in_the_app(muted_terminal, monkeypatch, "r1")
+    muted_terminal.queue.clear()
+    muted_terminal.timers[0][1]()
+    assert muted_terminal.sent == []
+
+
+def test_unloading_drops_the_held_approvals(muted_terminal, monkeypatch):
+    monkeypatch.setattr(plugin.calls, "stop", lambda: None)
+    plugin._pre_approval_request(**APPROVAL, turn_id="t")
+    plugin._unload()
+    muted_terminal.timers[0][1]()
+    assert muted_terminal.sent == [] and plugin._muted_approvals == {}
+
+
+def test_an_approval_whose_source_cant_be_told_notifies_at_once(muted_terminal, monkeypatch):
+    def broken():
+        raise RuntimeError("no gateway")
+
+    monkeypatch.setattr(plugin.reply_sources, "current_platform", broken)
+    plugin._pre_approval_request(**{**APPROVAL, "surface": "gateway"}, turn_id="t")
+    assert _types(muted_terminal.sent) == ["approval.needed"] and muted_terminal.timers == []
+
+
+def test_an_approval_from_any_other_source_notifies_at_once(muted_terminal):
+    plugin._pre_approval_request(**{**APPROVAL, "surface": "gateway"}, turn_id="t")
+    assert _types(muted_terminal.sent) == ["approval.needed"] and muted_terminal.timers == []
+    assert muted_terminal.waits == ["alert", True]
+
+
+def test_an_approval_that_cant_be_held_notifies_at_once(muted_terminal, monkeypatch):
+    def refuse(delay, work):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(plugin, "_later", refuse)
+    plugin._pre_approval_request(**APPROVAL, turn_id="t")
+    assert _types(muted_terminal.sent) == ["approval.needed"] and plugin._muted_approvals == {}
+
+
 ROUTING_PROMPT = ('[Discussion: "Zoo trip"] You are @ada, the lead of this room.\n\nMembers:\n- @ada (you)\n- @linus\n\n'
                   "The message (from the user):\n  Plan the day\n\n"
                   f"{plugin.room_rules.LEAD_ROUTING_MARK}, so you decide who takes it: pick the member(s) whose role the request "

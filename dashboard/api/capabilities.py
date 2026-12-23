@@ -30,6 +30,9 @@ ROUTE_CAPABILITIES = (
     "memory",
     "personality",
     "gpt-live",
+    # POST /gpt-live/session takes a custom voice's ID (voice_…) as `voice`
+    # (hermes-conduit-desktop#2301).
+    "gpt-live-custom-voice",
     "grok-live",
     "voice-sessions",
     "voice-tags",
@@ -71,6 +74,8 @@ ROUTE_CAPABILITIES = (
     "turn-surface-windows",
     # POST /turn-surface takes `linux`: Conduit for desktop on a Linux PC.
     "turn-surface-linux",
+    # POST /turn-surface takes `android`: Conduit for Android, the community's app.
+    "turn-surface-android",
     # POST /turn-surface takes `browser`: the page Conduit for desktop's shared
     # browser shows beside the chat, for that message's turn.
     "turn-surface-browser",

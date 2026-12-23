@@ -142,7 +142,7 @@ def main(argv: List[str]) -> int:
 
     if args.no_results:
         found = [harness_failure("no JUnit results were produced",
-                                 "Check the matrix job's install and test steps for the cause.")]
+                                 "Check the matrix job's install and test steps for the cause: a job that ran out of time is ours, not Hermes'.")]
     else:
         found = failures(args.junit)
     changed = args.changed.read_text() if args.changed and args.changed.exists() else ""

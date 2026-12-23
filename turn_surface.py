@@ -275,6 +275,8 @@ SURFACES = {
     "windows": "the user's Windows PC",
     # Conduit for desktop on Linux (capability `turn-surface-linux`).
     "linux": "the user's Linux PC",
+    # Conduit for Android, the community's app (capability `turn-surface-android`).
+    "android": "the user's Android phone or tablet",
     "vision": "the user's Apple Vision Pro",
     "watch": "the user's Apple Watch",
     "carplay": "CarPlay in the user's car",
@@ -299,7 +301,7 @@ HINTS = {
 # questions shows as a form (hermes-conduit's ClarifyActivity.isForm). Only
 # when Conduit says it was typed: spoken, a form is read out one question at
 # a time, and Conduit reports how every message it sends was entered.
-SCREENS = ("iphone", "ipad", "mac", "windows", "linux", "vision")
+SCREENS = ("iphone", "ipad", "mac", "windows", "linux", "android", "vision")
 FORM_HINT = ("When you need several details only the user can give (like dates or a budget), ask them in one "
              "clarify call with open questions: Conduit shows it as a form, and they may leave some blank.")
 # Said for a spoken message, a voice call's or a voice job's: the answer is

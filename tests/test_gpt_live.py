@@ -414,7 +414,7 @@ def test_a_multibyte_briefing_at_the_limit_fits_the_request_body(client, openai)
     assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "briefing": briefing}).status_code == 200
 
 
-@pytest.mark.parametrize("voice", ["../x", "a b", 5, "x" * 40])
+@pytest.mark.parametrize("voice", ["../x", "a b", 5, "x" * 40, "voice_" + "a" * 65, "voice_a b"])
 def test_session_rejects_a_malformed_voice(client, openai, voice):
     response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "voice": voice})
     assert response.status_code == 400
@@ -589,6 +589,17 @@ def test_hermes_path_reports_the_briefing_only_when_its_config_carries_it(client
     body = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "briefing": "[Conduit rules]"}).json()
     assert body["briefing_applied"] is True
     assert body["voice"] == "marin"
+
+
+def test_hermes_path_sends_a_custom_voice_as_an_object(client, openai, monkeypatch):
+    # Hermes sends every voice as text (NousResearch/hermes-agent#167263).
+    calls = []
+    _upstream(monkeypatch, calls, built=lambda live: {"audio": {"output": {"voice": live["subscription_voice"]}}})
+    body = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "voice": CUSTOM_VOICE}).json()
+    assert body["voice"] == CUSTOM_VOICE
+    assert calls[-1][2] == {"audio": {"output": {"voice": {"id": CUSTOM_VOICE}}}}
+    client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "voice": "sol"})
+    assert calls[-1][2] == {"audio": {"output": {"voice": "sol"}}}
 
 
 def test_hermes_path_leaves_the_opening_to_conduit(client, openai, monkeypatch):
@@ -850,6 +861,38 @@ def test_api_billing_uses_the_public_live_api_on_the_hosts_key(client, api_key, 
     assert session["input"] == history and "initial_items" not in session
     assert "Be brief." in session["instructions"]
     assert "sk-live-test" not in response.text
+
+
+CUSTOM_VOICE = "voice_6b28b29734788191a58d43cbf8348781"
+
+
+def _custom_voice_call(client, openai, **ask):
+    body = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "voice": f" {CUSTOM_VOICE} ", **ask}).json()
+    assert body["voice"] == CUSTOM_VOICE
+    assert openai.calls[0][2]["session"]["audio"] == {"output": {"voice": {"id": CUSTOM_VOICE}}}
+
+
+# Conduit desktop issue 2301: OpenAI takes a custom voice as {"id": ...}, a built-in one as text.
+def test_an_api_call_sends_a_custom_voice_as_an_object(client, api_key, openai):
+    _custom_voice_call(client, openai, billing="api")
+
+
+def test_a_subscription_call_sends_a_custom_voice_as_an_object(client, openai):
+    _custom_voice_call(client, openai)
+
+
+def test_a_custom_voice_picks_the_model_that_has_them_unless_the_profile_names_one(client, api_key, openai):
+    ask = {"sdp": OFFER, "billing": "api", "voice": CUSTOM_VOICE}
+    assert client.post(f"{BASE}/gpt-live/session", json=ask).json()["model"] == "gpt-live-1.1"
+    assert openai.calls[0][2]["session"]["model"] == "gpt-live-1.1"
+    api_key.config["voice"]["gpt_live"]["model"] = "gpt-live-2"
+    assert client.post(f"{BASE}/gpt-live/session", json=ask).json()["model"] == "gpt-live-2"
+
+
+def test_a_custom_voice_set_on_the_host_is_sent_as_an_object(client, api_key, openai):
+    api_key.config["voice"]["gpt_live"]["voice"] = CUSTOM_VOICE
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).json()["voice"] == CUSTOM_VOICE
+    assert openai.calls[0][2]["session"]["audio"] == {"output": {"voice": {"id": CUSTOM_VOICE}}}
 
 
 def test_api_billing_reads_the_profiles_api_model_voice_and_base_url(client, api_key, openai):

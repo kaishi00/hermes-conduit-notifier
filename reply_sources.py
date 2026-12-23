@@ -16,6 +16,8 @@ turn), so the turn's hooks read that connection:
   jobs say so on their transport): "conduit".
 - A browser engine without that header (Hermes Desktop, the web dashboard):
   "desktop".
+- On the gateway's session authority no connection is bound: the turn names
+  its client (``turn_client_source``).
 - No app connection: the turn's ``platform`` tells. ``cli`` is the terminal;
   a Hermes messaging platform (Telegram, Discord, Slack, a plugin platform…)
   is "messaging".
@@ -285,15 +287,32 @@ def turn_client_source() -> str | None:
     ``tui``). The session authority binds no client to a turn, so this is
     what tells them apart there (notifier#1254). None outside the gateway
     process, for automation, and for a client that announced nothing (as
-    Conduit doesn't: its report says it sent the message). Never imports
-    the gateway, as above."""
+    Conduit doesn't: its report says it sent the message). The TUI may
+    announce nothing either (Hermes v1.0.7 and v1.0.8), but asks for the
+    terminal's reply format with each message it sends, so that names it
+    (notifier#1775). Never imports the gateway, as above."""
     getter = getattr(sys.modules.get("hermes_cli.plugin_session"), "turn_client", None)
     try:
         client = getter() if callable(getter) else None
+        if client is None and _turn_surface() == "tui":
+            return "terminal"
     except Exception:  # noqa: BLE001 — unknown: the push goes out
         return None
     kind = client.get("kind") if isinstance(client, dict) else None
     return _CLIENT_KINDS.get(kind) if isinstance(kind, str) else None
+
+
+def _turn_surface() -> str | None:
+    """The ``surface`` the running turn's message was sent with
+    (gateway/session_surface.py keeps it with the client's label, and has no
+    call that hands it over). None for automation, and in a delegated child,
+    whose parent's message it is."""
+    in_child = getattr(sys.modules.get("hermes_cli.plugin_session"), "in_delegated_child", None)
+    turn = getattr(sys.modules.get("gateway.session_surface"), "_surface_turn", None)
+    if turn is None or (callable(in_child) and in_child()):
+        return None
+    sent = turn.get()
+    return sent.get("surface") if isinstance(sent, dict) else None
 
 
 def current_platform() -> str | None:

@@ -150,6 +150,9 @@ def test_the_line_names_the_surface_and_how_it_was_entered():
     # Conduit for desktop: a Mac says `mac`, a Windows PC `windows`, a Linux PC `linux`.
     assert surfaces.line("windows", "typed").startswith("[Conduit: this message came from the user's Windows PC, typed. ")
     assert surfaces.line("linux", "typed").startswith("[Conduit: this message came from the user's Linux PC, typed. ")
+    # Conduit for Android, the community's app (notifier issue 1926).
+    assert surfaces.line("android", "typed").startswith(
+        "[Conduit: this message came from the user's Android phone or tablet, typed. ")
     assert "likely driving" in surfaces.line("carplay", "spoken")
     # The Pulse widget's Do it: a tap, never typed or spoken, in Conduit's words.
     assert surfaces.line("widget") == (
@@ -158,7 +161,7 @@ def test_the_line_names_the_surface_and_how_it_was_entered():
 
 
 def test_a_typed_message_on_a_screen_hears_that_open_questions_show_as_a_form():
-    for surface in ("iphone", "ipad", "mac", "windows", "linux", "vision"):
+    for surface in ("iphone", "ipad", "mac", "windows", "linux", "android", "vision"):
         assert surfaces.FORM_HINT in surfaces.line(surface, "typed")
         # Spoken, it's read out one question at a time; and only a message
         # Conduit says was typed hears it.

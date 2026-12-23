@@ -70,7 +70,8 @@ watch_paths:
   - tui_gateway/methods_profiles.py
   - tools/toolsets.py
   # reply_sources.turn_client_source reads hermes_cli.plugin_session.turn_client through sys.modules
-  # (which client typed a message into a chat the authority runs: Desktop's mute, notifier#1254).
+  # (which client typed a message into a chat the authority runs: Desktop's mute, notifier#1254), and
+  # gateway.session_surface._surface_turn for a TUI that names none (the terminal's, notifier#1775).
   - hermes_cli/plugin_session.py
   - gateway/session_surface.py
   # bot_chat_adopt.py's child (imports inside a string, which the scanner can't see).
@@ -140,6 +141,8 @@ notes:
     When run.started has not bound a guest run, the plugin holds owner notifications. It uses
     approval.gate.get_pending_gateway_approval to pin and recheck the request before releasing a
     distinct owner alert. Without that lookup, an ambiguous alert stays suppressed.
+    A muted source's held approval (_queued_approval) finds its own request with list_gateway_approvals and
+    sends its push only while that request waits; without it, while any does.
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for
@@ -1035,7 +1038,7 @@ imports:
   approval.clarify_gateway:
     optional: ["get_clarify_timeout"]
   approval.gate:
-    optional: ["get_pending_gateway_approval"]
+    optional: ["get_pending_gateway_approval", "list_gateway_approvals"]
   bots.live_delivery:
     optional: ["*"]
   cron:
