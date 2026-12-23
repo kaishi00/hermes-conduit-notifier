@@ -89,6 +89,13 @@ def test_hermes_hears_a_change_once(store):
     assert "servings 3" in store.note("s1")
 
 
+def test_typed_text_keeps_its_spaces_and_line_breaks_and_the_note_stays_one_line(store):
+    _save(store, [{"name": "note", "text": "Buy milk \r\n\u200b\tand "}, {"name": "list", "texts": ["a \nb"]}])
+    assert store.states(["s1"]) == {"bagels": [{"name": "note", "text": "Buy milk \n and "},
+                                               {"name": "list", "texts": ["a \nb"]}]}
+    assert "\n" not in store.note("s1")
+
+
 def test_a_note_line_past_its_cap_is_cut_to_it(store):
     _save(store, [{"name": f"v{index}", "text": "x" * 500} for index in range(card_state_store.MAX_STATE)])
     note = store.note("s1")
