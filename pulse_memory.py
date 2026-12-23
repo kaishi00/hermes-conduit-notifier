@@ -137,7 +137,7 @@ CALENDAR_LIMIT = 80
 # What may be said for a place (pulse_followup.PLACE_KINDS), and how long its words may be.
 PLACE_KINDS = ("commitment", "promise")
 PLACE_LIMIT = 60
-# The words that gave a date: a clause or two, as long as its evidence at most.
+# The words that gave a date: longer than its evidence may be isn't the date's words, so it gives none.
 DUE_WORDS_LIMIT = 300
 # Who may say each kind. A fact is the user's too: what Hermes says of them
 # is mostly what it read in their mail or accounts while doing a job (an
@@ -701,8 +701,11 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any) -> bool:
 
 
 def _date_parts(words: Any) -> list[str]:
-    """The words that gave a date, in the parts an ellipsis splits them into."""
-    return [part for part in (_norm(p) for p in _ELLIPSIS.split(_clip(words, DUE_WORDS_LIMIT))) if part]
+    """The words that gave a date, in the parts an ellipsis splits them into:
+    none when they're too long to be them (DUE_WORDS_LIMIT)."""
+    if not isinstance(words, str) or len(words) > DUE_WORDS_LIMIT:
+        return []
+    return [part for part in (_norm(p) for p in _ELLIPSIS.split(words)) if part]
 
 
 def _says(part: str, line: str) -> bool:

@@ -2649,6 +2649,11 @@ def test_a_due_date_said_in_pieces_or_earlier_in_the_chat_is_kept(caplog):
                ("我要去看牙医然后回家休息", "2026-10-21", "明天"),
                ("我要去看牙医然后回家休息", "2026-10-21", "星期三"),
                ("我要去看牙医然后回家休息", "2026-10-21", "星期三一起")) == ["2026-10-21T16:00", "", "", ""]
+    # A passage isn't a date's words, whatever it ends in.
+    passage = "tomorrow " + "we talk about it " * 20
+    chunk = [_row(1, "user", passage, DAY + 60)]
+    assert due(chunk, (passage[:100], "2026-10-21", passage), (passage[:100], "2026-10-21", passage[:300]),
+               (passage[:100], "2026-10-21T16:00", passage + "at four")) == ["", "2026-10-21", ""]
     far = ("十二月三日我想早一点去，今晚一点睡，星期三时间不够，吃一点点", "下午四点见")
     chunk = [*(_row(n, "user", text, DAY + 60 + n) for n, text in enumerate(far, 1)), _row(3, "assistant", "好的", DAY + 70),
              _row(4, "assistant", "还有吗？", DAY + 80), _row(5, "user", "我要去看牙医然后回家休息", DAY + 90)]
