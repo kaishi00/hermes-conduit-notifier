@@ -3120,8 +3120,10 @@ turn ends, and it stays quiet for the replies the plugin keeps quiet by its
 own rules: a reply that is only `[SILENT]`, a bot workstream's turn, a Bot
 Chat's answer to an update that only says a workstream is waiting on you, or
 that is only another bot's (its ask, its note, a report from work done for
-its ask), a room lead's routing pick, a script's or Kanban worker's turn, a quiet cron
-run or Pulse probe. A muted chat stays quiet there through Muted chats
+its ask), a room lead's routing pick, another member's reply in a room set to
+push only its lead's, a script's or Kanban worker's turn, a quiet cron run or
+Pulse probe. A turn that fails and sends the phone a push notifies there too,
+whatever its reply would have been. A muted chat stays quiet there through Muted chats
 (above), which the desktop reads too; what only holds a phone's push (a chat
 on screen on another device, a source you turned off) doesn't apply.
 

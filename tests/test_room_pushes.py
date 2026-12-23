@@ -129,6 +129,8 @@ def test_a_members_failure_still_pushes(root, sent):
     pushes.put(root, "trip", True)
     _turn("The provider returned an error.", failed=True)
     assert [event["type"] for event in sent] == ["turn.failed"]
+    kept = plugin.quiet_turns.QuietTurnStore(root / "profiles" / "nahida").newest(["s-nahida"])
+    assert kept["quiet"] is False, "and Conduit for desktop's notification shows"
 
 
 def test_conduit_reads_and_sets_it(root, monkeypatch):

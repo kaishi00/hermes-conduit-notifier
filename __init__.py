@@ -1609,6 +1609,15 @@ def _note_unanswered_turn(session_id: str, turn_id: Any) -> None:
         logger.debug("conduit_push: couldn't mark the turn unanswered", exc_info=True)
 
 
+def _note_failure_push(session_id: str, turn_id: Any, place: str) -> None:
+    """A failed turn's push goes out, so Conduit for desktop notifies of it too, even when its reply would have
+    stayed quiet (quiet_turns.failure_pushed)."""
+    try:
+        quiet_turns.QuietTurnStore(get_hermes_home()).failure_pushed(session_id, turn_id, place)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't mark the failed turn as pushed", exc_info=True)
+
+
 def _chat_muted(session_id: str) -> bool:
     """Whether the user muted this chat in Conduit (chat_mute.py), or a chat
     it continues through compaction: Hermes compresses a long chat into a new
@@ -1958,6 +1967,8 @@ def _on_session_end(**kwargs: Any) -> None:
     # A failure in a room this Hermes hosts opens the room, as its reply does.
     room = _home_room(session_id)
     room_title = room[1] if room else ""
+    where = "" if room else push_place.place(session_id, task_id=kwargs.get("task_id"), work=work)
+    _note_failure_push(session_id, kwargs.get("turn_id"), where)
     failed = push_event(
         "turn.failed",
         identifier=event_id("failure", kwargs.get("turn_id"), session_id),
@@ -1969,7 +1980,7 @@ def _on_session_end(**kwargs: Any) -> None:
         session_title=room_title or _session_title(session_id),
         room={"id": room[0]} if room else None,
         slot=slot,
-        place="" if room else push_place.place(session_id, task_id=kwargs.get("task_id"), work=work),
+        place=where,
     )
     # A scheduled run's failure notice is its push now (issue 1490).
     _note_run_push(session_id, kwargs.get("task_id"), failed, "")

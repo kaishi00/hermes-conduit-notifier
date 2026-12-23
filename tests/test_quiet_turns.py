@@ -115,6 +115,21 @@ def test_a_failed_turns_end_marks_its_decision_and_an_answered_ones_doesnt(pushe
     assert [(entry["turn"], entry.get("failed", False)) for entry in store.since()] == [("t1", False), ("t2", True)]
 
 
+def test_a_pushed_failure_is_loud_and_one_kept_quiet_stays_quiet(pushed, tmp_path, monkeypatch):  # noqa: F811
+    store = quiet_turns.QuietTurnStore(tmp_path)
+    monkeypatch.setattr(plugin, "_waits_only_turn", lambda turn_id, end=False: True)
+    plugin._post_llm_call(session_id="bc", turn_id="t1", assistant_response="Error: the model refused.")
+    assert store.newest(["bc"])["quiet"] is True
+    plugin._on_session_end(session_id="bc", turn_id="t1", failed=True)
+    assert [event["type"] for event in pushed] == ["turn.failed"] and store.newest(["bc"])["quiet"] is False
+    assert store.since()[0]["failed"] is True, "the replies feed still leaves it out"
+    pushed.clear()
+    monkeypatch.setattr(plugin, "_chat_muted", lambda session_id: True)
+    plugin._post_llm_call(session_id="bc", turn_id="t2", assistant_response="Error: the model refused.")
+    plugin._on_session_end(session_id="bc", turn_id="t2", failed=True)
+    assert pushed == [] and store.newest(["bc"])["quiet"] is True
+
+
 @pytest.mark.parametrize("content", ["not json", "[]", '{"turns": [{"id": "a", "quiet": "yes", "at": 1000}]}'])
 def test_a_file_that_cant_be_read_answers_nothing(tmp_path, content):
     (tmp_path / quiet_turns.FILE_NAME).write_text(content, encoding="utf-8")

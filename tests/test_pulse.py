@@ -2654,13 +2654,13 @@ def test_a_due_date_said_in_pieces_or_earlier_in_the_chat_is_kept(caplog):
     chunk = [_row(1, "user", passage, DAY + 60)]
     assert due(chunk, (passage[:100], "2026-10-21", passage), (passage[:100], "2026-10-21", passage[:300]),
                (passage[:100], "2026-10-21T16:00", passage + "at four")) == ["", "2026-10-21", ""]
-    far = ("十二月三日我想早一点去，今晚一点睡，星期三时间不够，吃一点点，一点一点来，有一点累，买一点儿菜", "下午四点见")
+    far = ("十二月三日我想早一点去，今晚一点睡，星期三时间不够，吃一点点，一点一点来，有一点累，买一点儿菜，吃一点东西，喝一点水，买一点菜", "下午四点见")
     chunk = [*(_row(n, "user", text, DAY + 60 + n) for n, text in enumerate(far, 1)), _row(3, "assistant", "好的", DAY + 70),
              _row(4, "assistant", "还有吗？", DAY + 80), _row(5, "user", "我要去看牙医然后回家休息", DAY + 90)]
     assert due(chunk, *(("我要去看牙医然后回家休息", "2026-12-03", words) for words in
                         ("十二月三日", "下午四点", "今晚一点", "早一点", "星期三时间", "一点点"))) == ["2026-12-03"] * 3 + [""] * 3
     assert due(chunk, *(("我要去看牙医然后回家休息", "2026-12-03", words) for words in
-                        ("一点一点", "有一点", "一点儿"))) == [""] * 3
+                        ("一点一点", "有一点", "一点儿", "吃一点", "喝一点", "买一点"))) == [""] * 6
     assert sum("left out a due date" in record.getMessage() for record in caplog.records) == 3
     assert "zubaru" not in caplog.text
 
