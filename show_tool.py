@@ -251,21 +251,26 @@ TEMPLATES_RULE = "[Your saved card templates (conduit_show type template): {name
 # proactively for anything a visual explains better, without an explicit
 # request; unset or anything else is off, leaving the default rule.
 PROACTIVE_BOARDS_SETTING = "conduit_proactive_boards"
+# No card draws an architecture or a flow: Conduit draws a mermaid block of the
+# reply as a diagram (both apps), which Hermes Desktop's rule leaves out.
+_DIAGRAM_RULE = ("For a system's architecture or a workflow, which no card draws, write a short ```mermaid diagram in "
+                 "your reply, which Conduit draws in place. ")
 PROACTIVE_BOARD_RULE = (
-    "[Conduit draws boards. This profile switched on Proactive boards: draw a board proactively when a visual "
-    "materially improves understanding, even without an explicit request (the weather or a forecast, places on a "
-    "map, a plan by day, numbers to compare, system architecture, multi-stage workflows, UI states, a list to tick "
-    "off, changes to code or a config as a diff). Where the conduit_show description or the drawing-boards skill "
-    "say to draw only when the user asks or the answer would be hard to read without one, or never for an "
-    "explanation, follow this rule instead. For an explanatory visual, load the drawing-boards skill and choose a "
-    "format early; after research, show it with conduit_show as cards (through tool_search and tool_call when it's "
-    "deferred). Keep the substantive explanation in your reply alongside the board, without duplicating it. Draw a "
-    "second board in a reply only when it shows something the first doesn't. When the user has said how they want "
-    "cards used, do as they say. Never draw data as an HTML ::preview page.]")
+    "[Conduit draws boards. This profile switched on Proactive boards: draw one without being asked when a visual "
+    "makes the answer clearly easier to understand (the weather or a forecast, places on a map, a plan by day, "
+    "options or numbers to compare, a system's parts, a process with stages, UI states, a list to tick off, changes "
+    "to code or a config as a diff). A short answer, a few points or a conversation still gets none. Where the "
+    "conduit_show description or the drawing-boards skill say to draw only when the user asks or the answer would be "
+    "hard to read without one, or never for an explanation, follow this rule instead. Show it with conduit_show as "
+    "cards (through tool_search and tool_call when it's deferred). " + _DIAGRAM_RULE + "Keep the explanation in your "
+    "reply, without repeating the board. Draw a second board in a reply only when it shows something the first "
+    "doesn't. When the user has said how they want cards used, do as they say. Never draw data as an HTML ::preview "
+    "page.]")
 
 
 DESKTOP_BOARD_RULE = BOARD_RULE.replace("[Conduit draws boards", "[Hermes Desktop draws boards")
-DESKTOP_PROACTIVE_BOARD_RULE = PROACTIVE_BOARD_RULE.replace("[Conduit draws boards", "[Hermes Desktop draws boards")
+DESKTOP_PROACTIVE_BOARD_RULE = PROACTIVE_BOARD_RULE.replace(
+    "[Conduit draws boards", "[Hermes Desktop draws boards").replace(_DIAGRAM_RULE, "")
 # A Conduit that draws the HTML a reply writes ("reply-html": a page in a card,
 # a few tags as text) hears it may, but only for what no card covers (Eric
 # 2026-11-26: data stays on conduit_show).
@@ -289,6 +294,13 @@ def proactive_boards_enabled() -> bool:
         logger.debug("conduit_push: couldn't read the proactive boards setting", exc_info=True)
         return False
     return isinstance(display, dict) and display.get(PROACTIVE_BOARDS_SETTING) is True
+
+
+def board_slot(rule: str | None) -> str | None:
+    """What every version of this rule opens with (standing_notes): the default and the
+    Proactive boards rule share it, so switching the setting tells a chat the rule it now has."""
+    return next((slot for slot in ("[Conduit draws boards", "[Hermes Desktop draws boards")
+                 if rule and rule.startswith(slot)), None)
 
 
 def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambda: False) -> str | None:

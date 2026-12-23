@@ -1002,11 +1002,13 @@ def test_proactive_boards_setting_adds_the_proactive_rule(tool_home, monkeypatch
     rule = tool.board_rule("conduit")
     assert rule == tool.PROACTIVE_BOARD_RULE != tool.BOARD_RULE
     assert pathlib.Path(seen[0]).parent == tool_home and pathlib.Path(seen[0]).name == "config.yaml"
-    for phrase in ("This profile switched on Proactive boards", "draw a board proactively",
-                   "even without an explicit request", "the weather or a forecast", "numbers to compare",
-                   "system architecture", "multi-stage workflows", "UI states", "changes to code or a config as a diff",
+    for phrase in ("This profile switched on Proactive boards", "without being asked",
+                   "the weather or a forecast", "options or numbers to compare",
+                   "a system's parts", "a process with stages", "UI states", "changes to code or a config as a diff",
+                   "A short answer, a few points or a conversation still gets none",
                    "Where the conduit_show description or the drawing-boards skill say to draw only when the user asks",
-                   "never for an explanation, follow this rule instead", "Keep the substantive explanation",
+                   "never for an explanation, follow this rule instead", "Keep the explanation in your reply",
+                   "```mermaid diagram in your reply",
                    "second board in a reply only when it shows something the first doesn't",
                    "When the user has said how they want cards used, do as they say",
                    "Never draw data as an HTML ::preview page."):
@@ -1022,6 +1024,7 @@ def test_proactive_boards_setting_adds_the_proactive_rule(tool_home, monkeypatch
     monkeypatch.setattr(tool, "_desktop_app", lambda: True)
     assert tool.board_rule("desktop", desktop_half=lambda: True) == tool.DESKTOP_PROACTIVE_BOARD_RULE
     assert tool.DESKTOP_PROACTIVE_BOARD_RULE.startswith("[Hermes Desktop draws boards")
+    assert "mermaid" not in tool.DESKTOP_PROACTIVE_BOARD_RULE and "Conduit draws in" not in tool.DESKTOP_PROACTIVE_BOARD_RULE
 
 
 def test_proactive_boards_setting_is_off_unless_true_and_readable(tool_home, monkeypatch):

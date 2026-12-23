@@ -174,3 +174,24 @@ def test_browser_page_line_through_the_hook(progress_gateway, client):
     assert PAGE["url"] in second
     assert surfaces.BROWSER_HINT_TOLD in second
     assert plugin.notify_tool.PROGRESS_NOTE not in second
+
+
+def test_switching_proactive_boards_off_again_tells_the_default_rule_again():
+    show = plugin.show_tool
+    for default, proactive in ((show.BOARD_RULE, show.PROACTIVE_BOARD_RULE),
+                               (show.REPLY_HTML_BOARD_RULE, show.REPLY_HTML_PROACTIVE_BOARD_RULE),
+                               (show.DESKTOP_BOARD_RULE, show.DESKTOP_PROACTIVE_BOARD_RULE)):
+        slot = show.board_slot(default)
+        assert slot and show.board_slot(proactive) == slot
+        # Newest first: the default rule, then the setting switched on.
+        told = standing.told_by(["again\n\n" + proactive, "hi\n\n" + default])
+        assert standing.unless_told(proactive, told, slot=slot) is None
+        assert standing.unless_told(default, told, slot=slot) == default
+    assert show.board_slot(None) is None
+
+
+def test_the_hook_tells_the_default_rule_after_proactive_boards_goes_off(monkeypatch):
+    show = plugin.show_tool
+    told = standing.told_by(["again\n\n" + show.PROACTIVE_BOARD_RULE, "hi\n\n" + show.BOARD_RULE])
+    monkeypatch.setattr(plugin, "_board_rule", lambda _platform, _session: show.BOARD_RULE)
+    assert plugin._untold_board_rule("tui", "chat", told) == show.BOARD_RULE
