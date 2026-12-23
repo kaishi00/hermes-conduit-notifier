@@ -10,12 +10,13 @@ its Work strip counts as "needs you" (Eric, 2026-12-04). The list only reads: an
 issue 3548), and a question on the card Conduit draws from the row's ``decision`` when
 Hermes drew none in the chat (hermes-conduit issue 2556), through the relay on
 a phone, through ``/waiting/answer`` on a computer (hermes-conduit issue 3626).
-``replies`` are the profile's recent finished turns whose push decision was
-not quiet (quiet_turns.py), oldest first, kept for MAX_AGE_S: a phone on
-Direct Connection, which no relay push reaches, polls them with ``?after=``
-(the ``at`` of its last answer's newest reply, as the rings feed's cursor)
-and notifies each new one once, so a finished reply arrives over Direct as
-it does by relay. ``questions`` are
+``replies`` are the profile's recent finished turns that weren't kept quiet
+(quiet_turns.py), oldest first: a phone on Direct Connection, which no relay
+push reaches, polls them with ``?after=`` (the ``at`` of its last answer's
+newest reply, as the rings feed's cursor) and notifies each new one once, so
+a finished reply arrives over Direct as it does by relay. With a cursor above
+zero, a phone that was off the network also gets the replies it would have
+been pushed, back to REPLY_AGE_S. ``questions`` are
 the ones that wait past their turn (work_propose, and a clarify question kept
 after it ran out), answered through the Work panel's question route. The list names the
 profile's relay gateway (``gateway_id``), so that card's answer is sealed for
@@ -134,13 +135,6 @@ def _open_questions(home: Any) -> list:
     return cards
 
 
-# The newest replies a cursor poll answers with: the store keeps at most
-# MAX_TURNS chats' decisions, and a phone polls every few seconds while it
-# is on screen, so the feed never grows past a page a notification sweep
-# would post at once.
-REPLIES_MAX = 50
-
-
 def _muted_chats(home: Any, session_ids: list) -> set:
     """Which of ``session_ids`` the user muted in Conduit (chat_mute.py), a
     chat it continues through compaction included: the turn-end hooks skip a
@@ -159,6 +153,19 @@ def _muted_chats(home: Any, session_ids: list) -> set:
         return set()
 
 
+def _newest_of_older(entries: list, older_than: float) -> list:
+    """``entries`` (oldest first) without each one made before ``older_than``
+    that a later one of the same chat and place follows."""
+    seen: set = set()
+    kept = []
+    for entry in reversed(entries):
+        key = (entry["id"], entry.get("place") or "")
+        if key not in seen or entry["at"] >= older_than:
+            kept.append(entry)
+        seen.add(key)
+    return kept[::-1]
+
+
 def _recent_replies(home: Any, after: Optional[float]) -> list:
     """The profile's recent finished replies that were not kept quiet
     (quiet_turns.QuietTurnStore.since), oldest first: each reply's chat,
@@ -166,10 +173,15 @@ def _recent_replies(home: Any, after: Optional[float]) -> list:
     title when the session store names one, composed into
     ``session_title`` the way a push's chat title reads ("place · chat").
     Each row's ``id`` is its chat and finish time together, so the same
-    turn never answers twice and a chat's next turn is a new row. Past
-    REPLIES_MAX, the oldest come first, so the next poll (from the newest
-    answered) takes the rest. Nothing when the decisions can't be read, as
-    the waits still list. A scheduled report shown in a Bot Chat is one too,
+    turn never answers twice and a chat's next turn is a new row. Every
+    reply after the cursor answers at once (the store keeps at most
+    MAX_TURNS): Conduit for Android, catching up after a gap, also reads its
+    chat list in the same sweep, and a reply held back for a later page
+    would notify from both. Past MAX_AGE_S a chat answers with its newest
+    reply alone, per ``place`` (each job's report in a Bot Chat has its own):
+    the phone keeps one notification per chat and can preview only the newest
+    message. Nothing when the decisions can't be read, as the
+    waits still list. A scheduled report shown in a Bot Chat is one too,
     with the job as its ``place`` (cron_bot_chat)."""
     try:
         module = core._plugin_package_module("quiet_turns")
@@ -179,7 +191,8 @@ def _recent_replies(home: Any, after: Optional[float]) -> list:
     # A turn that ended failed or stopped sent its failure, or nothing, never the reply.
     entries = [entry for entry in entries if not entry["quiet"] and not entry.get("failed")]
     muted = _muted_chats(home, [entry["id"] for entry in entries])
-    entries = [entry for entry in entries if entry["id"] not in muted][:REPLIES_MAX]
+    entries = [entry for entry in entries if entry["id"] not in muted]
+    entries = _newest_of_older(entries, time.time() - module.MAX_AGE_S)
     try:
         titles = core._plugin_package_module("session_titles").title
     except Exception:  # noqa: BLE001 — rows without a title still list

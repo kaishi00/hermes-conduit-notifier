@@ -115,7 +115,7 @@ def _turn(reply, *, failed=False):
 
 def test_a_members_reply_stays_in_the_room(root, sent, monkeypatch):
     noted = []
-    monkeypatch.setattr(plugin, "_note_quiet_turn", lambda session_id, quiet, *rest: noted.append(quiet))
+    monkeypatch.setattr(plugin, "_note_quiet_turn", lambda session_id, quiet, *rest, **kwargs: noted.append(quiet))
     _turn("My part is done.")
     assert [event["type"] for event in sent] == ["response.ready"]
     sent.clear()

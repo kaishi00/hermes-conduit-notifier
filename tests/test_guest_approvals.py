@@ -542,7 +542,7 @@ def test_the_owners_own_approvals_still_push(pushed, tmp_path, monkeypatch):
 
 def test_a_guest_reply_sends_the_owner_no_push(pushed, tmp_path, monkeypatch):
     noted = []
-    monkeypatch.setattr(plugin, "_note_quiet_turn", lambda session_id, quiet, *rest: noted.append(quiet))
+    monkeypatch.setattr(plugin, "_note_quiet_turn", lambda session_id, quiet, *rest, **kwargs: noted.append(quiet))
     ledger = ledger_module.Ledger(tmp_path)
     ledger.begin("turn-0821", "g1", "api_shared_chat", "laifu")
 

@@ -92,6 +92,70 @@ def test_old_decisions_answer_nothing_and_the_file_stays_small(tmp_path):
     assert all(entry["id"] != "old" for entry in turns)
 
 
+def test_a_cursor_reaches_back_a_day_for_the_replies_a_phone_missed(tmp_path):
+    clock = Clock()
+    store = quiet_turns.QuietTurnStore(tmp_path, clock)
+    store.note("read", False)
+    cursor = clock.now
+    clock.now += 60
+    store.note("missed", False)
+    store.note("quiet", True)
+    store.note("failed", False, turn_id="t1")
+    store.ended("failed", "t1")
+    clock.now += quiet_turns.MAX_AGE_S + 1
+    assert [row["id"] for row in store.since(cursor)] == ["missed"], "quiet and failed ones age out as before"
+    assert len(store._load()["turns"]) == 4
+    store.note("new", False)  # a write drops the old decisions no phone is owed
+    assert [row["id"] for row in store._load()["turns"]] == ["read", "missed", "new"]
+    assert [row["id"] for row in store.since(cursor)] == ["missed", "new"]
+    # Without a cursor, or from a phone's first poll, only the last few minutes.
+    assert [row["id"] for row in store.since()] == ["new"]
+    assert [row["id"] for row in store.since(0)] == ["new"]
+    assert store.newest(["missed"]) is None, "no turn just ended there"
+    clock.now += quiet_turns.REPLY_AGE_S
+    assert [row["id"] for row in store.since(cursor)] == ["new"]
+    clock.now += 1
+    assert store.since(cursor) == []
+
+
+def test_quiet_turns_never_push_out_an_unread_reply(tmp_path):
+    clock = Clock()
+    store = quiet_turns.QuietTurnStore(tmp_path, clock)
+    store.note("unread", False)
+    for n in range(quiet_turns.MAX_TURNS + 5):
+        clock.now += 1
+        store.note(f"q{n}", True)
+    turns = store._load()["turns"]
+    assert turns[0]["id"] == "unread" and len(turns) == quiet_turns.MAX_TURNS + 1
+    for n in range(quiet_turns.MAX_TURNS):
+        clock.now += 1
+        store.note(f"r{n}", False)
+    heard = [row["id"] for row in store.since(1) if not row["quiet"]]
+    assert len(heard) == quiet_turns.MAX_TURNS and heard[0] == "r0", "the oldest reply goes first"
+
+
+def test_a_reply_no_phone_is_pushed_is_left_out_of_a_catch_up(tmp_path):
+    clock = Clock()
+    store = quiet_turns.QuietTurnStore(tmp_path, clock)
+    store.note("watched", False, unsent=True)
+    assert store.newest(["watched"])["quiet"] is False, "the desktop's answer is the same"
+    assert [row["id"] for row in store.since(1)] == ["watched"], "as before while it's young"
+    clock.now += quiet_turns.MAX_AGE_S + 1
+    assert store.since(1) == []
+    store.note("new", False)
+    assert [row["id"] for row in store._load()["turns"]] == ["new"]
+
+
+@pytest.mark.parametrize("held", ["_desktop_watched", "_conduit_watched", "_computer_in_use", "_chat_muted",
+                                  "_source_notifies"])
+def test_the_hook_marks_a_reply_it_pushes_to_no_phone(pushed, tmp_path, monkeypatch, held):  # noqa: F811
+    monkeypatch.setattr(plugin, held, lambda *args: held != "_source_notifies")
+    plugin._post_llm_call(session_id="bc", turn_id="t1", assistant_response="Done.")
+    plugin._on_session_end(session_id="bc", turn_id="t1", completed=True)
+    (row,) = quiet_turns.QuietTurnStore(tmp_path).since()
+    assert pushed == [] and row["unsent"] is True and row["quiet"] is False
+
+
 def test_a_turn_that_ended_unanswered_marks_only_its_own_decision(tmp_path):
     clock = Clock()
     store = quiet_turns.QuietTurnStore(tmp_path, clock)

@@ -455,22 +455,51 @@ def test_the_waiting_list_feeds_finished_replies_to_a_cursor_poll(paired):
     assert http.get(f"{BASE}/waiting", params={"after": 0}).json()["replies"] == []
 
 
-def test_a_replies_catch_up_answers_the_oldest_page_first(paired):
-    """Past REPLIES_MAX, a poll answers the oldest replies after its cursor,
-    so the next poll, from the newest of those, takes the rest."""
+def test_a_replies_catch_up_after_hours_answers_them_all_at_once(paired):
+    """A phone back after hours off the network gets every reply it missed
+    in one answer: Conduit for Android reads its chat list in the same sweep,
+    so a reply held back for a later page would notify twice."""
     import time
 
-    clock = [time.time() - 5]
-    quiet = api.notifications._quiet_turns().QuietTurnStore(paired, lambda: clock[0])
-    total = api.waiting.REPLIES_MAX + 3
-    for n in range(total):
+    store = api.notifications._quiet_turns()
+    clock = [time.time() - 3 * 3600]
+    quiet = store.QuietTurnStore(paired, lambda: clock[0])
+    for n in range(store.MAX_TURNS):
         quiet.note(f"s-{n}", False)
         clock[0] += 0.01
+    before = time.time() - 4 * 3600
     http = _http()
-    first = http.get(f"{BASE}/waiting", params={"after": 0}).json()["replies"]
-    assert [row["session_id"] for row in first] == [f"s-{n}" for n in range(api.waiting.REPLIES_MAX)]
-    rest = http.get(f"{BASE}/waiting", params={"after": first[-1]["at"]}).json()["replies"]
-    assert [row["session_id"] for row in rest] == [f"s-{n}" for n in range(api.waiting.REPLIES_MAX, total)]
+    caught_up = http.get(f"{BASE}/waiting", params={"after": before}).json()["replies"]
+    assert [row["session_id"] for row in caught_up] == [f"s-{n}" for n in range(store.MAX_TURNS)]
+    # A first poll (after=0) and a plain waits read reach back minutes only.
+    assert http.get(f"{BASE}/waiting", params={"after": 0}).json()["replies"] == []
+    assert "replies" not in http.get(f"{BASE}/waiting").json()
+
+
+def test_a_catch_up_answers_an_older_chat_with_its_newest_reply_per_place(paired):
+    """Hours later the phone keeps one notification per chat and can preview
+    only the newest message, so older replies answer once; reports of two
+    jobs in one Bot Chat each answer, and replies of the last few minutes all
+    do, as before."""
+    import time
+
+    store = api.notifications._quiet_turns()
+    clock = [time.time() - 3 * 3600]
+    quiet = store.QuietTurnStore(paired, lambda: clock[0])
+    for session_id, place in (("chat", ""), ("bot", "News"), ("bot", "Disk"), ("chat", ""), ("bot", "News")):
+        quiet.note(session_id, False, place=place)
+        clock[0] += 60
+    older = [(row["id"], row.get("place")) for row in quiet.since(1)]
+    assert len(older) == 5
+    before = time.time() - 4 * 3600
+    rows = _http().get(f"{BASE}/waiting", params={"after": before}).json()["replies"]
+    assert [(row["session_id"], row.get("place")) for row in rows] == [("bot", "Disk"), ("chat", None), ("bot", "News")]
+    clock[0] = time.time() - 30
+    quiet.note("chat", False)
+    clock[0] += 1
+    quiet.note("chat", False)
+    rows = _http().get(f"{BASE}/waiting", params={"after": before}).json()["replies"]
+    assert [row["session_id"] for row in rows] == ["bot", "bot", "chat", "chat"]
 
 
 def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):
