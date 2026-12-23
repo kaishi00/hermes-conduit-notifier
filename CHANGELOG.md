@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.332.0 (2026-12-23)
+
+### New and improved
+
+- Hermes can write an interactive card straight into its reply, and Conduit draws it while the reply is still being written. Needs a Conduit that draws them.
+
 ## 0.331.2 (2026-12-23)
 
 ### Fixes
