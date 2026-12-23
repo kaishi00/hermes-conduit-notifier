@@ -250,6 +250,19 @@ test("a bound value is cleaned as the host cleans it, and an empty one keeps its
   assert.equal(out.errors.length, 2);
 });
 
+test("a text field its user clears draws empty, not back at its start", () => {
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "name", text: "Ada" }],
+    sections: [{ items: [{ kind: "field", id: "f", input: "text", label: "Name", value: "Ada", bind: [{ to: "value", expr: "name" }] }] }],
+  });
+  assert.equal(card.render().card.sections[0].items[0].value, "Ada");
+  const out = card.dispatch({ path: "sections.0.items.0", value: "" });
+  assert.equal(out.state.name, "");
+  assert.equal(out.card.sections[0].items[0].value, undefined);
+  assert.deepEqual(out.errors, []);
+});
+
 test("a tap's bound label is a message too, so one that isn't plain keeps its start", () => {
   const card = runtime().createCard({
     type: "composed",
