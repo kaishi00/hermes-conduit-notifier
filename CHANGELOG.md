@@ -15,6 +15,17 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.339.3 (2026-12-23)
+
+### Fixes
+
+- A chart in a card no longer stands still when its code works out only the
+  first of several series, such as actuals beside a fixed target.
+- A chart no longer shows new labels over old values when only its labels
+  could be worked out.
+- A table in a card no longer stops updating over an empty cell or a long
+  one, and one whose rows nothing can bring no longer shows as bare headings.
+
 ## 0.339.2 (2026-12-23)
 
 ### Fixes
