@@ -9,6 +9,7 @@ on the model's or the user's behalf is run here, as a normal tool call:
 
 - a ``conduit_show`` the model wrote out in its reply instead of calling it
   (``__init__._rescued_shows``);
+- what a card in a reply is filled with (``card_data``), as calls of that turn;
 - the cron changes behind call watches and place rules (``cronjob_manage``);
 - the voice modes' web search (``web_search``, the dashboard's /web-search,
   run with ``own_rules=False``: it belongs to no chat, so the plugin's

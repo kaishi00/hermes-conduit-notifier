@@ -195,8 +195,11 @@ def compile_reply_cards(body: Any) -> Dict[str, Any]:
     for block in asked:
         if not isinstance(block, dict) or not isinstance(block.get("markup"), str):
             raise core.TokenError(400, "A block needs its markup")
-        card = module.compile_card(block["markup"], final=block.get("final") is True, pictures=pictures.wanted)
-        cards.append(None if card is None else {"card": card, "markdown": module.markdown(card)})
+        # The values a tool's answer gives it: the state saved for the card never sets one back.
+        filled: List[str] = []
+        card = module.compile_card(block["markup"], final=block.get("final") is True, pictures=pictures.wanted, filled=filled)
+        cards.append(None if card is None else {
+            "card": card, "markdown": module.markdown(card), **({"filled": filled} if filled else {})})
     return {"cards": cards}
 
 

@@ -250,6 +250,12 @@ notes:
     tool_dispatch, then each page and picture through tools.url_safety's create_ssrf_safe_client and
     is_safe_url and tools.website_policy's check_website_access. Without one of them nothing is fetched and
     the picture's place in the card stays empty.
+  card data: >-
+    card_data.py fills a card's values from a tool's answer through tool_dispatch, and __init__'s
+    transform_llm_output writes them into the reply, which Hermes then stores and sends as the final text. An MCP tool runs only when
+    its own server marks it read-only, read from tools.mcp_tool's _mcp_tool_server_names and
+    _tool_read_only_hints (what Hermes' trust gate reads). Where those are gone, no MCP tool runs and the
+    card keeps the values it starts with.
   hermes tools the plugin runs: >-
     tool_dispatch.py runs each Hermes tool the plugin uses on someone's behalf as a tool call, through
     handle_function_call (tools.calls since v0.23.6, model_tools before), so every plugin's pre_tool_call
@@ -1157,7 +1163,7 @@ imports:
     optional: ["apply_wal_with_fallback"]
   tools:
     required: ["vision_tools"]
-    optional: ["drive_preview_tool", "subagent_worktree", "toolsets", "voice_live"]
+    optional: ["drive_preview_tool", "mcp_tool", "subagent_worktree", "toolsets", "voice_live"]
   tools.approval:
     required: ["list_gateway_approvals", "resolve_gateway_approval"]
     optional: ["_get_approval_timeout"]
@@ -1183,6 +1189,10 @@ imports:
     optional: ["interrupt_subagent"]
   tools.interrupt:
     optional: ["is_interrupted"]
+  tools.mcp_tool_schema:
+    optional: ["mcp_prefixed_tool_name"]
+  tools.mcp_tool_scope:
+    optional: ["_resolve_server_key"]
   tools.memory_tool:
     required: ["MemoryStore", "get_builtin_memory_config", "get_builtin_memory_store_flags", "get_memory_dir"]
   tools.registry:
@@ -1304,6 +1314,8 @@ module_paths:
   - tools/cronjob_tools
   - tools/delegate_tool_registry
   - tools/interrupt
+  - tools/mcp_tool_schema
+  - tools/mcp_tool_scope
   - tools/memory_tool
   - tools/registry
   - tools/skill_manager_tool

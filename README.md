@@ -4568,7 +4568,18 @@ the schema's `board` section.
   (`og:image`), saved under `cache/conduit-pictures` (the 300 lately asked
   for), so no phone asks that site for it. Hermes hears of it only on a turn
   from Conduits that wait for one (`card-pictures`) and with a web search set
-  up.
+  up. `<Data name="temp" tool="mcp__weather__now" args={{city: "Boston"}}
+  path="current.temp" start={72} />` is a state value filled from a tool's
+  answer (`card_data.py`): the card draws with `start` while the reply
+  streams, and as the reply ends the call runs as one of that turn's (8 s at
+  most, under the chat's own rules) and what came back is written into the tag
+  as `got`, so the chat keeps what each card showed. The route's `filled`
+  names those values, which the state saved for a card never sets back. The
+  card never reaches the tool: `args` is written out by the model, never made
+  from what the user typed, and only tools that change nothing run, the
+  calendar's, contacts', Maps' and health's reads, `web_search`, and MCP tools
+  their own server marks read-only. Hermes hears of it on a turn from Conduits
+  that say `card-data`.
 - **Recipes.** The `conduit_push:drawing-boards` skill holds the plans for a
   trip, a comparison, a dashboard from the user's data and a tracker. On a
   turn from a Conduit that draws boards, Hermes gets a short rule on when to
