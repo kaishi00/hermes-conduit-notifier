@@ -1,6 +1,7 @@
 """Voice messages Hermes writes out when they arrive (dashboard/api/voice_messages.py, hermes-conduit issue 5291)."""
 
 import contextlib
+import hashlib
 import importlib.util
 import os
 import pathlib
@@ -41,6 +42,7 @@ class FakeBroker:
         self.sent = []
         self.running = False
         self.turn_ended = False
+        self.redirect_waits = False
         self.status = "queued"
         self.error = None
         self.unavailable = ""
@@ -60,6 +62,9 @@ class FakeBroker:
                 text, how, alone = compose("rt-1", fake.running)
                 if fake.error:
                     raise fake.error
+                if how == "auto" and fake.redirect_waits:
+                    fake.sent.append((session_id, text, how, submission_id))
+                    return "queued", session_id
                 if how != "after" and fake.turn_ended:
                     text, how = alone, "after"
                 fake.sent.append((session_id, text, how, submission_id))
@@ -159,11 +164,44 @@ def test_a_reply_that_ends_first_leaves_the_whole_message_for_the_next_turn(clie
     assert answer["admission_id"] == "adm-1"
 
 
+def test_words_hermes_holds_behind_the_reply_go_once(client, broker, body, monkeypatch):
+    """A redirect answered "queued": Hermes has the words, so the recording doesn't follow with them again."""
+    monkeypatch.setattr(voice, "heard", lambda path: "stop there")
+    broker.running = broker.redirect_waits = True
+    client.post(f"{BASE}/voice-messages", json={**body, "busy": "interrupt"})
+    said = _settled(client)
+    assert (said["state"], said["status"], said["text"]) == ("sent", "redirected", "stop there")
+    assert len(broker.sent) == 1
+
+
 def test_a_turn_hermes_cant_vouch_for_is_unsure(client, broker, body, monkeypatch):
     monkeypatch.setattr(voice, "heard", lambda _path: "Hi")
     broker.status = "unknown"
     client.post(f"{BASE}/voice-messages", json=body)
     assert _settled(client)["state"] == "unsure"
+
+
+def test_the_turn_hears_where_the_message_was_sent_from(client, broker, body, monkeypatch):
+    kept, dropped = [], []
+    monkeypatch.setattr(voice, "heard", lambda path: "what's this page")
+    monkeypatch.setattr(api.chats, "record_turn_surface", kept.append)
+    monkeypatch.setattr(api.chats, "discard_turn_surface", dropped.append)
+    page = {"url": "https://example.com/a"}
+    client.post(f"{BASE}/voice-messages", json={**body, "turn_surface": {"surface": "mac", "input": "typed", "browser": page}})
+    text = _settled(client)["text"]
+    named = {"session_id": "rt-1", "text_sha256": hashlib.sha256(text.encode()).hexdigest()}
+    assert kept == [{"surface": "mac", "input": "typed", "browser": page, **named}] and dropped == []
+    # One that didn't go leaves no report for the same words sent from elsewhere.
+    broker.error = broker.BrokerError("no", submitted=True)
+    client.post(f"{BASE}/voice-messages", json={**body, "id": "message-0002", "turn_surface": {"surface": "mac"}})
+    assert _settled(client, "message-0002")["state"] == "failed"
+    assert dropped == [named]
+
+
+def test_a_surface_the_plugin_doesnt_know_never_stops_the_message(client, broker, body, monkeypatch):
+    monkeypatch.setattr(voice, "heard", lambda path: "hello")
+    client.post(f"{BASE}/voice-messages", json={**body, "turn_surface": {"surface": "toaster"}})
+    assert _settled(client)["state"] == "sent"
 
 
 def test_with_queue_the_recording_waits_its_turn(client, broker, body, monkeypatch):

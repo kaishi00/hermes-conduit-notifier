@@ -1970,7 +1970,9 @@ goes into the chat's files, as any attachment does, and Conduit hands it over:
   message goes once), the chat, the file on this host and its `@file:`
   reference, and the recording's length. `busy` (`queue`, `steer` or
   `interrupt`, the chat's During a response) says what a running reply does with
-  it. It answers at once with `{ok, id, state: "writing"}`.
+  it. `turn_surface` is `POST /turn-surface`'s body without its `session_id` and
+  `text_sha256`, for the turn's line about where the message was sent from. It
+  answers at once with `{ok, id, state: "writing"}`.
 - `GET /api/plugins/conduit_push/voice-messages/{id}` answers `writing`, then
   `sent` with the message's `text`, what Hermes did with it (`status`) and its
   `admission_id`; `failed` when it didn't go, or `unsure` when Hermes couldn't

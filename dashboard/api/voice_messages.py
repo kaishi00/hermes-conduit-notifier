@@ -7,6 +7,7 @@ it may be locked, or in another chat, by the time the words are there.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import logging
 import os
@@ -19,13 +20,14 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import core, watch_jobs
+from . import chats, core, watch_jobs
 
 logger = logging.getLogger(__name__)
 router = core.router
 
 NO_STORE = {"Cache-Control": "no-store"}
-VOICE_MESSAGE_MAX_BODY_BYTES = 16 * 1024
+# Room for the page a message goes with (``turn_surface``), besides its own few fields.
+VOICE_MESSAGE_MAX_BODY_BYTES = 16 * 1024 + chats.TURN_SURFACE_MAX_BODY_BYTES
 # What Conduit names a recording, on the phone and on the desktop, before or after Hermes' own prefix.
 VOICE_FILE_NAME = re.compile(r"(?:^|[^A-Za-z0-9])voice-message-[^/\\]*\.(?:m4a|mp4|webm|ogg|wav|mp3|aac|caf)$", re.IGNORECASE)
 _ID = re.compile(r"[A-Za-z0-9_-]{8,80}")
@@ -70,8 +72,25 @@ def parse(body: Any) -> Dict[str, Any]:
     busy = body.get("busy", "queue")
     if busy not in BUSY_MODES:
         raise _bad(f"busy must be one of {', '.join(BUSY_MODES)}")
+    surface = body.get("turn_surface")
     return {"id": message_id, "session_id": session_id.strip(), "path": path, "ref": ref,
-            "seconds": float(seconds), "busy": busy}
+            "seconds": float(seconds), "busy": busy, "turn_surface": surface if isinstance(surface, dict) else None}
+
+
+def _report_surface(message: Dict[str, Any], runtime_id: str, whole: str) -> Optional[Dict[str, Any]]:
+    """Where the message was sent from, kept for the turn its words start, as
+    ``POST /turn-surface`` keeps it for a message the device sends itself.
+    Conduit can't report it: the words aren't there until now. Returns what
+    takes the report back, None when there is none. Never raises."""
+    if message["turn_surface"] is None:
+        return None
+    named = {"session_id": runtime_id, "text_sha256": hashlib.sha256(whole.encode("utf-8")).hexdigest()}
+    try:
+        chats.record_turn_surface({**message["turn_surface"], **named})
+    except Exception as exc:  # noqa: BLE001 — the turn gets no line, the message still goes
+        logger.debug("Conduit: a voice message's surface wasn't kept (%s)", type(exc).__name__)
+        return None
+    return named
 
 
 def duration_label(seconds: float) -> str:
@@ -131,7 +150,11 @@ def _send(message: Dict[str, Any], words: str) -> Dict[str, Any]:
     receipt: Dict[str, Any] = {}
     whole = prompt_text(message["seconds"], words, message["ref"])
 
-    def compose(_runtime_id: str, running: bool) -> tuple:
+    reported: Optional[Dict[str, Any]] = None
+
+    def compose(runtime_id: str, running: bool) -> tuple:
+        nonlocal reported
+        reported = _report_surface(message, runtime_id, whole)
         if running and words and message["busy"] != "queue":
             # A turn that ends first doesn't take them: the whole message starts the next.
             return words, "add" if message["busy"] == "steer" else "auto", whole
@@ -148,9 +171,18 @@ def _send(message: Dict[str, Any], words: str) -> Dict[str, Any]:
     except broker.BrokerError as error:
         uncertain = bool(error.submitted and error.uncertain)
         logger.warning("Conduit: a voice message didn't go to chat %s: %s", message["session_id"], error)
+        if reported is not None and not uncertain:
+            try:
+                chats.discard_turn_surface(reported)  # no turn of it is coming to take the report
+            except Exception:  # noqa: BLE001 — it goes stale by itself
+                logger.debug("Conduit: a voice message's surface wasn't taken back", exc_info=True)
         return {"state": "unsure" if uncertain else "failed", "error": str(error)[:300],
                 "reason": "not_owned" if error.not_owned else "owner_busy" if error.owner_busy else None}
-    # Only a turn of the message's own leaves a receipt.
+    # Only a turn of the message's own leaves a receipt. A redirect Hermes answers "queued" has the words waiting
+    # behind the reply: it is a redirect still, as both apps read it (sendIntoRunningTurn on the desktop), and
+    # sending the recording after them would say them twice.
+    if outcome == "queued" and not receipt:
+        outcome = "redirected"
     return {"state": "sent", "status": outcome, "text": whole if receipt else words, "stored_id": tip,
             "admission_id": str(receipt.get("admission_id") or "") or None}
 
