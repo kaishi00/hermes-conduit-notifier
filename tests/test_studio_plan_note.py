@@ -119,6 +119,12 @@ def test_a_page_written_with_raw_line_breaks_counts(tmp_path):
     assert note_mod.messages_since_page([_user(), _user(), call, _done(), _user()]) == 1
 
 
+def test_a_call_nested_too_deep_is_no_page(tmp_path):
+    call = {"role": "assistant", "tool_calls": [{"id": "c1", "function": {
+        "name": "conduit_studio", "arguments": "[" * 100_000}}]}
+    assert note_mod.messages_since_page([_user(), call, _done(), _user()]) == 2
+
+
 def test_reading_a_page_is_no_write(tmp_path):
     read = {"role": "assistant", "tool_calls": [{"function": {"name": "conduit_studio",
                                                               "arguments": {"action": "page", "page": "Script"}}}]}

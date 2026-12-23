@@ -57,6 +57,10 @@ def test_other_calls_and_plain_replies_are_left_alone():
     assert leaked.shows("No calls here, <b>bold</b>.") == []
     assert leaked.shows("<tool_call><function=work_send><args><ref>W1</ref></args></function></tool_call>") == []
     assert leaked.shows("<tool_call>not a call</tool_call>") == []
+    # Arguments nested too deep to read are no arguments, not an error.
+    deep = "[" * 100_000
+    assert leaked._arguments(deep) == {}
+    assert leaked.shows('<tool_call>{"name": "tool_call", "arguments": {"calls": "' + deep + '"}}</tool_call>') == []
     assert leaked.shows(None) == [] and leaked.shows("<tool_call>" + "x" * leaked.MAX_REPLY) == []
     # Markup in a value stays its text; a tag left open closes with its parent.
     [leak] = leaked.shows("<tool_call><function=conduit_show><args><title>A <b>bold</b> one</title>"
