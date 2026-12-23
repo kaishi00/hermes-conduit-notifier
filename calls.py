@@ -47,7 +47,7 @@ from . import chat_on_screen, client, cron_runs, location_profiles, reply_source
 # Bound at import, so a test that stands in for client still leaves the exit
 # order on the real one.
 from .client import run_before_exit_drain, stop_running_before_exit_drain
-from .calls_store import ALERT_DELAY_S, MAX_ALERT_DELAY_S, MAX_HOLD_S, RING_ANSWER_WINDOW_S, CallStore, _settled_signature
+from .calls_store import ALERT_DELAY_S, FOLLOWED_TTL_S, MAX_HOLD_S, RING_ANSWER_WINDOW_S, CallStore, _settled_signature
 from .location_store import LocationStore
 from .events import push_event
 
@@ -121,6 +121,14 @@ CLARIFY_TIMEOUT_S = 3600.0
 ANSWER_MARGIN_S = 90.0
 # With ring_near_expiry, how long before then an approval's call rings.
 EXPIRY_LEAD_S = 300.0
+# And the latest it rings after the approval is raised: a call can't answer one
+# older than FOLLOWED_TTL_S.
+NEAR_EXPIRY_MAX_S = FOLLOWED_TTL_S - 600.0
+# Those alerts not yet due, by (home, session ids). In memory only, as Hermes
+# holds the approval: a restart takes both, so nothing rings for a dead one.
+_later: dict[tuple[str, tuple[str, ...]], Any] = {}
+_later_lock = threading.Lock()
+_timer = threading.Timer
 
 
 def _spawn(work: Callable[[], None]) -> bool:
@@ -336,6 +344,7 @@ def stop() -> None:
         wakes = list(_wakes.values())
         _waiting.clear()
         _wakes.clear()
+    _drop_later()
     for wake in wakes:
         wake.set()
 
@@ -381,6 +390,7 @@ def turn_ended(session_id: str, outcome: str, *, profile: str, fallback: dict[st
     # A hook must never break the turn: every step below is guarded.
     try:
         home = get_hermes_home()
+        _drop_later(session_id, home)
         store = _store(home)
     except Exception:  # noqa: BLE001
         logger.warning("Conduit could not open call watches for this turn", exc_info=True)
@@ -524,6 +534,40 @@ def in_call() -> bool:
         return False
 
 
+def _ring_later(home: Any, ids: list[str], reason: str, seconds: float, profile: str) -> None:
+    """Raises the approval's alert, due at once, after ``seconds``. The one
+    already waiting for these ids stays, as ``add_alert`` keeps it."""
+    key = (str(home), tuple(ids))
+
+    def ring() -> None:
+        with _later_lock:
+            if _later.get(key) is not timer:
+                return
+            del _later[key]
+        try:
+            if _store(home).add_alert(ids, "approval", reason, delay_s=0) is not None:
+                _wait_for_holds(home, profile)
+        except Exception:  # noqa: BLE001
+            logger.warning("Conduit could not set up an alert call", exc_info=True)
+
+    # Under the profile that raised it (see _spawn).
+    context = contextvars.copy_context()
+    timer = _timer(seconds, lambda: context.run(ring))
+    timer.daemon = True
+    with _later_lock:
+        if _stopped.is_set() or any(held[0] == key[0] and set(held[1]) & set(ids) for held in _later):
+            return
+        _later[key] = timer
+    timer.start()
+
+
+def _drop_later(session_id: str | None = None, home: Any = None) -> None:
+    """Forgets the alerts held for ``session_id`` under ``home``; all of them without."""
+    with _later_lock:
+        for key in [k for k in _later if session_id is None or (k[0] == str(home) and session_id in k[1])]:
+            _later.pop(key).cancel()
+
+
 def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session_id: str = "",
           age_s: float = 0.0) -> None:
     """Hermes waits on the user's approval or answer: call if it stays
@@ -539,9 +583,13 @@ def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session
         home = get_hermes_home()
         store = _store(home)
         delay = _screen_delay(kind) if _quiet_at_screen(store, home, ids) else ALERT_DELAY_S
-        if kind == "approval" and store.settings()["ring_near_expiry"]:
+        settings = store.settings()
+        if kind == "approval" and settings["ring_near_expiry"] and settings["enabled"] and settings["alerts"]:
             # Never sooner than without the setting; a timeout too short to wait for leaves that.
-            delay = max(delay, round(min(approval_timeout() - EXPIRY_LEAD_S - age_s, MAX_ALERT_DELAY_S)))
+            later = min(approval_timeout() - EXPIRY_LEAD_S, NEAR_EXPIRY_MAX_S) - age_s
+            if later > delay:
+                _ring_later(home, ids, reason, later, profile)
+                return
         if store.add_alert(ids, kind, reason, delay_s=delay) is not None:
             _wait_for_holds(home, profile)
     except Exception:  # noqa: BLE001
@@ -554,7 +602,10 @@ def cancel_alerts(session_id: str, kind: str | None = None) -> None:
     if not session_id:
         return
     try:
-        store = _store(get_hermes_home())
+        home = get_hermes_home()
+        if kind in (None, "approval"):
+            _drop_later(session_id, home)
+        store = _store(home)
         store.cancel_alerts(session_id, kind)
         store.forget_waiting(session_id, kind)
     except Exception:  # noqa: BLE001

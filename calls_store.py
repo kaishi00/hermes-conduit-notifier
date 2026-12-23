@@ -125,9 +125,6 @@ MAX_WATCH_SESSIONS = 4
 MAX_TITLE_CHARS = 120
 # A hold covers a running call between Conduit's renewals.
 MAX_HOLD_S = 600
-# The longest an unanswered approval's alert waits (ring_near_expiry): it has
-# to run out before its watch expires (WATCH_TTL_S).
-MAX_ALERT_DELAY_S = WATCH_TTL_S - MAX_HOLD_S
 # Turn ends remembered so a watch that arrives just after its job ended still
 # calls (the user hung up as the job finished). Only kept while calls are on.
 RECENT_END_TTL_S = 30 * 60
@@ -506,7 +503,7 @@ class CallStore:
             raise ValueError(f"unknown alert {kind}")
         named = session_id if isinstance(session_id, list) else [session_id]
         ids = _session_ids([value for value in named if isinstance(value, str) and _session_key(value.strip())])
-        delay = _seconds(delay_s, "delay_s", MAX_ALERT_DELAY_S)
+        delay = _seconds(delay_s, "delay_s", MAX_HOLD_S)
         settings = self.settings()
         if not settings["enabled"] or not settings["alerts"]:
             return None

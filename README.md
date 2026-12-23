@@ -4279,9 +4279,11 @@ approval out and answer it by voice.
 With `ring_near_expiry` on (off by default), an unanswered approval doesn't
 ring a minute after it's raised: it rings five minutes before Hermes gives it
 up (`approvals.timeout`), and never sooner than it would with the setting off,
-so a timeout of six minutes or less changes nothing. Questions are unchanged.
-A notification still goes at once. If Hermes restarts while the call is
-waiting, the approval is gone but its call may still ring.
+so a timeout of six minutes or less changes nothing. A call can't answer an
+approval older than two hours, so with a longer timeout it rings 1 h 50 min
+after the approval was raised. Questions are unchanged. A notification still
+goes at once. If Hermes restarts while the call is waiting, the approval and
+its call are both gone.
 
 With `quiet_at_screen` on (the default, 0.122+), a turn the user is following
 on a screen doesn't ring after a minute: its message came from Hermes Desktop
