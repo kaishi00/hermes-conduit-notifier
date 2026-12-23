@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.333.1 (2026-12-23)
+
+### Fixes
+
+- Pulse no longer gives a commitment a time you never said, such as four
+  o'clock from "at the office for four hours", or another thing's date from
+  earlier in the chat.
+
 ## 0.333.0 (2026-12-23)
 
 ### New and improved
