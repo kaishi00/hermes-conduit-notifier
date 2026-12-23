@@ -24,7 +24,8 @@ they're young, so the /waiting replies feed, which polls, still finds a
 reply a quiet turn of the same chat followed before the poll. A turn that
 ended without answering (failed or stopped: on_session_end sends its own
 notice, or none, and never the reply) is marked ``failed`` (``ended``), and
-the feed leaves it out.
+the feed leaves it out. One whose failure the phone was pushed is loud from
+then on (``failure_pushed``), whatever its reply would have been.
 
 State lives in the profile's ``conduit-quiet-turns.json``: the newest
 MAX_TURNS decisions, the oldest dropped first. A file that can't be read
@@ -114,6 +115,19 @@ class QuietTurnStore:
             for entry in state["turns"]:
                 if entry["id"] == ids[0] and entry.get("turn") == turn:
                     entry["failed"] = True
+
+    def failure_pushed(self, session_id: Any, turn_id: Any, place: Any = "") -> None:
+        """The turn failed and the phone was told, so the desktop tells it too: its decision, quiet for the reply
+        it never sent (a waits-only answer, a room member's under its lead), is loud now, with the push's place."""
+        ids = _ids([session_id])
+        turn = _turn(turn_id)
+        if not ids or not turn:
+            return
+        where = _place(place)
+        with self._locked() as state:
+            for entry in state["turns"]:
+                if entry["id"] == ids[0] and entry.get("turn") == turn and entry["quiet"]:
+                    entry.update(quiet=False, **({"place": where} if where else {}))
 
     def since(self, after: Any = None) -> list[dict[str, Any]]:
         """Every kept decision made after ``after`` (epoch seconds; all of

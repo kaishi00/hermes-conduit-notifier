@@ -218,9 +218,10 @@ _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|…)\s*")
 _CJK = r"[\u3040-\u30ff\u3400-\u9fff]"
 _WORD_CHAR = r"[^\W\u3040-\u30ff\u3400-\u9fff]"
 # A day or a time written in numerals ("十二月三日", "下午四点"), not a weekday ("星期三时间"), a word like 一起
-# or "a bit" ("早一点", "一点点"; "今晚一点" is one o'clock).
-_CJK_NUMBER = re.compile(r"(?<!星期)(?<!礼拜)(?<!禮拜)(?<![周週])(?!一[点點]{2})"
-                         r"(?!(?<=[早晚快慢有差多少再稍])(?<![今明当當每][早晚])一[点點])[零〇一二两兩三四五六七八九十]+[点點时時月日号號天]")
+# or "a bit" ("早一点", "一点点", "一点儿", "一点一点"; "今晚一点" is one o'clock).
+_CJK_NUMBER = re.compile(r"(?<!星期)(?<!礼拜)(?<!禮拜)(?<![周週])(?<!一[点點])"
+                         r"(?!一[点點](?:[点點儿兒]|一[点點]))"
+                         r"(?!(?<=[早晚快慢有差多少再稍吃喝买買])(?<![今明当當每][早晚])一[点點])[零〇一二两兩三四五六七八九十]+[点點时時月日号號天]")
 _WORDS = re.compile(rf"({_CJK}+)|({_WORD_CHAR}+)")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")

@@ -211,7 +211,7 @@ The plugin currently emits notifications for:
 - notification clears: a content-free signal that a chat's completion notification, or a waiting notification, was read or answered on another device (relay 0.35+, capability `notifications-clear`; see [Cleared on every device](#cleared-on-every-device-relay-035))
 - calendar and reminder changes Hermes asks your phone to make (see [Calendar, Reminders, Focus and phone status](#calendar-reminders-focus-and-phone-status-from-conduit-plugin-027)): a notification to approve, or a silent wake for adds you let Hermes make without asking
 - call requests: a job you asked to be called about has ended, Hermes asked to call you, or (alert calls) Hermes has waited a minute on your approval or answer, or a turn failed (see [Hermes calls you](#hermes-calls-you-plugin-013))
-- room invites, to a Conduit that shows them: someone you've linked invited you to a room (plugin 0.105+, relay 0.21+; see [Rooms with people you've linked](#rooms-with-people-youve-linked-plugin-089)). Your agents' turns in a room someone else hosts send no reply or failure notification, since the room shows them. In a room this Hermes hosts, a turn's reply, failure, finished background task and approval open the room, titled with its name, not the bot's hidden chat there (plugin 0.150.1+), and a lead's pick of who answers sends nothing.
+- room invites, to a Conduit that shows them: someone you've linked invited you to a room (plugin 0.105+, relay 0.21+; see [Rooms with people you've linked](#rooms-with-people-youve-linked-plugin-089)). Your agents' turns in a room someone else hosts send no reply or failure notification, since the room shows them. In a room this Hermes hosts, a turn's reply, failure, finished background task and approval open the room, titled with its name, not the bot's hidden chat there (plugin 0.150.1+), and a lead's pick of who answers sends nothing. A room where a lead picks who answers can push only the lead's replies (Group Settings in Conduit): the other members' replies stay in the room, while their approvals, questions and failed turns still push.
 
 A turn in a session Hermes doesn't list as a conversation sends no reply, failure or background-task notification and shows no Lock Screen progress (plugin 0.153.7+): a script's `hermes chat --source tool`, a one-shot `hermes chat -q` or `-z`, and a Kanban worker. Their answers go to whoever ran them, and Conduit's chat lists hide those sessions. An approval or question from one still notifies, and so do a call you asked for and a notification the run wrote with `conduit_notify`.
 
@@ -3120,8 +3120,10 @@ turn ends, and it stays quiet for the replies the plugin keeps quiet by its
 own rules: a reply that is only `[SILENT]`, a bot workstream's turn, a Bot
 Chat's answer to an update that only says a workstream is waiting on you, or
 that is only another bot's (its ask, its note, a report from work done for
-its ask), a room lead's routing pick, a script's or Kanban worker's turn, a quiet cron
-run or Pulse probe. A muted chat stays quiet there through Muted chats
+its ask), a room lead's routing pick, another member's reply in a room set to
+push only its lead's, a script's or Kanban worker's turn, a quiet cron run or
+Pulse probe. A turn that fails and sends the phone a push notifies there too,
+whatever its reply would have been. A muted chat stays quiet there through Muted chats
 (above), which the desktop reads too; what only holds a phone's push (a chat
 on screen on another device, a source you turned off) doesn't apply.
 
@@ -7377,6 +7379,15 @@ in a started room how its own look, and the home passes on everyone else's:
   people's agents by member id, each other person but the host (`name` as
   your Link calls them, `poster` the name their posts carry), and the host's
   look when it isn't you. Empty until their Hermes sends them.
+
+Which replies in a room this Hermes hosts push goes through these, behind the
+`room-lead-pushes` capability. The setting is the room's, for every profile's
+agents, and holds only while an agent of this Hermes is the lead that picks
+who answers there; approvals, questions and failed turns push either way:
+
+- `GET /rooms/pushes?room_id=`: `{"room_id", "lead_only": true|false}`, false
+  for a room never set.
+- `PUT /rooms/pushes` with `{"room_id", "lead_only": true|false}`: the same.
 
 Taking agents out goes through these, behind the `room-leave` capability
 (plugin 0.94+):

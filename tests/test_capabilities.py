@@ -230,6 +230,7 @@ def test_every_capability_names_a_served_route_family():
         "room-posts": "/rooms/copies/messages",
         "room-looks": "/rooms/looks",
         "room-looks-you": "/rooms/looks",
+        "room-lead-pushes": "/rooms/pushes",
         "room-chats": "/rooms/chats",
         # ?conduit_profile= on the rooms routes that need the dashboard process, the setup's first.
         "room-dashboard-profiles": "/rooms/setup",

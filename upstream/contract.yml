@@ -1539,6 +1539,8 @@ routes:
   - GET /rooms/own-peers
   - PUT /rooms/own-peers
   - GET /rooms/people
+  - GET /rooms/pushes
+  - PUT /rooms/pushes
   - DELETE /rooms/sessions
   - GET /rooms/setup
   - POST /rooms/setup

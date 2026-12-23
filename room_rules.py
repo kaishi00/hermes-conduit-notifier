@@ -1110,6 +1110,36 @@ def _name_in(path: Path, room_id: str) -> Optional[str]:
         conn.close()
 
 
+def room_lead(room_id: str, home: Path) -> str:
+    """The profile of the agent of this Hermes that leads a room it hosts, or "" when no lead picks who
+    answers there, or the lead isn't seated or is another installation's. Raises when the store that has
+    the room can't be read."""
+    for path in room_stores(home):
+        members = _read(lambda: _members_in(path, room_id))
+        if members is None:
+            continue
+        lead = _read(lambda: _lead_in(path, room_id))
+        for member in members:
+            if lead and member.get("member_id") == lead:
+                peer = (member.get("target") or {}).get("kind") == "peer"
+                return "" if peer else str(member.get("profile") or "")
+        return ""
+    return ""
+
+
+def _lead_in(path: Path, room_id: str) -> str:
+    """The member id of the lead the room's settings name, "" when they route another way: its newest
+    ``room.context_set`` event (session_rules/hosted_rooms.validate_context)."""
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=READ_TIMEOUT)
+    try:
+        row = conn.execute("SELECT payload_json FROM hosted_room_events WHERE room_id = ? AND "
+                           "kind = 'room.context_set' ORDER BY seq DESC LIMIT 1", (room_id,)).fetchone()
+    finally:
+        conn.close()
+    context = json.loads(row[0]) if row is not None else {}
+    return str(context.get("lead_member_id") or "") if context.get("routing") == "lead" else ""
+
+
 def _members_in(path: Path, room_id: str) -> Optional[list[Any]]:
     if not path.exists():
         return None
