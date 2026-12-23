@@ -230,7 +230,13 @@ _SPACED = r"[^\W\d_\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u3040-\u
 _STOP = re.compile(r"[。！？]|[!?]+(?=\s|$)|(?P<word>\S*)(?P<dot>\.)\s+(?=(?P<next>\S*))")
 _SHORTENED = frozenset(("dr", "mr", "mrs", "ms", "prof", "st", "nr", "no", "hr", "fr", "sr", "sra", "vs", "ca", "approx",
                         "bzw", "tel", "mme", "mlle", "dott", "ing"))
-_MONTH = re.compile(r"jan|feb|m[aä]r|apr|ma[ijy]a?\b|jun|jul|a[uv]g|sep|o[ckt]t|nov|de[czs]")
+# A month in the languages people use, short or in full, never the start of another word ("mark").
+_MONTH = re.compile(
+    r"\b(?:jan(?:uar\w*|vier|eiro)?|enero|gennaio|feb(?:r\w*)?|f[eé]v(?:r\w*|ereiro)?|m[aä]r(?:ch|z|zo|s|t|ec|ca|ta)?|março|marzec"
+    r"|apr(?:il\w*)?|avr(?:il)?|abr(?:il)?|ma[ijy]a?|mayo|maio|maggio|jun(?:[eio]|io|ho|ij?|a)?|juin|jul(?:[yi]|io|ho|ij?|a)?|juillet"
+    r"|aug(?:ust\w*)?|avg(?:ust\w*)?|ago(?:sto)?|août|sep(?:t|tember|tembar|tembra|tiembre|tembre)?|setembro|settembre"
+    r"|o[ckt]t(?:ober|obar|obra|obre|ubre)?|out(?:ubro)|nov(?:ember|embar|embra|embre|embro|iembre)?"
+    r"|d[eé][cz](?:ember|embar|embra|embre|embro)?|desember|dic(?:iembre|embre)?)\b")
 _LITTLE = re.compile(r"[a-z\u00df-\u024f\u0400-\u04ff]{1,3}")
 # Short words that name a day or a time by themselves: English, then the hours of the other languages people
 # use ("a las dos", "um elf", "в час").
@@ -240,8 +246,10 @@ _SHORT_DATES = frozenset((
     "may", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     "bir", "iki", "üç", "beş", "tri", "dva", "pet", "tři", "pět", "két", "hét", "tíz", "fem", "sju", "syv",
     "ett", "час", "два", "три", "дві", "две", "пет"))
-# "29.12", "3/4", "the 5th", and a month without its day.
-_DAY_IN_NUMBERS = re.compile(rf"\d[./-]\d|\d(?:st|nd|rd|th)\b|\b(?:{_MONTH.pattern})")
+# "29.12", "3/4", "the 5th".
+_DAY_IN_NUMBERS = re.compile(r"\d[./-]\d|\d(?:st|nd|rd|th)\b")
+# "the 5", never "the 5 pm": a day, among the words that gave a date.
+_THE_FIFTH = re.compile(r"\bthe \d{1,2}\b(?!:|\s*(?:[ap]\.?m\b|o'clock))")
 _CLOCK = re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?)?|\b(?:noon|midnight)\b|\d{1,2}\s*[点點時时]")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
@@ -706,7 +714,8 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
     """Whether the words that gave a date (``when``, for a due date) were said
     for ``row``'s item: each part on its row or the row either side
     ("Friday?" "Yes"), a time never from a sentence before the day's ("The
-    plumber comes at 5. Tomorrow the dentist." isn't tomorrow at 5).
+    plumber comes at 5. Tomorrow the dentist." isn't tomorrow at 5), nor
+    from the same speaker's message before the item's.
     Further off, a part counts only when it holds a number ("29.12", "at
     8:30"), the user said it word for word, and the item's own line names a
     day too, the same one ("29.12 at half past eight" ... "I'm going alone
@@ -717,14 +726,21 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
     at = next((n for n, other in enumerate(chunk) if other is row), None)
     if at is None or not parts:
         return False
-    near = [_norm(_text(other["content"])) for other in chunk[max(0, at - 1):at + 2]]
+    rows = chunk[max(0, at - 1):at + 2]
+    near, own_line = [_norm(_text(other["content"])) for other in rows], min(at, 1)
     places = [[(n, sentence) for n, line in enumerate(near) for sentence in _places(part, line)] for part in parts]
     if all(places):
-        return not any(not _names_a_day(time) and _names_a_day(day)
-                       and all(there[0] == here[0] and there[1] < here[1] for there in times for here in days)
+        def before(time: tuple[int, int], day: tuple[int, int]) -> bool:
+            if time[0] == day[0]:
+                return time[1] < day[1]
+            # "The dentist is at 5." "Tomorrow?" and "At 5?" "Yes, tomorrow" are one thing's.
+            return time[0] < min(day[0], own_line) and rows[time[0]]["role"] == rows[day[0]]["role"]
+
+        return not any(not _may_name_a_day(time) and _names_a_day(day)
+                       and all(before(there, here) for there in times for here in days)
                        for time, times in zip(parts, places) for day, days in zip(parts, places))
     own = _norm(_text(row["content"]))
-    if not dated(own) or (when is not None and not _on_named_day(when, own)):
+    if not _names_a_day(own) or (when is not None and not _on_named_day(when, own)):
         return False
     users = [_norm(_text(other["content"])) for other in chunk if other["role"] == "user"]
 
@@ -769,9 +785,15 @@ def _says_little(part: str) -> bool:
 
 
 def _names_a_day(part: str) -> bool:
-    """Whether ``part`` gives a day ("tomorrow", "29.12", "the 5th", "in may"),
-    not only a time of one ("at 5", "at four", "a las cinco", "下午3点")."""
+    """Whether ``part`` gives a day ("tomorrow", "29.12", "the 5th"), not only
+    a time of one ("at 5", "at four", "a las cinco", "下午3点")."""
     return _DAY_IN_NUMBERS.search(part) is not None or dated(_CLOCK.sub(" ", part))
+
+
+def _may_name_a_day(part: str) -> bool:
+    """``_names_a_day`` for words that gave a date, where "in may" and "the 5"
+    are days too."""
+    return _names_a_day(part) or _MONTH.search(part) is not None or _THE_FIFTH.search(part) is not None
 
 
 def _find(part: str, line: str) -> Optional[re.Match]:
