@@ -99,7 +99,9 @@ def refresh(store: PageStore, page_id: Any, max_age: float = 0) -> dict[str, Any
     markup, problems = card_markup.refill(shown["markup"], lambda calls: card_data.run(calls, own_rules=False))
     if markup != shown["markup"] or not problems:
         store.refill(page_id, shown["version"], shown["markup"], markup)
-    return {**read(store, page_id), "problems": problems}
+    now = read(store, page_id)
+    # A version published while the tools ran has its own values: these problems aren't about it.
+    return {**now, "problems": problems if now["version"] == shown["version"] else []}
 
 
 def as_html(title: str, markup: str) -> str:
