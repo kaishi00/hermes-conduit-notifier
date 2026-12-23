@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.336.0 (2026-12-23)
+
+### New and improved
+
+- Interactive cards can hold charts and tables that follow what you change on them, like a loan's balance as you move
+  the rate. Charts also gain eight kinds: stacked, donut, scatter, range, waterfall, histogram, combo and heatmap.
+  Conduit needs an update to draw them.
+
 ## 0.335.0 (2026-12-23)
 
 ### New and improved
