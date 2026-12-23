@@ -1960,6 +1960,30 @@ most 60 characters; blanks and repeats (ignoring case) are dropped.
   (the GET has them only when `hermes_id` is available). Capability `dictation-vocabulary-edits` is advertised only on a
   host whose `hermes_id` is available.
 
+## Voice messages
+
+Conduit sends a voice message Hermes writes out as one upload. The recording
+goes into the chat's files, as any attachment does, and Conduit hands it over:
+
+- `POST /api/plugins/conduit_push/voice-messages` with `{id, session_id, path,
+  ref, seconds}`: Conduit's own id for the message (asked again with it, the
+  message goes once), the chat, the file on this host and its `@file:`
+  reference, and the recording's length. `busy` (`queue`, `steer` or
+  `interrupt`, the chat's During a response) says what a running reply does with
+  it. It answers at once with `{ok, id, state: "writing"}`.
+- `GET /api/plugins/conduit_push/voice-messages/{id}` answers `writing`, then
+  `sent` with the message's `text`, what Hermes did with it (`status`) and its
+  `admission_id`; `failed` when it didn't go, or `unsure` when Hermes couldn't
+  say, with an `error`. An outcome is kept for six hours, or until Hermes
+  restarts.
+
+Hermes' own speech to text writes the words, with your dictation words and
+corrections, and the message goes from the host: the phone may be locked by
+then. Two messages in one chat keep their order. A recording Hermes can't make
+out, or a host with no speech to text, sends the audio without words. A reply
+that is running takes the words alone with Steer or Interrupt, and with Queue
+the recording waits its turn. Capability: `voice-messages`.
+
 ## Bot workstreams
 
 A bot's Bot Chat can coordinate work sessions of its own: you ask Furina for

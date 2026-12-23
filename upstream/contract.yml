@@ -1166,6 +1166,8 @@ imports:
     optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
   speech.voice.live_policy:
     optional: ["VOICE_LIVE_TURN_NOTE"]
+  speech.voice.mode:
+    optional: ["transcribe_recording"]
   sqlite_support:
     optional: ["apply_wal_with_fallback"]
   tools:
@@ -1309,6 +1311,7 @@ module_paths:
   - speech/voice
   - speech/voice/live
   - speech/voice/live_policy
+  - speech/voice/mode
   - sqlite_support
   - tools
   - tools/approval
@@ -1639,6 +1642,8 @@ routes:
   - POST /turn-surface
   - POST /turn-surface/discard
   - GET /voice-context
+  - POST /voice-messages
+  - GET /voice-messages/{message_id}
   - GET /voice-tools
   - POST /voice-tools/call
   - POST /voice-tools/read

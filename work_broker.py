@@ -559,7 +559,9 @@ class Broker:
     def send(self, session_id: str, text: str, how: str = "auto",
              yolo: Optional[bool] = None,
              model_for: Optional[Callable[[dict], Optional[dict]]] = None,
-             model_set: Optional[Callable[[dict], None]] = None) -> tuple[str, str]:
+             model_set: Optional[Callable[[dict], None]] = None,
+             compose: Optional[Callable[[str, bool], tuple[str, str]]] = None,
+             submission_id: str = "", receipt: Optional[dict] = None) -> tuple[str, str]:
         """Words into a session: ``auto`` (running: redirect, idle: a new
         turn), ``add`` (steered into the running turn) or ``after`` (queued
         behind it). Returns (what Hermes did, the stored id at the tip):
@@ -570,7 +572,11 @@ class Broker:
         "reasoning_effort"}, each "" when Hermes didn't say) and names the
         one to put it on first, or None to leave it; ``model_set``
         hears that model once Hermes took it. A switch Hermes refuses leaves
-        the session's own model: the words still go."""
+        the session's own model: the words still go. ``compose``: hears the
+        runtime id and whether a turn runs just before the words go, and
+        answers the (text, how) to send in place of the ones given.
+        ``submission_id``: as ``wake_admission``'s. ``receipt``: filled with
+        what Hermes answered the words' own turn (its ``admission_id``)."""
         runtime_id, tip, held, running, opened = self._open(session_id)
         call = self._unbound if held else self._dispatch
         if yolo is not None:
@@ -581,8 +587,10 @@ class Broker:
         if model_for is not None and not running:
             # Only for words that start a turn: a running one keeps the model it runs on.
             self._follow_model(call, runtime_id, opened, model_for, model_set)
+        if compose is not None:
+            text, how = compose(runtime_id, bool(running))
         try:
-            return self._send_words(call, runtime_id, tip, text, how, running)
+            return self._send_words(call, runtime_id, tip, text, how, running, submission_id, receipt)
         except BrokerError as error:
             # Only now did the words go out: a timeout from here on may
             # still have them queued, unlike one while reopening (issue 2522).
@@ -590,10 +598,18 @@ class Broker:
             raise
 
     def _send_words(self, call: Callable[..., dict], runtime_id: str, tip: str, text: str, how: str,
-                    running: bool) -> tuple[str, str]:
+                    running: bool, submission_id: str = "", receipt: Optional[dict] = None) -> tuple[str, str]:
+        def own_turn() -> tuple[str, str]:
+            submit = {"session_id": runtime_id, "text": text, "queued": True}
+            if submission_id and on_authority(self.api):
+                submit["submission_id"] = submission_id  # an authority-only key (wake_admission)
+            answer = call("prompt.submit", submit)
+            if receipt is not None:
+                receipt.update(answer)
+            return ("started" if answer.get("status") in RUNNING_NOW else "queued"), tip
+
         if how == "after" or (running and how not in ("auto", "add")):
-            status = call("prompt.submit", {"session_id": runtime_id, "text": text, "queued": True}).get("status")
-            return ("started" if status in RUNNING_NOW else "queued"), tip
+            return own_turn()
         if running and how == "add":
             try:
                 status = call("session.steer", {"session_id": runtime_id, "text": text}).get("status")
@@ -603,8 +619,7 @@ class Broker:
                 if not error.unsupported:
                     raise
             # Couldn't add it to the turn: it goes after it, never redirecting it.
-            status = call("prompt.submit", {"session_id": runtime_id, "text": text, "queued": True}).get("status")
-            return ("started" if status in RUNNING_NOW else "queued"), tip
+            return own_turn()
         if running:
             try:
                 status = str(call("session.redirect", {"session_id": runtime_id, "text": text}).get("status") or "")
@@ -614,8 +629,7 @@ class Broker:
                 status = ""
             if status in ("redirected", "queued"):
                 return status, tip
-        status = call("prompt.submit", {"session_id": runtime_id, "text": text, "queued": True}).get("status")
-        return ("started" if status in RUNNING_NOW else "queued"), tip
+        return own_turn()
 
     def end_bypass(self, session_id: str) -> None:
         """Turns a session's own approval bypass off between turns (the

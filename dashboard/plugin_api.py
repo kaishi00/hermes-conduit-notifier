@@ -143,6 +143,8 @@ they run:
     dictation             Dictation words: the names, terms and corrections
                           speech to text and Conduit's calls expect, one list
                           per Hermes
+    voice_messages        Voice messages handed over as one upload: written out
+                          by Hermes' speech to text, then sent into their chat
     project_pins          The project pinboard: notes, files and links pinned
                           to a project's folder, for every chat working in it
 

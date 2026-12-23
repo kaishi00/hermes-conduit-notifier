@@ -21,6 +21,7 @@ import functools
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -151,6 +152,33 @@ def prompt_with_hints(prompt: Optional[str], state: dict[str, Any]) -> Optional[
     base = (prompt or "").strip()
     line = "Glossary: " + ", ".join(kept) + "."
     return f"{base} {line}" if base else line
+
+
+# Scripts written without spaces: their characters each stand alone (as Conduit's DictationWordChars).
+_UNSPACED = ((0x0E00, 0x0EFF), (0x1000, 0x109F), (0x1780, 0x17FF), (0x3040, 0x30FF), (0x3400, 0x4DBF),
+             (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x3FFFF))
+
+
+def _spaced(char: str) -> bool:
+    return char.isalnum() and not any(low <= ord(char) <= high for low, high in _UNSPACED)
+
+
+def corrected(text: str, corrections: list[dict[str, str]]) -> str:
+    """``text`` with every correction made, as Conduit makes them: the heard
+    words found whole (ignoring case), the longest first, each part of the
+    text changed at most once."""
+    found: list[tuple[int, int, str]] = []
+    for pair in sorted(corrections, key=lambda pair: len(pair["heard"]), reverse=True):
+        for match in re.finditer(re.escape(pair["heard"]), text, re.IGNORECASE):
+            start, end = match.span()
+            if (start and _spaced(text[start]) and _spaced(text[start - 1])) \
+                    or (end < len(text) and _spaced(text[end - 1]) and _spaced(text[end])) \
+                    or any(start < other_end and other_start < end for other_start, other_end, _ in found):
+                continue
+            found.append((start, end, pair["written"]))
+    for start, end, written in sorted(found, reverse=True):
+        text = text[:start] + written + text[end:]
+    return text
 
 
 class VocabularyStore:
