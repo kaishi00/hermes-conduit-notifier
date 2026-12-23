@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.330.3 (2026-12-23)
+
+### Fixes
+
+- An interactive card's saved text keeps its line breaks and the spaces at its
+  ends, instead of coming back as one trimmed line when the chat is reopened.
+
 ## 0.330.2 (2026-12-23)
 
 ### Fixes
