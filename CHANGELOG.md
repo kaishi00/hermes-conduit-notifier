@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.6 (2026-12-23)
+
+### Fixes
+
+- An approval a workstream's helper agent asks for now shows on the workstream's card, and its notification names the
+  workstream. Before, the workstream still read as working.
+- The approval and question notifications of a workstream started from a group chat are titled with its number and name
+  ("W1 · Fix the export"), as every other workstream's are.
+
 ## 0.329.5 (2026-12-23)
 
 ### Fixes
