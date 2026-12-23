@@ -45,6 +45,12 @@ def test_each_shape_a_model_writes_is_read():
     assert [leak.args for leak in leaked.shows(qwen)] == [{"from_work": "W17"}]
     direct = '<tool_call>{"name": "conduit_show", "arguments": "{\\"title\\": \\"T\\", \\"cards\\": []}"}</tool_call>'
     assert [leak.args for leak in leaked.shows(direct)] == [{"title": "T", "cards": []}]
+    # Raw line breaks and tabs in the JSON's strings, as Hermes reads a call's own (notifier #1848).
+    raw = '<tool_call>{"name": "tool_call", "arguments": {"calls": [{"name": "conduit_show", "arguments": ' \
+          + json.dumps('{"markdown": "One\n\tTwo"}') + '}]}}</tool_call>'
+    assert [leak.args for leak in leaked.shows(raw)] == [{"markdown": "One\n\tTwo"}]
+    raw = '<tool_call>{"name": "conduit_show", "arguments": {"markdown": "One\n\tTwo"}}</tool_call>'
+    assert [leak.args for leak in leaked.shows(raw)] == [{"markdown": "One\n\tTwo"}]
 
 
 def test_other_calls_and_plain_replies_are_left_alone():
