@@ -341,7 +341,7 @@ def _push_note(job: dict, chat: str, name: str, report: str, key: str, for_failu
             # The job it comes from, over the Bot Chat's title (push_place).
             place=name,
         )
-        _feed_note(chat, name)
+        _feed_note(chat, f"{name} failed" if for_failure else name, f"cron-note:{key}")
         # The run's one push: what it comes to is the run's outcome (issue 1490).
         _run_outcome(job, event=note)
         enqueue(note)
@@ -349,7 +349,7 @@ def _push_note(job: dict, chat: str, name: str, report: str, key: str, for_failu
         logger.debug("conduit_push: cron note push failed", exc_info=True)
 
 
-def _feed_note(chat: str, name: str) -> None:
+def _feed_note(chat: str, name: str, run: str) -> None:
     """The note in the /waiting replies feed, for an app that polls it
     instead of taking pushes (Conduit for Android's Direct Connection): a
     note runs no turn, so no hook put it there (notifier issue 1798)."""
@@ -357,7 +357,7 @@ def _feed_note(chat: str, name: str) -> None:
         from .quiet_turns import QuietTurnStore
         from hermes_constants import get_hermes_home
 
-        QuietTurnStore(get_hermes_home()).note(chat, False, name, no_turn=True)
+        QuietTurnStore(get_hermes_home()).note(chat, False, name, run, no_turn=True)
     except Exception:  # noqa: BLE001 — the push still goes
         logger.debug("conduit_push: couldn't put a cron note in the replies feed", exc_info=True)
 

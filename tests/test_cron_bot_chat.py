@@ -129,6 +129,12 @@ def test_the_note_sends_the_one_push_for_the_run_and_it_opens_the_bot_chat(herme
     quiet = importlib.import_module("conduit_push.quiet_turns")
     (row,) = quiet.QuietTurnStore(hermes.home).since(0)
     assert (row["id"], row["quiet"], row["place"]) == ("bot-chat-tip", False, "Morning 'news'")
+    # The same run delivered again (a receipt Hermes lost) lists once; its failure says so.
+    assert hermes.delivery.deliver(dict(JOB), "Rain at 9. sk-secret", "") is None
+    assert len(quiet.QuietTurnStore(hermes.home).since(0)) == 1
+    failed = dict(JOB, execution_id="another-run")
+    assert hermes.delivery.deliver(failed, "It failed.", "", for_failure=True) is None
+    assert quiet.QuietTurnStore(hermes.home).since(0)[-1]["place"] == "Morning 'news' failed"
 
 
 def test_a_job_whose_notifications_are_off_sends_no_push(hermes, monkeypatch):

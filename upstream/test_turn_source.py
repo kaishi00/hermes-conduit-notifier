@@ -119,6 +119,9 @@ def test_a_turn_on_the_authority_names_the_client_that_sent_it(tmp_path):
             pytest.fail(f"Hermes {ref} admits no client on a turn: Desktop's mute (notifier#1254) needs a look")
         pytest.skip("this Hermes stamps no client on a turn (before v0.23.4)")
     # notifier#1775: the TUI names no client, only its reply format (since v1.0.7).
+    ref = os.environ.get("HERMES_REF", "")
+    if "tui, unlabelled" not in found and ref and not re.fullmatch(r"v\d+\.\d+\.\d+", ref):
+        pytest.fail(f"Hermes {ref} admits no reply format on a turn: the terminal's mute (notifier#1775) needs a look")
     assert found.pop("tui, unlabelled", "terminal") == "terminal"
     assert found == {
         "outside": None, "desktop": "desktop", "webapp": "desktop", "tui": "terminal", "unlabelled": None}

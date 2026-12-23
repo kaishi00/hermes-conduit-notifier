@@ -141,6 +141,8 @@ notes:
     When run.started has not bound a guest run, the plugin holds owner notifications. It uses
     approval.gate.get_pending_gateway_approval to pin and recheck the request before releasing a
     distinct owner alert. Without that lookup, an ambiguous alert stays suppressed.
+    A muted source's held approval (_queued_approval) finds its own request with list_gateway_approvals and
+    sends its push only while that request waits; without it, while any does.
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for
@@ -1036,7 +1038,7 @@ imports:
   approval.clarify_gateway:
     optional: ["get_clarify_timeout"]
   approval.gate:
-    optional: ["get_pending_gateway_approval"]
+    optional: ["get_pending_gateway_approval", "list_gateway_approvals"]
   bots.live_delivery:
     optional: ["*"]
   cron:

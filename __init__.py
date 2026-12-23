@@ -1477,6 +1477,11 @@ def _unload() -> None:
         _unnamed_ends.clear()
     for _ready, _send, timer, _home, _task_id in held:
         _cancel(timer)
+    with _muted_approvals_lock:
+        muted = list(_muted_approvals.values())
+        _muted_approvals.clear()
+    for _token, timer, _request in muted:
+        _cancel(timer)
     with _continuable_lock:
         waits = list(_continuable_waits)
         _continuable_waits.clear()
@@ -2146,20 +2151,40 @@ def _pre_approval_request(**kwargs: Any) -> None:
 # chat it came from: its push waits this long for that answer, then goes
 # (notifier issue 1777, Eric 2026-12-23). Under the minute an alert call waits.
 MUTED_APPROVAL_HOLD_S = 45.0
-# (session key, _approval_named) -> the held push's token and timer.
-_muted_approvals: dict[tuple[str, str], tuple[object, Any]] = {}
+# (session key, _approval_named) -> the held push's token, timer and _queued_approval.
+_muted_approvals: dict[tuple[str, str], tuple[object, Any, str | None]] = {}
 _muted_approvals_lock = threading.Lock()
 
 
 def _approval_source_muted(kwargs: dict[str, Any], session_id: str) -> bool:
-    platform = "cli" if kwargs.get("surface") == "cli" else reply_sources.current_platform()
-    return not _source_notifies(platform, session_id)
+    try:
+        platform = "cli" if kwargs.get("surface") == "cli" else reply_sources.current_platform()
+        return not _source_notifies(platform, session_id)
+    except Exception:  # noqa: BLE001 — whose turn it is can't be told: it notifies
+        return False
 
 
-def _hold_muted_approval(session_key: str, named: str, send: Callable[[], None]) -> bool:
+def _queued_approval(kwargs: dict[str, Any]) -> str | None:
+    """The id Hermes' queue holds this very request under. "" when it isn't
+    there: one asked at the terminal itself never is, and always reports how
+    its prompt ended. None when the queue can't be read (an older Hermes)."""
+    try:
+        from approval.gate import list_gateway_approvals
+        waiting = list_gateway_approvals(_text(kwargs.get("session_key")))
+        asked = _text(kwargs.get("request_id"))
+        same = ("command", "description", "pattern_key")
+        return next((_text(entry.get("request_id")) for entry in reversed(waiting)
+                     if (entry.get("request_id") == asked if asked
+                         else all(entry.get(k, "") == kwargs.get(k, "") for k in same))), "")
+    except Exception:  # noqa: BLE001 — go by what Hermes reports
+        return None
+
+
+def _hold_muted_approval(kwargs: dict[str, Any], named: str, send: Callable[[], None]) -> bool:
     """Sends an approval's push once nobody has answered it for
     MUTED_APPROVAL_HOLD_S. False when it can't be held, so it goes now."""
-    key, token = (session_key, named), object()
+    session_key = _text(kwargs.get("session_key"))
+    key, token, request = (session_key, named), object(), _queued_approval(kwargs)
 
     def due() -> None:
         with _muted_approvals_lock:
@@ -2167,17 +2192,26 @@ def _hold_muted_approval(session_key: str, named: str, send: Callable[[], None])
             if held is None or held[0] is not token:
                 return
             del _muted_approvals[key]
-        # One that was interrupted never reports an answer.
-        if _still_asked(session_key):
+        # One that was interrupted may never report an answer, and another
+        # approval waiting in the chat by then isn't this one.
+        if request:
+            asked = _queued_approval({**kwargs, "request_id": request}) != ""
+        else:
+            asked = request == "" or _still_asked(session_key)
+        if asked:
             _quietly(send)
 
     with _muted_approvals_lock:
-        if key in _muted_approvals:
+        held = _muted_approvals.get(key)
+        if held is not None and held[2] == request:
             return True  # the same one asked again (Hermes joins the two): its push is on its way
+        if held is not None:
+            _cancel(held[1])  # stopped, then asked anew: the new one waits its own time
+            del _muted_approvals[key]
         if len(_muted_approvals) >= MAX_TURN_STARTS:
             return False
         try:
-            _muted_approvals[key] = (token, _later(MUTED_APPROVAL_HOLD_S, due))
+            _muted_approvals[key] = (token, _later(MUTED_APPROVAL_HOLD_S, due), request)
         except Exception:  # noqa: BLE001 — couldn't start a timer
             return False
     return True
@@ -2278,7 +2312,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
             keep_waiting()
 
     held = _approval_source_muted(kwargs, _text(kwargs.get("session_id")) or session_id) \
-        and _hold_muted_approval(session_id, named_as, push_late)
+        and _hold_muted_approval(kwargs, named_as, push_late)
     if not held:
         push()
 

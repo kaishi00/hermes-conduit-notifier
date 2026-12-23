@@ -92,7 +92,8 @@ class QuietTurnStore:
         lives (push_place: its job, the work a Bot Chat's answer is about, its
         project), which the desktop puts in its notification's title, and the
         turn it ended (Hermes' turn id, when it names one) for ``ended``.
-        ``no_turn``: a report written into the chat, which no turn answered."""
+        ``no_turn``: a report written into the chat, which no turn answered;
+        ``turn_id`` is its run then, kept once however often it's delivered."""
         ids = _ids([session_id])
         if not ids:
             return
@@ -101,6 +102,8 @@ class QuietTurnStore:
         with self._locked() as state:
             now = self.clock()
             kept = [entry for entry in state["turns"] if now - entry["at"] <= MAX_AGE_S]
+            if no_turn and turn and any(entry["id"] == ids[0] and entry.get("turn") == turn for entry in kept):
+                return
             kept.append({"id": ids[0], "quiet": bool(quiet), "at": now, **({"place": where} if where else {}),
                          **({"turn": turn} if turn else {}), **({"note": True} if no_turn else {})})
             state["turns"] = kept[-MAX_TURNS:]
