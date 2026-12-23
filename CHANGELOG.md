@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.340.1 (2026-12-23)
+
+### Fixes
+
+- A plugin checkout on a branch of your own keeps following what it followed when Conduit asks its Hermes to stay on stable versions.
+
 ## 0.340.0 (2026-12-23)
 
 ### Fixes
