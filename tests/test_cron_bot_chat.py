@@ -135,6 +135,10 @@ def test_the_note_sends_the_one_push_for_the_run_and_it_opens_the_bot_chat(herme
     failed = dict(JOB, execution_id="another-run")
     assert hermes.delivery.deliver(failed, "It failed.", "", for_failure=True) is None
     assert quiet.QuietTurnStore(hermes.home).since(0)[-1]["place"] == "Morning 'news' failed"
+    long = dict(JOB, execution_id="a-third-run", name="Every morning's news " * 4)
+    assert hermes.delivery.deliver(long, "It failed.", "", for_failure=True) is None
+    place = quiet.QuietTurnStore(hermes.home).since(0)[-1]["place"]
+    assert place.endswith("… failed") and len(place) <= quiet.MAX_PLACE_CHARS
 
 
 def test_a_job_whose_notifications_are_off_sends_no_push(hermes, monkeypatch):
