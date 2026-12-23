@@ -246,12 +246,20 @@ _SHORT_DATES = frozenset((
     "may", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     "bir", "iki", "üç", "beş", "tri", "dva", "pet", "tři", "pět", "két", "hét", "tíz", "fem", "sju", "syv",
     "ett", "час", "два", "три", "дві", "две", "пет"))
-# "29.12", "3/4", "the 5th", "5 dec", "dec 5".
-_DAY_IN_NUMBERS = re.compile(rf"\d+(?:[./-]\d+)+|\d+(?:st|nd|rd|th)\b|\b\d{{1,2}}\.?\s+{_MONTH.pattern}"
-                             rf"|{_MONTH.pattern}\s+\d{{1,2}}\b(?!:)")
+# "29.12", "3/4", "the 5th".
+_DAY_IN_NUMBERS = re.compile(r"\d[./-]\d|\d(?:st|nd|rd|th)\b")
+_DAY_NUMBER = r"(?:0?[1-9]|[12]\d|3[01])"
 # "the 5", never "the 5 pm": a day, among the words that gave a date.
-_THE_FIFTH = re.compile(r"\bthe \d{1,2}\b(?!:|\s*(?:[ap]\.?m\b|o'clock))")
-_CLOCK = re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?)?|\b(?:noon|midnight)\b|\d{1,2}\s*[点點時时]")
+_THE_FIFTH = re.compile(rf"\bthe {_DAY_NUMBER}\b(?!:|\s*(?:[ap]\.?m\b|o'clock))")
+# The day of the month a line gives, its number captured: "5 dec", "dec 5", "on the 5th", "29.12", "3/4" (either way
+# round). Not a price, a score, a version or a rank ("9.50", "2-0", "1.2.3", "the 1st").
+_DAY_OF_MONTH = re.compile(
+    rf"\b({_DAY_NUMBER})(?:st|nd|rd|th)?\.?\s+(?:of\s+)?{_MONTH.pattern}|{_MONTH.pattern}\s+(?:the\s+)?({_DAY_NUMBER})(?:st|nd|rd|th)?\b(?!:)"
+    rf"|\b(?:on|by|for|from|until|till)\s+the\s+({_DAY_NUMBER})(?:st|nd|rd|th)\b"
+    rf"|(?<![\d.])({_DAY_NUMBER})\.\s?(?:0?[1-9]|1[0-2])\b(?!\.?\d)|(?<![\d/])({_DAY_NUMBER})/({_DAY_NUMBER})\b(?!/?\d)")
+# "3 may be enough", never "5 May" or "may 5".
+_MODAL_MAY = re.compile(r"\bmay\b(?!\s+(?:the\s+)?\d)")
+_CLOCK = re.compile(r"\b\d{1,2}(?::\d{2}\s*(?:[ap]\.?m\b\.?)?|\s*[ap]\.?m\b\.?)|\b(?:noon|midnight)\b|\d{1,2}\s*[点點時时]")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -711,12 +719,6 @@ def _on_named_day(when: datetime, said: str) -> bool:
     return not named or _weekday(when) in named
 
 
-def _on_numbered_day(when: datetime, said: str) -> bool:
-    """Whether ``when`` falls on a day of the month ``said`` (normalized) gives ("5 dec", "29.12"), when it gives one."""
-    days = {int(number) for day in _DAY_IN_NUMBERS.finditer(said) for number in re.findall(r"\d+", day[0])}
-    return not days or when.day in days
-
-
 def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[datetime] = None) -> bool:
     """Whether the words that gave a date (``when``, for a due date) were said
     for ``row``'s item: each part on its row or the row either side
@@ -761,7 +763,11 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
     places = said_in(near, word_for_word=False)
     if all(places):
         return in_order(places)
-    if not _names_a_day(own) or (when is not None and not (_on_named_day(when, own) and _on_numbered_day(when, own))):
+    if when is not None and not _on_named_day(when, own):
+        return False
+    own = _norm(_MODAL_MAY.sub(" ", _text(row["content"])))
+    days = {int(number) for day in _DAY_OF_MONTH.findall(own) for number in day if number}
+    if (when is not None and days and when.day not in days) or not (days or dated(_CLOCK.sub(" ", own))):
         return False
     if in_order([found or (far if numbered(part) else []) for part, found, far in zip(parts, places, said_in(users))]):
         return True
@@ -799,7 +805,7 @@ def _says_little(part: str) -> bool:
 
 
 def _names_a_day(part: str) -> bool:
-    """Whether ``part`` gives a day ("tomorrow", "29.12", "5 dec"), not only
+    """Whether ``part`` gives a day ("tomorrow", "29.12", "dec 5"), not only
     a time of one ("at 5", "at four", "a las cinco", "下午3点")."""
     return _DAY_IN_NUMBERS.search(part) is not None or dated(_CLOCK.sub(" ", part))
 
