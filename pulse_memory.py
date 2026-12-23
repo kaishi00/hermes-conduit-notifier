@@ -215,6 +215,8 @@ _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|…)\s*")
 # A run of kana and ideographs, or a word of any other script.
 _CJK = r"[\u3040-\u30ff\u3400-\u9fff]"
 _WORD_CHAR = r"[^\W\u3040-\u30ff\u3400-\u9fff]"
+# A day or a time written in numerals ("十二月三日", "下午四点"), not a weekday ("星期三") or a word like 一起.
+_CJK_NUMBER = re.compile(r"(?<!星期)(?<!礼拜)(?<!禮拜)(?<![周週])[零〇一二两兩三四五六七八九十]+[点點时時月日号號天]")
 _WORDS = re.compile(rf"({_CJK}+)|({_WORD_CHAR}+)")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
@@ -684,8 +686,9 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any) -> bool:
     users = [_norm(_text(other["content"])) for other in chunk if other["role"] == "user"]
 
     def numbered(said: str) -> bool:
-        # A Chinese or Japanese character says about what two letters do, and may be the number ("下午四点").
-        return len(said) + len(re.findall(_CJK, said)) >= FAR_DATE_CHARS and any(char.isnumeric() for char in said)
+        # A Chinese or Japanese character says about what two letters do.
+        return len(said) + len(re.findall(_CJK, said)) >= FAR_DATE_CHARS and (
+            any(char.isdigit() for char in said) or _CJK_NUMBER.search(said) is not None)
 
     if all(any(_says(part, line) for line in near) or (numbered(part) and any(part in line for line in users))
            for part in parts):
