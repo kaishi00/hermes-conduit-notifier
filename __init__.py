@@ -2122,7 +2122,7 @@ def _approval_turn(kwargs: dict[str, Any]) -> str:
     """The session whose turn an approval holds up, "" when Hermes names none:
     a workstream's own for one its delegate agent asks (notifier issue 1897)."""
     session_id = _text(kwargs.get("session_id"))
-    return (work_tool.agent_chat(_child_root(session_id)) if session_id else "") or session_id
+    return (work_tool.agent_chat(session_id, _child_root(session_id)) if session_id else "") or session_id
 
 
 def _owner_approval(kwargs: dict[str, Any]) -> None:

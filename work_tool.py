@@ -7359,12 +7359,16 @@ def agent_started(child: Any, parent: Any, subagent_id: Any = "") -> None:
         _agents.setdefault((str(home), work.ref), set()).add(child)
 
 
-def agent_chat(session_id: Any) -> str:
+def agent_chat(session_id: str, started_as: str = "") -> str:
     """The chat of the workstream a delegate agent works for, "" for any
     other session. Hermes asks an agent's approval in that chat but names the
-    agent's own session, which is no workstream (notifier issue 1897)."""
+    agent's own session, which is no workstream (notifier issue 1897).
+    ``started_as``: the id a compacted agent started with, which its end
+    forgets, so its new one is kept beside it."""
     with _wake_lock:
-        works_for = _agent_works.get(session_id) if isinstance(session_id, str) else None
+        works_for = _agent_works.get(session_id) or _agent_works.get(started_as)
+        if works_for is not None:
+            _agent_works[session_id] = works_for
     if works_for is None:
         return ""
     try:

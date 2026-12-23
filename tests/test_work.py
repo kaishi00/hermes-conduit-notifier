@@ -2921,6 +2921,17 @@ def test_a_compacted_agents_approval_waits_on_its_workstream(on, hermes, approva
     assert store_mod.Store(on.home).get("W1").status == "needs_you"
 
 
+def test_a_compacted_agents_approval_answered_after_its_end_clears_the_wait(on, hermes, approvals):
+    # Its end forgets which agent the compacted session was.
+    start()
+    plugin._subagent_start(child_session_id="child-1", parent_session_id="20261031_work_1")
+    plugin._compacted_children["child-1b"] = "child-1"
+    asked = _asks("child-1b")
+    plugin._subagent_stop(child_session_id="child-1b", parent_session_id="20261031_work_1")
+    plugin._post_approval_response(**asked, choice="once")
+    assert store_mod.Store(on.home).get("W1").status == "running"
+
+
 def test_another_chats_agent_waits_on_no_workstream(on, hermes, approvals):
     start()
     plugin._subagent_start(child_session_id="child-1", parent_session_id=OTHER_CHAT)
