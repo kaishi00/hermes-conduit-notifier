@@ -3,6 +3,7 @@
 import os
 import sys
 import threading
+import time
 import types
 
 import pytest
@@ -163,3 +164,36 @@ def test_hermes_hears_of_queries_only_where_they_draw(monkeypatch):
     assert tool.board_rule("conduit").endswith("\n" + tool.PICTURES_RULE)
     monkeypatch.setattr(tool, "_finds_pictures", lambda: False)
     assert tool.PICTURES_RULE not in tool.board_rule("conduit")
+
+
+def test_a_few_threads_find_the_pictures_and_past_the_queue_one_can_be_asked_for_again(home, monkeypatch):
+    go, found = threading.Event(), []
+    monkeypatch.setattr(pictures, "find", lambda query, path: go.wait(5) and found.append(query) is None)
+    room = pictures.AT_ONCE + pictures.MAX_WAITING
+    for n in range(pictures.AT_ONCE):
+        pictures.wanted(f"bagel {n}")
+        _until(lambda: not pictures._waiting)
+    for n in range(pictures.AT_ONCE, room + 5):
+        pictures.wanted(f"bagel {n}")
+    assert sum(thread.name == "conduit-picture" for thread in threading.enumerate()) == pictures.AT_ONCE
+    assert len(pictures._waiting) == pictures.MAX_WAITING
+    go.set()
+    _wait()
+    assert sorted(found) == sorted(f"bagel {n}" for n in range(room)) and pictures._finders == 0
+    pictures.wanted(f"bagel {room}")
+    _wait()
+    assert found[-1] == f"bagel {room}"
+
+
+def test_a_picture_that_doesnt_come_in_time_isnt_kept_in_part(monkeypatch):
+    now = iter([0.0, 1.0, pictures.TIMEOUT_S * 2 + 1])
+    monkeypatch.setattr(pictures.time, "monotonic", lambda: next(now))
+    assert pictures._read(iter([JPEG, JPEG, JPEG]), pictures.PICTURE_BYTES) is None
+
+
+def _until(done):
+    for _ in range(500):
+        if done():
+            return
+        time.sleep(0.01)
+    raise AssertionError("never came")

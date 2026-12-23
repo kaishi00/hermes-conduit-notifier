@@ -18,6 +18,7 @@ lately asked for go past ``MAX_KEPT``.
 
 from __future__ import annotations
 
+import collections
 import contextvars
 import hashlib
 import html
@@ -53,6 +54,8 @@ FIND_S = 30.0
 # A query nothing was found for isn't searched again for this long.
 MISSED_S = 600.0
 AT_ONCE = 4
+# Past this many waiting, a picture is left for the next time its card is asked for.
+MAX_WAITING = 24
 _BROWSER = "Mozilla/5.0 (compatible; Hermes)"
 _META = re.compile(r"<meta\b[^>]{0,2000}>", re.IGNORECASE)
 _ATTRIBUTE = re.compile(r"""([a-zA-Z:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""")
@@ -61,7 +64,8 @@ _NAMES = ("og:image:secure_url", "og:image", "og:image:url", "twitter:image", "t
 _lock = threading.Lock()
 _finding: set[str] = set()
 _missed: dict[str, float] = {}
-_slots = threading.BoundedSemaphore(AT_ONCE)
+_waiting: collections.deque[tuple[contextvars.Context, str, Path]] = collections.deque()
+_finders = 0  # threads finding pictures, at most AT_ONCE
 
 Fetch = Callable[[str, int], "tuple[str, bytes] | None"]
 Search = Callable[[str], "list[str]"]
@@ -85,6 +89,7 @@ def url_for(query: str) -> str:
 
 def wanted(query: str) -> str:
     """``url_for``, and starts finding the picture when it isn't there."""
+    global _finders
     path = path_for(query)
     key = str(path)
     now = time.monotonic()
@@ -96,20 +101,37 @@ def wanted(query: str) -> str:
     with _lock:
         for old in [each for each, at in _missed.items() if now - at >= MISSED_S]:
             del _missed[old]
-        if key in _finding or key in _missed:
+        if key in _finding or key in _missed or len(_waiting) >= MAX_WAITING:
             return url_for(query)
         _finding.add(key)
-    # The thread keeps the profile this request is for.
-    context = contextvars.copy_context()
-    threading.Thread(target=context.run, args=(_run, clean(query), path), name="conduit-picture", daemon=True).start()
+        # Found in the profile this request is for.
+        _waiting.append((contextvars.copy_context(), clean(query), path))
+        if _finders >= AT_ONCE:
+            return url_for(query)
+        _finders += 1
+    try:
+        threading.Thread(target=_find_waiting, name="conduit-picture", daemon=True).start()
+    except RuntimeError:  # no thread to be had: another finder takes it, or the next ask starts one
+        with _lock:
+            _finders -= 1
     return url_for(query)
+
+
+def _find_waiting() -> None:
+    global _finders
+    while True:
+        with _lock:
+            if not _waiting:
+                _finders -= 1
+                return
+            context, query, path = _waiting.popleft()
+        context.run(_run, query, path)
 
 
 def _run(query: str, path: Path) -> None:
     found = False
     try:
-        with _slots:
-            found = find(query, path)
+        found = find(query, path)
     except Exception:  # noqa: BLE001 — a card without its picture still draws
         logger.info("conduit_push: couldn't find a card's picture", exc_info=True)
     finally:
@@ -191,19 +213,23 @@ def _fetch(url: str, limit: int) -> tuple[str, bytes] | None:
                         continue
                     if answer.status_code != 200:
                         return None
-                    return url, _read(answer.iter_bytes(), limit)
+                    body = _read(answer.iter_bytes(), limit)
+                    return None if body is None else (url, body)
     except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as error:
         logger.debug("conduit_push: a card's picture couldn't be fetched: %s", type(error).__name__)
     return None
 
 
-def _read(chunks: Iterator[bytes], limit: int) -> bytes:
+def _read(chunks: Iterator[bytes], limit: int) -> bytes | None:
+    """The body, up to ``limit``; None when it didn't come in time, since part of a picture is kept as it is."""
     body = b""
     until = time.monotonic() + TIMEOUT_S * 2
     for chunk in chunks:
         body += chunk
-        if len(body) >= limit or time.monotonic() > until:
+        if len(body) >= limit:
             break
+        if time.monotonic() > until:
+            return None
     return body[:limit]
 
 
