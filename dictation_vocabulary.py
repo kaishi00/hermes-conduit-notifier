@@ -177,7 +177,7 @@ def corrected(text: str, corrections: list[dict[str, str]]) -> str:
                     or (end < len(text) and _spaced(text[end - 1]) and _spaced(text[end])) \
                     or any(start < other_end and other_start < end for other_start, other_end, _ in found):
                 continue
-            found.append((start, end, pair["written"]))
+            found.append((start, end, unicodedata.normalize("NFC", pair["written"])))
     for start, end, written in sorted(found, reverse=True):
         text = text[:start] + written + text[end:]
     return text

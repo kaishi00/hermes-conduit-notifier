@@ -196,6 +196,12 @@ def test_the_turn_hears_where_the_message_was_sent_from(client, broker, body, mo
     client.post(f"{BASE}/voice-messages", json={**body, "id": "message-0002", "turn_surface": {"surface": "mac"}})
     assert _settled(client, "message-0002")["state"] == "failed"
     assert dropped == [named]
+    # Words a running reply takes may start a turn alone: a redirect Hermes puts behind it does.
+    kept.clear()
+    broker.error, broker.running = None, True
+    client.post(f"{BASE}/voice-messages", json={**body, "id": "message-0003", "busy": "interrupt", "turn_surface": {"surface": "mac"}})
+    assert _settled(client, "message-0003")["text"] == "what's this page"
+    assert [report["text_sha256"] for report in kept] == [hashlib.sha256(said.encode()).hexdigest() for said in (text, "what's this page")]
 
 
 def test_a_surface_the_plugin_doesnt_know_never_stops_the_message(client, broker, body, monkeypatch):

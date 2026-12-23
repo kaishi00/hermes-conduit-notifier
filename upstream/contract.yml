@@ -1587,6 +1587,7 @@ routes:
   - DELETE /rooms/sessions
   - GET /rooms/setup
   - POST /rooms/setup
+  - POST /self/channel
   - GET /self/gateway-work
   - POST /self/gateway-work/restart-now
   - POST /self/restart

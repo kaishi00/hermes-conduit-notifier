@@ -16,7 +16,7 @@ import stat
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request, Response
 
@@ -77,14 +77,14 @@ def parse(body: Any) -> Dict[str, Any]:
             "seconds": float(seconds), "busy": busy, "turn_surface": surface if isinstance(surface, dict) else None}
 
 
-def _report_surface(message: Dict[str, Any], runtime_id: str, whole: str) -> Optional[Dict[str, Any]]:
-    """Where the message was sent from, kept for the turn its words start, as
+def _report_surface(message: Dict[str, Any], runtime_id: str, text: str) -> Optional[Dict[str, Any]]:
+    """Where the message was sent from, kept for the turn ``text`` starts, as
     ``POST /turn-surface`` keeps it for a message the device sends itself.
     Conduit can't report it: the words aren't there until now. Returns what
     takes the report back, None when there is none. Never raises."""
     if message["turn_surface"] is None:
         return None
-    named = {"session_id": runtime_id, "text_sha256": hashlib.sha256(whole.encode("utf-8")).hexdigest()}
+    named = {"session_id": runtime_id, "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
     try:
         chats.record_turn_surface({**message["turn_surface"], **named})
     except Exception as exc:  # noqa: BLE001 — the turn gets no line, the message still goes
@@ -150,12 +150,15 @@ def _send(message: Dict[str, Any], words: str) -> Dict[str, Any]:
     receipt: Dict[str, Any] = {}
     whole = prompt_text(message["seconds"], words, message["ref"])
 
-    reported: Optional[Dict[str, Any]] = None
+    reported: List[Dict[str, Any]] = []
 
     def compose(runtime_id: str, running: bool) -> tuple:
-        nonlocal reported
-        reported = _report_surface(message, runtime_id, whole)
-        if running and words and message["busy"] != "queue":
+        alone = running and words and message["busy"] != "queue"
+        # Words a redirect leaves waiting start a turn of their own, so they are kept for as well.
+        for text in (whole, words) if alone else (whole,):
+            if (report := _report_surface(message, runtime_id, text)) is not None:
+                reported.append(report)
+        if alone:
             # A turn that ends first doesn't take them: the whole message starts the next.
             return words, "add" if message["busy"] == "steer" else "auto", whole
         return whole, "after", whole
@@ -171,9 +174,9 @@ def _send(message: Dict[str, Any], words: str) -> Dict[str, Any]:
     except broker.BrokerError as error:
         uncertain = bool(error.submitted and error.uncertain)
         logger.warning("Conduit: a voice message didn't go to chat %s: %s", message["session_id"], error)
-        if reported is not None and not uncertain:
+        for report in reported if not uncertain else ():
             try:
-                chats.discard_turn_surface(reported)  # no turn of it is coming to take the report
+                chats.discard_turn_surface(report)  # no turn of it is coming to take the report
             except Exception:  # noqa: BLE001 — it goes stale by itself
                 logger.debug("Conduit: a voice message's surface wasn't taken back", exc_info=True)
         return {"state": "unsure" if uncertain else "failed", "error": str(error)[:300],

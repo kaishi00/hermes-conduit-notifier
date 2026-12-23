@@ -1,13 +1,16 @@
-# Which plugin version Conduit's App Store builds ask users to update to.
+# The plugin version every Hermes on Stable versions only goes up to, at least.
 #
-# TestFlight builds ask for every version on main (plugin.yaml). App Store
-# builds only show the update notice when a host is below the plugin version
-# on main when that Conduit build was archived (Conduit records it at archive
-# time), so a plugin merge between App Store releases doesn't nag everyone.
-# `stable` can raise that between builds, never lower it: raise it when App
-# Store users need a plugin fix before the next Conduit release.
-# Tapping Update still installs main. Users can switch in Conduit under
-# Settings > Conduit plugin > Update notices.
+# With Stable versions only (the default, in Conduit under Settings > Conduit
+# plugin > Update notices) a host installs the plugin version that was newest
+# when the person's Conduit build was made, and stays there until their next
+# build: Conduit records it at build time and tells the host
+# (dashboard/api/plugin_channel.py), which then skips Hermes' nightly update
+# to anything newer. So a plugin merge between Conduit releases reaches only
+# those who picked Every new version.
+#
+# `stable` raises that between builds, never lowers it: raise it when everyone
+# needs a plugin fix before the next Conduit release. The release workflow
+# must have tagged the version (v0.340.0 and later).
 #
 # Must be a dotted number no newer than plugin.yaml's version
 # (tests/test_channels.py).

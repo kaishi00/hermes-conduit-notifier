@@ -7968,6 +7968,24 @@ while it runs:
   copy waits on (see the managed paragraph near the top). `force=true`
   (0.192.0+) accepts a caution verdict of Hermes' install scan for this
   update: only Hermes' pull reads it, and it still refuses a dangerous one.
+  `version=0.340.0` goes up to that plugin version and no further; without it
+  the update brings the newest.
+- `POST /api/plugins/conduit_push/self/channel` keeps which versions this Hermes
+  installs, answering `{ok, update_channel}`: `{"channel": "stable", "version":
+  "0.340.0"}` stays on that version (Conduit names the one that came with the
+  person's app, under Settings > Conduit plugin > Update notices), and
+  `{"channel": "latest"}` follows every one. Hermes' update pulls whatever the
+  plugin's git branch follows, its nightly one too, so on stable the branch
+  follows that version's tag (`v0.340.0`) in place of `main`. It never goes back:
+  a tag older than what's installed changes nothing, and a stable version named
+  after a newer one is ignored. The choice is in
+  `plugin-data/conduit_push/update-channel.json` in the root Hermes home and
+  outlives a reinstall. 404 when the repository has no such version, 503 when it
+  can't be reached, 409 on an install Hermes moves another way: a managed host,
+  one pinned with `--ref` or installed from Hermes' catalog, a copy with no git
+  checkout, or one on a branch of your own. `/capabilities` has the choice as
+  `update_channel` (`{"channel": null}` before one is made), and leaves it out on
+  those installs.
 - `GET /api/plugins/conduit_push/self/update` answers `{ok, job, boot_id,
   loaded_version}`. `job.step` is `downloading`, `restarting_gateway`,
   `waiting_for_chats` (with `running_chats`), `restarting_dashboard`, `done`

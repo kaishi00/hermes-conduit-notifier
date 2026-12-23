@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import Response
 
-from . import core, self_update
+from . import core, plugin_channel, self_update
 
 router = core.router
 
@@ -701,6 +701,11 @@ async def get_capabilities(response: Response) -> Dict[str, Any]:
         body["hermes_id"] = hermes
     if _room_chats_kept():
         body["room_chats_kept"] = True
+    channel = plugin_channel.view()
+    if channel is not None:
+        # Which plugin versions this host installs, for Conduit's Update notices
+        # setting; left out where Hermes moves the plugin another way.
+        body["update_channel"] = channel
     degraded = _degraded()
     if degraded:
         body["degraded"] = degraded

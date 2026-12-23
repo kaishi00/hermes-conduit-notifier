@@ -103,6 +103,8 @@ they run:
                           boards Hermes Desktop draws
     capabilities          Capabilities: the features this plugin serves, as
                           Conduit reads them
+    plugin_channel        Which plugin versions this Hermes installs: the one
+                          that came with the person's Conduit, or every one
     self_update           Self restart and self update
     bot_plugin            A bot's Conduit plugin: whether a profile has it on,
                           and turning it on there
