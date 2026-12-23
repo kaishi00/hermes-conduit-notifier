@@ -50,6 +50,8 @@ except ImportError:  # everything but Windows
 DIR_NAME = "conduit-pages"
 META_NAME = "meta.json"
 DATA_NAME = "data.json"
+# The ids of its chat a kept card's page is known by.
+MAX_KEPT_SESSIONS = 8
 LOCK_NAME = ".lock"
 
 MAX_HTML_BYTES = 2 * 1024 * 1024
@@ -109,10 +111,35 @@ class PageStore:
     # --- What Conduit and the tools call ----------------------------------------
 
     def publish(self, title: Any, html: Any, page_id: Any = None, description: Any = None, note: Any = None,
-                session_id: Any = None, kind: str = HTML, card_key: Any = None) -> dict[str, Any]:
+                session_id: Any = None, kind: str = HTML) -> dict[str, Any]:
         """A new page, or a new version of ``page_id``. Answers the page's
-        meta (with its versions). A ``card`` page's ``html`` is its markup,
-        and ``card_key`` which card of ``session_id`` it was kept from."""
+        meta (with its versions). A ``card`` page's ``html`` is its markup."""
+        with self._locked():
+            return self._publish(title, html, page_id, description, note, session_id, kind, None)
+
+    def keep(self, title: Any, markup: str, sessions: list[str], key: str,
+             same: Callable[[str], bool]) -> tuple[dict[str, Any], bool]:
+        """A chat's card as a page, and whether it's a new one: a new version
+        of the page it was kept as before, or that page as it is when ``same``
+        says its markup is this card's. Found and written under one lock, and
+        known by every id the chat has had."""
+        sessions = [_text(each, MAX_SESSION_CHARS, "session_id", required=True) for each in sessions]
+        with self._locked():
+            page = self._kept_from(sessions, key)
+            before = page["kept"]["session_ids"] if page else []
+            kept = {"session_ids": list(dict.fromkeys([*sessions, *before]))[:MAX_KEPT_SESSIONS], "key": key} \
+                if sessions else None
+            if page and same(self.html(page["id"])[0]):
+                if kept != page["kept"]:
+                    page["kept"] = kept
+                    _write(self.root / page["id"] / META_NAME, _encoded(page))
+                return page, False
+            meta = self._publish(title, markup, page["id"] if page else None, None, None,
+                                 sessions[0] if sessions else None, CARD, kept)
+            return meta, page is None
+
+    def _publish(self, title: Any, html: Any, page_id: Any, description: Any, note: Any, session_id: Any,
+                 kind: str, kept: Optional[dict[str, Any]]) -> dict[str, Any]:
         title = _text(title, MAX_TITLE_CHARS, "title", required=True)
         description = _text(description, MAX_DESCRIPTION_CHARS, "description")
         note = _text(note, MAX_NOTE_CHARS, "note")
@@ -124,28 +151,27 @@ class PageStore:
             raise PageError("too_large", f"The page is {len(body):,} bytes; a version holds at most "
                                          f"{MAX_HTML_BYTES:,} (2 MB)")
         now = float(self.clock())
-        with self._locked():
-            if page_id is None or page_id == "":
-                meta = self._new_page(title, description, now)
-                if kind == CARD:
-                    meta["kind"] = CARD
-                    meta["kept"] = {"session_id": session, "key": card_key} if session and card_key else None
-            else:
-                meta = self._meta(page_id)
-                if meta["kind"] != kind:
-                    raise PageError("invalid", f"Page {meta['id']} is a card: pass card, not html"
-                                    if meta["kind"] == CARD else f"Page {meta['id']} is HTML: pass html, not card")
-                meta["title"] = title
-                if description is not None:
-                    meta["description"] = description
-            try:
-                dropped = self._add_version(meta, body, now, session, note)
-            except BaseException:
-                if not meta["versions"]:  # a new page that never got its first version
-                    shutil.rmtree(self.root / meta["id"], ignore_errors=True)
-                raise
-            for version in dropped:
-                _unlink(self._file(meta, version["n"]))
+        if page_id is None or page_id == "":
+            meta = self._new_page(title, description, now)
+            meta["kind"] = kind
+        else:
+            meta = self._meta(page_id)
+            if meta["kind"] != kind:
+                raise PageError("invalid", f"Page {meta['id']} is a card: pass card, not html"
+                                if meta["kind"] == CARD else f"Page {meta['id']} is HTML: pass html, not card")
+            meta["title"] = title
+            if description is not None:
+                meta["description"] = description
+        if kept:
+            meta["kept"] = kept
+        try:
+            dropped = self._add_version(meta, body, now, session, note)
+        except BaseException:
+            if not meta["versions"]:  # a new page that never got its first version
+                shutil.rmtree(self.root / meta["id"], ignore_errors=True)
+            raise
+        for version in dropped:
+            _unlink(self._file(meta, version["n"]))
         return meta
 
     def _add_version(self, meta: dict[str, Any], body: bytes, now: float, session: Optional[str],
@@ -187,12 +213,12 @@ class PageStore:
     def _file(self, meta: dict[str, Any], number: int) -> Path:
         return self.root / meta["id"] / f"v{number}.{'ui' if meta['kind'] == CARD else 'html'}"
 
-    def kept_from(self, sessions: list[str], key: str) -> Optional[dict[str, Any]]:
+    def _kept_from(self, sessions: list[str], key: str) -> Optional[dict[str, Any]]:
         """The page a chat's card (known by any of the chat's ids) was kept as."""
         for folder in self._folders():
             meta = self._read_meta(folder.name)
             kept = meta and meta["kept"]
-            if kept and kept["key"] == key and kept["session_id"] in sessions:
+            if kept and kept["key"] == key and not set(sessions).isdisjoint(kept["session_ids"]):
                 return meta
         return None
 
@@ -261,6 +287,14 @@ class PageStore:
             return self._file(meta, number).read_text(encoding="utf-8"), number
         except FileNotFoundError:
             raise PageError("not_found", f"Version {number} of page {meta['id']} is no longer on the host") from None
+
+    def version(self, page_id: Any, version: Optional[int] = None) -> tuple[dict[str, Any], str, dict[str, Any]]:
+        """A page's meta, a version's text and that version's entry, as they
+        stood together: a publish can't come between them."""
+        with self._locked():
+            meta = self.page(page_id)
+            body, number = self.html(meta["id"], version)
+            return meta, body, next(entry for entry in meta["versions"] if entry["n"] == number)
 
     def delete(self, page_id: Any) -> None:
         with self._locked():
@@ -437,7 +471,8 @@ def _normalized(raw: Any, page_id: str) -> Optional[dict[str, Any]]:
     if current not in {entry["n"] for entry in versions}:
         current = versions[-1]["n"]
     kept = raw.get("kept")
-    if not (isinstance(kept, dict) and isinstance(kept.get("session_id"), str) and isinstance(kept.get("key"), str)):
+    ids = kept.get("session_ids") if isinstance(kept, dict) else None
+    if not (isinstance(ids, list) and all(isinstance(each, str) for each in ids) and isinstance(kept.get("key"), str)):
         kept = None
     created = _number(raw.get("created_at")) or versions[0]["created_at"]
     return {"id": page_id, "title": title, "description": description, "created_at": created,

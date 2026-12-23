@@ -1,5 +1,6 @@
 """Cards kept as pages (page_card, page_store, page_tool, dashboard/api/pages.py)."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sys
 
@@ -45,6 +46,33 @@ def test_a_chats_card_is_kept_once_and_changed_versions_after(http, asked):
     assert _keep(http, MARKUP, ["other"])["id"] != page["id"], "another chat's card"
     rows = http.get(f"{BASE}/pages").json()["pages"]
     assert [row["kind"] for row in rows] == ["card", "card"] and "kept" not in rows[0]
+
+
+def test_a_kept_card_is_known_by_every_id_its_chat_has_had(http, asked):
+    page = _keep(http, sessions=["s1", "s2"])
+    assert _keep(http, sessions=["s2"])["id"] == page["id"]
+    # A chat takes a new id when it's compressed, and may lose the old ones.
+    assert _keep(http, sessions=["s3", "s2"])["id"] == page["id"]
+    assert _keep(http, sessions=["s3"])["id"] == page["id"]
+    assert len(http.get(f"{BASE}/pages").json()["pages"]) == 1
+
+
+def test_two_keeps_of_one_card_at_once_make_one_page(tmp_path):
+    cards, store = _module("page_card"), _module("page_store").PageStore(tmp_path)
+    with ThreadPoolExecutor(8) as pool:
+        kept = list(pool.map(lambda _: cards.keep(store, MARKUP, ["s1"])["id"], range(16)))
+    assert len(set(kept)) == 1 and len(store.pages()) == 1 and store.page(kept[0])["current"] == 1
+
+
+def test_a_card_opens_while_hermes_changes_it(tmp_path):
+    cards, store = _module("page_card"), _module("page_store").PageStore(tmp_path)
+    page = cards.keep(store, MARKUP, ["s1"])["id"]
+    with ThreadPoolExecutor(2) as pool:
+        writing = pool.submit(lambda: [store.publish("Bagels", MARKUP, page, kind="card") for _ in range(40)])
+        while not writing.done():
+            shown = cards.read(store, page)
+            assert shown["version"] == shown["current"]
+        writing.result()
 
 
 def test_a_kept_card_is_drawn_with_its_answers_asked_again(http, asked):

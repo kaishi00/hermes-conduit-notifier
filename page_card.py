@@ -50,12 +50,9 @@ def keep(store: PageStore, markup: Any, sessions: list[str]) -> dict[str, Any]:
     markup = unfenced(markup)
     card, _ = checked(markup)
     key = card_state_store.card_key(card)
-    page = store.kept_from(sessions, key)
-    if page is not None and card_markup.unanswered(store.html(page["id"])[0]) == card_markup.unanswered(markup):
-        return page
-    kept = store.publish(card.get("title") or "Card", markup, page_id=page["id"] if page else None, kind=CARD,
-                         session_id=sessions[0] if sessions else None, card_key=key)
-    if page is None:
+    kept, is_new = store.keep(card.get("title") or "Card", markup, sessions, key,
+                              lambda before: card_markup.unanswered(before) == card_markup.unanswered(markup))
+    if is_new:
         _bring_state(store, kept["id"], sessions, key)
     return kept
 
@@ -72,15 +69,14 @@ def _bring_state(store: PageStore, page_id: str, sessions: list[str], key: str) 
 
 def read(store: PageStore, page_id: Any, version: Optional[int] = None) -> dict[str, Any]:
     """A card page's version as Conduit draws it."""
-    meta = store.page(page_id)
+    meta, markup, entry = store.version(page_id, version)
     if meta["kind"] != CARD:
         raise PageError("not_found", f"Page {meta['id']} is an HTML page")
-    markup, number = store.html(meta["id"], version)
+    number = entry["n"]
     filled: list[str] = []
     card = card_markup.compile_card(markup, True, pictures=card_pictures.wanted, filled=filled)
     if card is None:
         raise PageError("invalid", f"Version {number} of page {meta['id']} can't be drawn")
-    entry = next(entry for entry in meta["versions"] if entry["n"] == number)
     return {"id": meta["id"], "title": meta["title"], "version": number, "current": meta["current"],
             "card": card, "markdown": card_markup.markdown(card), "markup": markup, "filled": filled,
             "refreshed_at": entry.get("refreshed_at") or entry["created_at"]}
