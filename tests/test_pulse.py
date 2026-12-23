@@ -2683,6 +2683,8 @@ def test_a_due_date_the_user_never_gave_is_left_out():
             ("The plumber comes at four! Tomorrow the dentist.", "2026-10-21T16:00", "at four … tomorrow"),
             ("El fontanero viene a las cinco. Mañana el dentista.", "2026-10-21T17:00", "a las cinco … mañana"),
             (["The plumber comes at 5.", "Tomorrow the dentist."], "2026-10-21T17:00", "at 5 … tomorrow"),
+            (["The plumber comes at 5.", "I had some soup", "Tomorrow the dentist."], "2026-10-21T17:00", "at 5 … tomorrow"),
+            (["The plumber comes at 5:30.", *between, "Tomorrow the dentist."], "2026-10-21T17:30", "at 5:30 … tomorrow"),
             ("Mind the 5. Mark is here at 5. Tomorrow the dentist.", "2026-10-21T17:00", "at 5 … tomorrow"),
             (["Dentist is 29.12", *between, "Also call the plumber at 9:00"], "2026-12-29", "29.12"),
             (["Dentist is 29.12", *between, "I may call the plumber"], "2026-12-29", "29.12"),
@@ -2695,6 +2697,11 @@ def test_a_due_date_the_user_never_gave_is_left_out():
             (["Dentist is 29.12", *between, "Also call the plumber on Monday"], "2026-12-29", "29.12"),
             ("Call the dentist at some point", "2026-10-21", "at"), ("Call the dentist", "2026-02-31", "tomorrow")):
         assert due(said, value, words) == "", (said, words)
+    # Hermes naming the day doesn't make the user's earlier time the item's.
+    chunk = [_row(1, "user", "The plumber comes at 5.", DAY + 60), _row(2, "user", "The dentist?", DAY + 70),
+             _row(3, "assistant", "Tomorrow.", DAY + 80)]
+    item = {"kind": "commitment", "text": "x", "evidence": "The dentist?", "due": "2026-10-21T17:00", "due_words": "at 5 … tomorrow"}
+    assert memory.extract(FakeModel({"items": [item]}), chunk, UTC)[0][0]["due"] == ""
     # What was said for it stays.
     for said, value, words in (
             ("Tomorrow we have the dentist at four.", "2026-10-21T16:00", "tomorrow at four"),
@@ -2714,6 +2721,8 @@ def test_a_due_date_the_user_never_gave_is_left_out():
             ("Send the report by the end of day", "2026-10-20", "end of day"),
             ("We fly to Rome in May", "2027-05-01", "in May"),
             ("The party is on the 23rd. That's Friday.", "2026-10-23", "the 23rd … Friday"),
+            ("Il dentista è il 5. febbraio alle 8", "2027-02-05T08:00", "5. febbraio … alle 8"),
+            ("Tannlegen er 5. des klokka 8", "2026-12-05T08:00", "5. des … klokka 8"),
             ("The party is on the 23. That's Friday.", "2026-10-23", "the 23 … Friday"),
             ("Mañana tenemos dentista a las tres", "2026-10-21T15:00", "mañana … a las tres"),
             ("明天看牙医。下午3点。", "2026-10-21T15:00", "明天下午3点"),

@@ -232,11 +232,11 @@ _SHORTENED = frozenset(("dr", "mr", "mrs", "ms", "prof", "st", "nr", "no", "hr",
                         "bzw", "tel", "mme", "mlle", "dott", "ing"))
 # A month in the languages people use, short or in full, never the start of another word ("mark").
 _MONTH = re.compile(
-    r"\b(?:jan(?:uar\w*|vier|eiro)?|enero|gennaio|feb(?:r\w*)?|f[eé]v(?:r\w*|ereiro)?|m[aä]r(?:ch|z|zo|s|t|ec|ca|ta)?|março|marzec"
+    r"\b(?:jan(?:uar\w*|vier|eiro)?|enero|gennaio|feb(?:b?r\w*)?|f[eé]v(?:r\w*|ereiro)?|m[aä]r(?:ch|z|zo|s|t|ec|ca|ta)?|março|marzec"
     r"|apr(?:il\w*)?|avr(?:il)?|abr(?:il)?|ma[ijy]a?|mayo|maio|maggio|jun(?:[eio]|io|ho|ij?|a)?|juin|jul(?:[yi]|io|ho|ij?|a)?|juillet"
     r"|aug(?:ust\w*)?|avg(?:ust\w*)?|ago(?:sto)?|août|sep(?:t|tember|tembar|tembra|tiembre|tembre)?|setembro|settembre"
     r"|o[ckt]t(?:ober|obar|obra|obre|ubre)?|out(?:ubro)|nov(?:ember|embar|embra|embre|embro|iembre)?"
-    r"|d[eé][cz](?:ember|embar|embra|embre|embro)?|desember|dic(?:iembre|embre)?)\b")
+    r"|d[eé][czs](?:ember|embar|embra|embre|embro)?|dic(?:iembre|embre)?)\b")
 _LITTLE = re.compile(r"[a-z\u00df-\u024f\u0400-\u04ff]{1,3}")
 # Short words that name a day or a time by themselves: English, then the hours of the other languages people
 # use ("a las dos", "um elf", "в час").
@@ -715,7 +715,7 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
     for ``row``'s item: each part on its row or the row either side
     ("Friday?" "Yes"), a time never from a sentence before the day's ("The
     plumber comes at 5. Tomorrow the dentist." isn't tomorrow at 5), nor
-    from the same speaker's message before the item's.
+    from the same speaker's message before the item's, or anyone's further up.
     Further off, a part counts only when it holds a number ("29.12", "at
     8:30"), the user said it word for word, and the item's own line names a
     day too, the same one ("29.12 at half past eight" ... "I'm going alone
@@ -726,32 +726,39 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
     at = next((n for n, other in enumerate(chunk) if other is row), None)
     if at is None or not parts:
         return False
-    rows = chunk[max(0, at - 1):at + 2]
-    near, own_line = [_norm(_text(other["content"])) for other in rows], min(at, 1)
-    places = [[(n, sentence) for n, line in enumerate(near) for sentence in _places(part, line)] for part in parts]
-    if all(places):
-        def before(time: tuple[int, int], day: tuple[int, int]) -> bool:
-            if time[0] == day[0]:
-                return time[1] < day[1]
-            # "The dentist is at 5." "Tomorrow?" and "At 5?" "Yes, tomorrow" are one thing's.
-            return time[0] < min(day[0], own_line) and rows[time[0]]["role"] == rows[day[0]]["role"]
+    lines = [_norm(_text(other["content"])) for other in chunk]
+    own = lines[at]
+    near = range(max(0, at - 1), min(len(chunk), at + 2))
+    users = [n for n, other in enumerate(chunk) if other["role"] == "user"]
 
-        return not any(not _may_name_a_day(time) and _names_a_day(day)
-                       and all(before(there, here) for there in times for here in days)
-                       for time, times in zip(parts, places) for day, days in zip(parts, places))
-    own = _norm(_text(row["content"]))
-    if not _names_a_day(own) or (when is not None and not _on_named_day(when, own)):
-        return False
-    users = [_norm(_text(other["content"])) for other in chunk if other["role"] == "user"]
+    def said_in(rows: Sequence[int], word_for_word: bool = True) -> list[list[tuple[int, int]]]:
+        return [[(n, sentence) for n in rows if not word_for_word or _find(part, lines[n])
+                 for sentence in _places(part, lines[n])] for part in parts]
+
+    def before(time: tuple[int, int], day: tuple[int, int]) -> bool:
+        if time[0] == day[0]:
+            return time[1] < day[1]
+        # "The dentist is at 5." "Tomorrow?" and "At 5?" "Yes, tomorrow" are one thing's.
+        return time[0] < min(day[0], at) and (time[0] < at - 1 or chunk[time[0]]["role"] == row["role"])
+
+    def in_order(places: list[list[tuple[int, int]]]) -> bool:
+        return all(places) and not any(
+            not _may_name_a_day(time) and _names_a_day(day) and all(before(there, here) for there in times for here in days)
+            for time, times in zip(parts, places) for day, days in zip(parts, places))
 
     def numbered(said: str) -> bool:
         # A Chinese or Japanese character says about what two letters do.
         return len(said) + len(re.findall(_CJK, said)) >= FAR_DATE_CHARS and (
             any(char.isdigit() for char in said) or _CJK_NUMBER.search(said) is not None)
 
-    if all(found or (numbered(part) and any(_find(part, line) for line in users)) for part, found in zip(parts, places)):
+    places = said_in(near, word_for_word=False)
+    if all(places):
+        return in_order(places)
+    if not _names_a_day(own) or (when is not None and not _on_named_day(when, own)):
+        return False
+    if in_order([found or (far if numbered(part) else []) for part, found, far in zip(parts, places, said_in(users))]):
         return True
-    return numbered("".join(parts)) and any(all(_find(part, line) for part in parts) for line in users)
+    return numbered("".join(parts)) and any(in_order(said_in([n])) for n in users)
 
 
 def _date_parts(words: Any) -> list[str]:
