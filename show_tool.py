@@ -300,14 +300,17 @@ def proactive_boards_enabled() -> bool:
     return isinstance(display, dict) and display.get(PROACTIVE_BOARDS_SETTING) is True
 
 
-def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambda: False) -> str | None:
+def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambda: False,
+               spoken: bool = False) -> str | None:
     """The drawing rule for a turn sent from a Conduit that draws boards, or
     from Hermes Desktop with the plugin's Desktop half loaded; nothing
-    elsewhere, where boards would only be Markdown."""
+    elsewhere, where boards would only be Markdown. A ``spoken`` turn, whose
+    reply is read aloud, hears the default rule: a diagram there is noise."""
     if turn_source == "desktop" and available():
         try:
-            rule = DESKTOP_PROACTIVE_BOARD_RULE if proactive_boards_enabled() else DESKTOP_BOARD_RULE
-            return _with_templates(rule) if _desktop_app() and desktop_half() else None
+            if not (_desktop_app() and desktop_half()):
+                return None
+            return _with_templates(DESKTOP_PROACTIVE_BOARD_RULE if proactive_boards_enabled() else DESKTOP_BOARD_RULE)
         except Exception:  # noqa: BLE001
             return None
     if turn_source != "conduit" or not available():
@@ -319,7 +322,7 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
         html = store.has_feature_everywhere(REPLY_HTML_FEATURE)
     except Exception:  # noqa: BLE001
         return None
-    if proactive_boards_enabled():
+    if not spoken and proactive_boards_enabled():
         rule = REPLY_HTML_PROACTIVE_BOARD_RULE if html else PROACTIVE_BOARD_RULE
     else:
         rule = REPLY_HTML_BOARD_RULE if html else BOARD_RULE

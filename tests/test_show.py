@@ -1021,6 +1021,8 @@ def test_proactive_boards_setting_adds_the_proactive_rule(tool_home, monkeypatch
     assert "HTML written in your reply draws too" in html
     assert "never draw data a card can show as HTML" in html
 
+    assert tool.board_rule("conduit", spoken=True) == tool.REPLY_HTML_BOARD_RULE, "no diagram in a reply read aloud"
+
     monkeypatch.setattr(tool, "_desktop_app", lambda: True)
     assert tool.board_rule("desktop", desktop_half=lambda: True) == tool.DESKTOP_PROACTIVE_BOARD_RULE
     assert tool.DESKTOP_PROACTIVE_BOARD_RULE.startswith("[Hermes Desktop draws boards")

@@ -195,3 +195,15 @@ def test_the_hook_tells_the_default_rule_after_proactive_boards_goes_off(monkeyp
     told = standing.told_by(["again\n\n" + show.PROACTIVE_BOARD_RULE, "hi\n\n" + show.BOARD_RULE])
     monkeypatch.setattr(plugin, "_board_rule", lambda _platform, _session: show.BOARD_RULE)
     assert plugin._untold_board_rule("tui", "chat", told) == show.BOARD_RULE
+
+
+def test_the_hook_says_when_a_turn_is_spoken(monkeypatch):
+    heard = []
+    monkeypatch.setattr(plugin.turn_surface, "woken", lambda _session: False)
+    monkeypatch.setattr(plugin, "_turn_source", lambda _platform, _session: "conduit")
+    monkeypatch.setattr(plugin.show_tool, "board_rule", lambda _source, desktop_half, spoken: heard.append(spoken))
+    for entry, in_call in (("typed", False), ("typed", True), ("spoken", False), (None, True), (None, False)):
+        monkeypatch.setattr(plugin.turn_surface, "turn_entry", lambda _session, entry=entry: entry)
+        monkeypatch.setattr(plugin.calls, "in_call", lambda in_call=in_call: in_call)
+        plugin._board_rule("tui", "chat")
+    assert heard == [False, False, True, True, False]
