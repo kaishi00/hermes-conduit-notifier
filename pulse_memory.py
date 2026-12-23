@@ -137,6 +137,8 @@ CALENDAR_LIMIT = 80
 # What may be said for a place (pulse_followup.PLACE_KINDS), and how long its words may be.
 PLACE_KINDS = ("commitment", "promise")
 PLACE_LIMIT = 60
+# The words that gave a date: longer than its evidence may be isn't the date's words, so it gives none.
+DUE_WORDS_LIMIT = 300
 # Who may say each kind. A fact is the user's too: what Hermes says of them
 # is mostly what it read in their mail or accounts while doing a job (an
 # address, a policy number), which came up as "Worth knowing" cards
@@ -215,8 +217,10 @@ _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|…)\s*")
 # A run of kana and ideographs, or a word of any other script.
 _CJK = r"[\u3040-\u30ff\u3400-\u9fff]"
 _WORD_CHAR = r"[^\W\u3040-\u30ff\u3400-\u9fff]"
-# A day or a time written in numerals ("十二月三日", "下午四点"), not a weekday ("星期三") or a word like 一起.
-_CJK_NUMBER = re.compile(r"(?<!星期)(?<!礼拜)(?<!禮拜)(?<![周週])[零〇一二两兩三四五六七八九十]+[点點时時月日号號天]")
+# A day or a time written in numerals ("十二月三日", "下午四点"), not a weekday ("星期三时间"), a word like 一起
+# or "a bit" ("早一点", "一点点"; "今晚一点" is one o'clock).
+_CJK_NUMBER = re.compile(r"(?<!星期)(?<!礼拜)(?<!禮拜)(?<![周週])(?!一[点點]{2})"
+                         r"(?!(?<=[早晚快慢有差多少再稍])(?<![今明当當每][早晚])一[点點])[零〇一二两兩三四五六七八九十]+[点點时時月日号號天]")
 _WORDS = re.compile(rf"({_CJK}+)|({_WORD_CHAR}+)")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
@@ -697,8 +701,11 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any) -> bool:
 
 
 def _date_parts(words: Any) -> list[str]:
-    """The words that gave a date, in the parts an ellipsis splits them into."""
-    return [part for part in (_norm(p) for p in _ELLIPSIS.split(words if isinstance(words, str) else "")) if part]
+    """The words that gave a date, in the parts an ellipsis splits them into:
+    none when they're too long to be them (DUE_WORDS_LIMIT)."""
+    if not isinstance(words, str) or len(words) > DUE_WORDS_LIMIT:
+        return []
+    return [part for part in (_norm(p) for p in _ELLIPSIS.split(words)) if part]
 
 
 def _says(part: str, line: str) -> bool:
