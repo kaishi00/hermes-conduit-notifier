@@ -161,6 +161,26 @@ def test_a_filter_can_leave_a_table_with_no_rows():
         {"kind": "table", "table": {"columns": ["A"], "rows": [["x"]]}, "bind": [{"to": "rows", "expr": "[]"}]}]}]})
     answer = _drawn(card)
     assert answer["errors"] == [] and _elements(answer["card"])[0]["table"]["rows"] == []
+    assert _norm(answer["card"])[0] == answer["card"], "it keeps its place through the host's rules"
+    assert _norm({"type": "composed", "sections": [{"items": [
+        {"kind": "table", "table": {"columns": ["A"], "rows": []}}, {"kind": "text", "text": "Hi"}]}]})[0]["sections"][0]["items"] \
+        == [{"kind": "text", "text": "Hi"}]
+
+
+@pytest.mark.parametrize("attrs, names, labels, values", [
+    ('labels={["Jan","Feb"]} values={balance}', [None], ["Jan", "Feb"], [[5, 10]]),
+    ('labels={months} values={[1, 2]}', [None], ["M1", "M2"], [[1, 2]]),
+    ('labels={months} series={[{"name":"Paid","values":balance},{"name":"Left","values":[2, 1]}]}', ["Paid", "Left"], ["M1", "M2"],
+     [[5, 10], [2, 1]])])
+def test_what_is_written_out_stays_beside_what_is_worked_out(attrs, names, labels, values):
+    problems = []
+    card = card_markup.compile_card(f'<Card title="Loan"><Script>function derive() {{ return {{ '
+                                    f'balance: [5, 10], months: ["M1", "M2"] }} }}</Script><Chart kind="line" {attrs} /></Card>', True, problems)
+    answer = _drawn(card)
+    assert problems == [] and answer["errors"] == []
+    chart = _elements(answer["card"])[0]["chart"]
+    assert [each.get("name") for each in chart["series"]] == names
+    assert chart["labels"] == labels and [each["values"] for each in chart["series"]] == values
 
 
 def test_an_older_conduit_gets_the_nearest_it_draws():

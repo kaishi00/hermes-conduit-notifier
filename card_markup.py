@@ -886,7 +886,7 @@ class _Compiler:
             else:
                 # [{name: "Interest", values: interest}]: its names as written, its values once the code runs.
                 whole = series
-                lines = [(name, series) for name in re.findall(r"""\bname\s*:\s*["']([^"'\n]{1,40})["']""", series.source)]
+                lines = [(name, series) for name in re.findall(r"""\bname["']?\s*:\s*["']([^"'\n]{1,40})["']""", series.source)]
         if not lines and isinstance(series, list):
             lines = [(line.get("name"), line.get("values")) if isinstance(line, dict) else (None, line) for line in series]
         if not lines:
@@ -901,7 +901,11 @@ class _Compiler:
         if not all(known) or len({len(each or []) for each in known}) != 1:
             follows = isinstance(labels, Expr) or any(isinstance(values, Expr) for _, values in lines)
             if follows:
-                known = [[UNKNOWN], *([0] for _ in lines)]
+                # What's written out stays, and sets how many points the rest starts with.
+                fixed = [not isinstance(each, Expr) for each in (labels, *(values for _, values in lines))]
+                count = next((len(each) for each, stays in zip(known, fixed) if stays and each), 1)
+                known = [each if stays and each and len(each) == count else [UNKNOWN if place == 0 else 0] * count
+                         for place, (each, stays) in enumerate(zip(known, fixed))]
         chart: dict[str, Any] = {"kind": str(given.get("kind", given.get("type", "line"))).lower(), "labels": known[0] or [],
                                  "series": [{**({"name": name} if isinstance(name, str) and name else {}), "values": values or []}
                                             for (name, _), values in zip(lines, known[1:])]}

@@ -1275,11 +1275,11 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
         # where the reply holds the board's line (Eric, 2026-11-04); without
         # the half the board goes in the reply as Markdown.
         # The Desktop half draws the first four chart kinds, on cards of their own.
-        cards = [card_schema.without_charts(card) for card in cards]
-        board_id = desktop_board(_kept_board(cards, layout, follow_ups))
+        drawn = [card_schema.without_charts(card) for card in cards]
+        board_id = desktop_board(_kept_board(drawn, layout, follow_ups))
         if board_id:
             line = f'::conduit-board{{id="{board_id}"}}'
-            return _board({"ok": True, "directive": line, _FOR_DESKTOP: True}, cards, layout, follow_ups, problems,
+            return _board({"ok": True, "directive": line, _FOR_DESKTOP: True}, drawn, layout, follow_ups, problems,
                           DESKTOP_SHOWN_NOTE.format(line=line))
     if cards and source not in (None, "conduit"):
         # Desktop without its half, a messaging app or the terminal draws no

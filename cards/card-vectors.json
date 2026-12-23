@@ -6555,6 +6555,90 @@
           ]
         }
       ]
+    },
+    {
+      "name": "A table whose rows follow the state keeps its place with none",
+      "input": [
+        {
+          "type": "composed",
+          "state": [
+            {
+              "name": "n",
+              "number": 1
+            }
+          ],
+          "sections": [
+            {
+              "items": [
+                {
+                  "kind": "table",
+                  "table": {
+                    "columns": [
+                      "A"
+                    ],
+                    "rows": []
+                  },
+                  "bind": [
+                    {
+                      "to": "rows",
+                      "expr": "n ? [] : [['x']]"
+                    }
+                  ]
+                },
+                {
+                  "kind": "table",
+                  "table": {
+                    "columns": [
+                      "A"
+                    ],
+                    "rows": []
+                  }
+                },
+                {
+                  "kind": "text",
+                  "text": "hi"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "output": [
+        {
+          "type": "composed",
+          "state": [
+            {
+              "name": "n",
+              "number": 1
+            }
+          ],
+          "sections": [
+            {
+              "items": [
+                {
+                  "kind": "table",
+                  "table": {
+                    "columns": [
+                      "A"
+                    ],
+                    "rows": []
+                  },
+                  "bind": [
+                    {
+                      "to": "rows",
+                      "expr": "n ? [] : [['x']]"
+                    }
+                  ]
+                },
+                {
+                  "kind": "text",
+                  "text": "hi"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }

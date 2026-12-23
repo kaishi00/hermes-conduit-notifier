@@ -933,7 +933,10 @@ def _element_rules(element: dict[str, Any], controls: _Controls, path: str,
             return None
         element["chart"] = chart
     if kind == "table" and not _table_rules(element["table"], f"{path}.table", notes):
-        return None
+        # A filter can match nothing: a table whose rows follow the state keeps its place with none.
+        if not any(bind["to"] == "rows" for bind in element.get("bind", [])):
+            _note(notes, f"{path}.table: no row has one cell per column, dropped")
+            return None
     if "bind" in element:
         _bind_rules(element, _BIND_TARGETS[kind], controls, path, notes)
     return element

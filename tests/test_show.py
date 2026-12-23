@@ -907,6 +907,10 @@ def test_a_desktop_chat_with_the_half_gets_the_boards_line(tool_home, monkeypatc
     assert board["layout"] == "tabs" and board["next"] == ["More"]
     without = _call({"title": "Caps", "cards": [TABLE_CARD]}, desktop_board=lambda board: None)
     assert without["error"] == "not_conduit" and without["markdown"], "no half: the board goes as Markdown"
+    chart = {"title": "Rain", "type": "chart", "chart": {"kind": "waterfall", "labels": [str(n) for n in range(60)],
+                                                         "series": [{"values": list(range(60))}]}}
+    whole = _call({"cards": [chart]}, desktop_board=lambda board: kept.append(board))
+    assert kept[-1]["cards"][0]["chart"]["kind"] == "bar" and "| 1 | 1 |" in whole["markdown"], "all of it, as Markdown"
     monkeypatch.setattr(tool, "_desktop_app", lambda: False)
     web = _call({"title": "Caps", "cards": [TABLE_CARD]}, desktop_board=lambda board: "cb-0123456789ab")
     assert web["error"] == "not_conduit" and web["markdown"], "the web dashboard draws no line: Markdown"
