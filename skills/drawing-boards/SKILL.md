@@ -269,7 +269,9 @@ and `Tabs` for sections (more than six elements go on by themselves). A
 value in braces that isn't a literal is the `bind`, and `start` is its
 starting value. Put it where the card goes, with the gist in a sentence
 around it. When the rule says so, `<Image query="sesame bagel" />` draws a
-picture found on the web for those words. Say nothing of the block itself. If the next turn tells you part
+picture found on the web for those words, and `<Data name tool args path
+start />` a value filled from a read-only tool's answer: write its `path` only
+for a tool whose answer you've seen. Say nothing of the block itself. If the next turn tells you part
 of it wasn't drawn, fix that when you write the card again. Use
 `conduit_show` for the ready-made card types, on a voice call, in a group
 room, and for saved templates.

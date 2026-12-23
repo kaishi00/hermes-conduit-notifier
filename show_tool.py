@@ -43,7 +43,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import (calls, card_markup, card_pictures, card_schema, card_templates, live_frame_store, plugin_skills,
+from . import (calls, card_data, card_markup, card_pictures, card_schema, card_templates, live_frame_store, plugin_skills,
                reply_sources, review_store, turn_surface)
 from .present_store import (CHAT_CARDS_FEATURE, MAX_CARD_MARKDOWN_CHARS, MAX_CARD_TITLE_CHARS, PresentError,
                             PresentStore, clip_markdown)
@@ -312,6 +312,16 @@ PICTURES_RULE = ("[In a ui block, <Image query=\"sesame bagel\" /> draws a pictu
                  f"{card_markup.MAX_PICTURES} a card, where a picture helps.]")
 
 
+# With a Conduit that asks again for a card still being filled (card_data).
+DATA_RULE = ("[In a ui block, <Data name=\"temp\" tool=\"mcp__weather__now\" args={{city: \"Boston\"}} "
+             "path=\"current.temp\" start={72} /> is a state value Conduit fills from a tool's answer while the card "
+             "is already up. path is where it sits in that answer (hours[].temp for a list of them), start is what it "
+             "is until then and sets its type, and args is written out, never worked out from the state. Use it for a "
+             "tool whose answer you know the shape of. It takes only tools that change nothing: "
+             f"{', '.join(card_data.READS)} (their read actions) and MCP tools marked read-only. At most "
+             f"{card_markup.MAX_DATA} values from {card_markup.MAX_CALLS} calls a card.]")
+
+
 def _finds_pictures() -> bool:
     try:
         from tools.web_tools import check_web_api_key
@@ -356,6 +366,7 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
         html = store.has_feature_everywhere(REPLY_HTML_FEATURE)
         written = store.has_feature_everywhere(card_markup.FEATURE)
         pictures = written and store.has_feature_everywhere(card_pictures.FEATURE) and _finds_pictures()
+        data = written and store.has_feature_everywhere(card_data.FEATURE)
     except Exception:  # noqa: BLE001
         return None
     if not spoken and proactive_boards_enabled():
@@ -364,7 +375,9 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
         rule = REPLY_HTML_BOARD_RULE if html else BOARD_RULE
     if written:
         rule = f"{rule}\n{UI_RULE}"
-    return _with_templates(f"{rule}\n{PICTURES_RULE}" if pictures else rule)
+    if pictures:
+        rule = f"{rule}\n{PICTURES_RULE}"
+    return _with_templates(f"{rule}\n{DATA_RULE}" if data else rule)
 
 
 def _with_templates(rule: str) -> str:
