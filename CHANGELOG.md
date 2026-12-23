@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.339.2 (2026-12-23)
+
+### Fixes
+
+- A chart in a card keeps following its controls when Hermes writes it a line that doesn't fit.
+
 ## 0.339.1 (2026-12-23)
 
 ### Fixes
