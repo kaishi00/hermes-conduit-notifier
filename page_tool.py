@@ -50,8 +50,8 @@ LIST_DESCRIPTION = (
     "was last updated and how many versions it has."
 )
 READ_DESCRIPTION = (
-    "Read a page's source (html, or card for a card), with its title and its versions. It reads the current version unless version is "
-    "given. Read it before publishing a change with conduit_page_publish."
+    "Read a page's source, with its title and its versions. The source is html, or card for a page that is a card. "
+    "It reads the current version unless version is given. Read it before publishing a change with conduit_page_publish."
 )
 DATA_DESCRIPTION = (
     "Read the data a page saved, key by key. It is what the user entered, kept through window.hermes.storage. "
