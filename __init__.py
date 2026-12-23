@@ -2988,7 +2988,9 @@ def _board_rule(platform: Any, session_id: str = "") -> str | None:
         # Conduit's rule whichever client has it open (show_tool draws its
         # cards there too).
         source = "conduit" if turn_surface.woken(session_id) else _turn_source(platform, session_id)
-        spoken = turn_surface.turn_entry(session_id) == "spoken" or calls.in_call()
+        # A call is the whole profile's: a message typed in a chat meanwhile isn't spoken.
+        entry = turn_surface.turn_entry(session_id)
+        spoken = entry == "spoken" or (entry is None and calls.in_call())
         return show_tool.board_rule(source, desktop_half=_desktop_half_live, spoken=spoken)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: board rule failed", exc_info=True)

@@ -202,8 +202,8 @@ def test_the_hook_says_when_a_turn_is_spoken(monkeypatch):
     monkeypatch.setattr(plugin.turn_surface, "woken", lambda _session: False)
     monkeypatch.setattr(plugin, "_turn_source", lambda _platform, _session: "conduit")
     monkeypatch.setattr(plugin.show_tool, "board_rule", lambda _source, desktop_half, spoken: heard.append(spoken))
-    for entry, in_call in (("typed", False), ("spoken", False), (None, True)):
+    for entry, in_call in (("typed", False), ("typed", True), ("spoken", False), (None, True), (None, False)):
         monkeypatch.setattr(plugin.turn_surface, "turn_entry", lambda _session, entry=entry: entry)
         monkeypatch.setattr(plugin.calls, "in_call", lambda in_call=in_call: in_call)
         plugin._board_rule("tui", "chat")
-    assert heard == [False, True, True]
+    assert heard == [False, False, True, True, False]
