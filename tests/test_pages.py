@@ -415,7 +415,7 @@ def test_the_tools_register_in_the_conduit_toolset():
     for entry in registered:
         assert entry["toolset"] == "conduit" and entry["schema"]["name"] == entry["name"]
         assert f"  - {entry['name']}\n" in yaml
-    assert registered[0]["schema"]["parameters"]["required"] == ["title", "html"]
+    assert registered[0]["schema"]["parameters"]["required"] == ["title"], "html, or card"
     # Each handler runs its own tool.
     answer = json.loads(registered[1]["handler"]({}, session_id="s"))
     assert answer["ok"] is True and "pages" in answer

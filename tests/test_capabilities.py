@@ -204,6 +204,7 @@ def test_every_capability_names_a_served_route_family():
         "artifact-video-audio": "/artifacts",
         "artifact-pins": "/artifacts/pins",
         "pages": "/pages",
+        "card-pages": "/pages",
         "workspace-files": "/workspace/",
         "workspace-resolve": "/workspace/resolve",
         "workspace-resolve-folders": "/workspace/resolve",

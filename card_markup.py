@@ -545,6 +545,10 @@ _KINDS_SAID = {"number": "number", "text": "text", "on": "true or false", "numbe
                "texts": "list of texts"}
 
 
+_GOT = re.compile(r"\s+got=\{(\{?[^<>}]*\}?)\}")
+_DATA_GOT = re.compile(r"(<data)\s+got=\{\{?[^<>}]*\}?\}", re.IGNORECASE)
+
+
 class Fills:
     """The calls a reply's Data tags make (``fill``): asked for on the first
     reading, and on the second written down where each tag takes its answer."""
@@ -552,7 +556,9 @@ class Fills:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.answers: list[card_data.Answer] | None = None
-        self.written: list[tuple[int, str]] = []
+        self.written: list[tuple[int, int, str]] = []
+        self.markup = ""
+        self.failed: dict[str, str] = {}  # the values that couldn't be had, and why
 
     def take(self, node: Node, tool: str, args: dict[str, Any], path: str, kind: str) -> None:
         if self.answers is None:
@@ -561,14 +567,20 @@ class Fills:
             return
         answer = self.answers[self.calls.index((tool, args))]
         value = None if answer.error else card_data.find(answer.value, path, kind)
+        # What an earlier call came back with sits right after the name too, when a kept card asks again.
+        before = _GOT.match(self.markup, node.at)
         error = answer.error or (f"there's no {_KINDS_SAID[kind]} at \"{path}\" in {tool}'s answer" if value is None else "")
+        if error:
+            self.failed[node.attrs["name"][1]] = error
+            if before is not None and not before.group(1).startswith("{"):
+                return  # what it showed last stays
         # Nothing in it ends the tag, its braces or the block around it, and
         # Conduit finds its end at the first "}" (ReplyCards.unfilled).
         text = json.dumps(error or value, ensure_ascii=False)
         for mark in "<>`&{}":
             text = text.replace(mark, f"\\u{ord(mark):04x}")
-        self.written.append((node.at, f' got={{{{error: {text}}}}}' if error else f" got={{{text}}}"))
-
+        self.written.append((node.at, before.end() if before else node.at,
+                             f' got={{{{error: {text}}}}}' if error else f" got={{{text}}}"))
 
 
 def _kind(value: Any) -> str | None:
@@ -660,12 +672,14 @@ class _Compiler:
                 self.calls.append((tool, args))
         got = given.get("got")
         value = card_data.as_kind(kind, got)
+        if wrong is not None and self.fills is not None:
+            self.fills.failed[name] = wrong
         # What it came back with stays when the tool can't be asked now (its server isn't connected yet).
-        if wrong is not None and (value is None or self.fills is not None):
+        if wrong is not None and value is None:
             self.note(node, f"{wrong}, so {name} stays as it starts")
             return
         self.filled.append(name)
-        if self.fills is not None:
+        if self.fills is not None and wrong is None:
             self.fills.take(node, tool, args, path, kind)
         failed = _object(got.source) if isinstance(got, Expr) else None
         if failed is not None:
@@ -1190,15 +1204,39 @@ def fill(text: str, run: Callable[[list[tuple[str, dict[str, Any]]]], list[card_
     fills.answers = run(fills.calls)
     pieces, at = [], 0
     for block in found:
-        fills.written = []
-        compile_card(block.markup, True, fills=fills)
         body = text.index(block.markup, block.start)
-        if len(block.markup) + sum(len(got) for _, got in fills.written) > MAX_MARKUP:
-            continue  # it would no longer draw
-        for place, got in sorted(fills.written):
-            pieces.extend((text[at:body + place], got))
-            at = body + place
+        pieces.extend((text[at:body], _answered(block.markup, fills)))
+        at = body + len(block.markup)
     return "".join((*pieces, text[at:]))
+
+
+def _answered(markup: str, fills: Fills) -> str:
+    """The block's markup with its calls' answers in it."""
+    fills.written, fills.markup = [], markup
+    compile_card(markup, True, fills=fills)
+    pieces, at = [], 0
+    for start, end, got in sorted(fills.written):
+        pieces.extend((markup[at:start], got))
+        at = end
+    answered = "".join((*pieces, markup[at:]))
+    return answered if len(answered) <= MAX_MARKUP else markup  # longer, it would no longer draw
+
+
+def refill(markup: str, run: Callable[[list[tuple[str, dict[str, Any]]]], list[card_data.Answer]]
+           ) -> tuple[str, list[str]]:
+    """One card's markup with its Data tags asked again, and which failed: a
+    value that can't be had now stays as it last was."""
+    fills = Fills()
+    compile_card(markup, True, fills=fills)
+    if fills.calls:
+        fills.answers = run(fills.calls)
+        markup = _answered(markup, fills)
+    return markup, [f"{name}: {why}" for name, why in fills.failed.items()]
+
+
+def unanswered(markup: str) -> str:
+    """The markup as the model wrote it, without what its calls came back with."""
+    return _DATA_GOT.sub(r"\1", markup)
 
 
 def problems_note(history: Any) -> str | None:

@@ -3790,11 +3790,22 @@ saved, read-only) are its other tools. A reply shows a page with
 `::page{id="<page_id>"}` on its own line (`v="<N>"` for an older version),
 which `conduit_page_publish`'s result gives; a push shows it as 📄 Page.
 
+A page can be a card instead (`kind`: `card`, `page_card.py`): the markup of
+one `ui` block, which the user keeps from a chat or Hermes publishes as `card`
+in place of `html`. Its versions are a page's, `conduit_page_read` answers its
+markup as `card`, and what the user sets in it is the page's data under
+`card-state`. Its live values (`<Data>`) are asked again when Conduit refreshes
+it, through the same read-only calls, and written into the current version in
+place, so looking again adds no version; one that can't be had stays as it
+last was. A page keeps the kind it began with, and a Conduit that doesn't draw
+card pages opens the card's words as plain HTML. Hermes publishes one only
+when every Conduit says `card-pages`.
+
 A page keeps a small store of its own, which Conduit's viewer gives it as
 `window.hermes.storage` (`get`, `set`, `remove`, `keys`). It can't send
 prompts: `window.hermes.send` answers `undelivered`. Pages live in the
-profile's `conduit-pages/<page_id>/` folder: `meta.json`, `v<N>.html` per
-version and `data.json`. A version holds up to 2 MB of HTML, a page's data
+profile's `conduit-pages/<page_id>/` folder: `meta.json`, `v<N>.html` (a
+card's `v<N>.ui`) per version and `data.json`. A version holds up to 2 MB of HTML, a page's data
 up to 256 KB of JSON under keys of 1 to 128 letters, digits, `.`, `_` or
 `-` (never just `.` or `..`), and a profile up to 500 pages and 512 MB of pages in all: a publish
 past that drops the page's own oldest versions to make room, or is refused
@@ -3804,8 +3815,11 @@ one (`subagent`): it hands the HTML back to the conversation that asked.
 | Method | Route | Body | Returns |
 | --- | --- | --- | --- |
 | GET | `/api/plugins/conduit_push/pages?profile=` | | `{pages: [{id, title, description, created_at, updated_at, current, version_count}]}`, updated last first |
-| GET | `/api/plugins/conduit_push/pages/{id}?profile=` | | `{page: {id, title, description, created_at, updated_at, current, versions: [{n, created_at, size, session_id, note}]}}` |
+| GET | `/api/plugins/conduit_push/pages/{id}?profile=` | | `{page: {id, title, description, created_at, updated_at, current, versions: [{n, created_at, size, session_id, note, refreshed_at?}]}}` |
 | GET | `/api/plugins/conduit_push/pages/{id}/html?v=&profile=` | | The version's HTML (the current one without `v`), `text/html` |
+| POST | `/api/plugins/conduit_push/pages?profile=` | `{markup, sessions: [<the chat's ids>]}` | `{page}`: a card of that chat kept as a page. The same card kept again is the same page, with a new version if it changed |
+| GET | `/api/plugins/conduit_push/pages/{id}/card?v=&profile=` | | `{page: {id, title, version, current, card, markdown, markup, filled, refreshed_at}}`, as `POST /boards/ui` compiles it; 404 for an HTML page |
+| POST | `/api/plugins/conduit_push/pages/{id}/refresh?profile=` | `{max_age?: <seconds>}` | The same for the current version, its live values asked again unless younger than `max_age`, and `problems`: which couldn't be had |
 | DELETE | `/api/plugins/conduit_push/pages/{id}?profile=` | | `{deleted: id}` |
 | GET | `/api/plugins/conduit_push/pages/{id}/data?profile=` | | `{data: {key: value}}` |
 | PUT | `/api/plugins/conduit_push/pages/{id}/data/{key}?profile=` | `{value: <any JSON>}` | `{key, value}` |
@@ -3819,7 +3833,8 @@ one (`subagent`): it hands the HTML back to the conversation that asked.
   it in a browser never runs as the dashboard's origin. Conduit loads the
   HTML it read into its own viewer. `X-Conduit-Page-Version` names the
   version served.
-- Conduit shows Pages only on a plugin that reports the `pages` capability.
+- Conduit shows Pages only on a plugin that reports the `pages` capability,
+  and keeps cards as pages where it reports `card-pages`.
 
 ## Project pinboard
 

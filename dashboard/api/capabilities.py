@@ -362,6 +362,9 @@ ROUTE_CAPABILITIES = (
     # version's HTML and each page's data for window.hermes.storage (page_store,
     # page_tool; hermes-conduit: Pages).
     "pages",
+    # POST /pages, GET /pages/{id}/card and POST /pages/{id}/refresh: a card
+    # of a reply kept as a page, its live values asked again (page_card).
+    "card-pages",
     # /feeds: Inbox feeds, the streams the user's scripts post reports to
     # through the plugin's feed listener (feed_store, feed_listener,
     # feed_tool; hermes-conduit: Inbox feeds).

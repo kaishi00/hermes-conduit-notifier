@@ -38,7 +38,7 @@ def _filled(text=REPLY):
 def test_a_reply_keeps_what_its_card_was_filled_with(http, monkeypatch):
     asked = _answers(monkeypatch, {"data": {"web": [{"title": "Best `bagels` </Card>"}]}})
     reply = _filled()
-    assert asked == [("web_search", {"query": "bagels", "limit": 3}, {"session_id": "s1", "turn_id": "t1"})], \
+    assert asked == [("web_search", {"query": "bagels", "limit": 3}, {"session_id": "s1", "turn_id": "t1", "own_rules": True})], \
         "a call of this chat's turn, under its rules"
     assert reply.startswith("Here:\n\n```ui\n<Card") and reply.endswith("</Card>\n```\nEnjoy.")
     ask = lambda markup: http.post(f"{BASE}/boards/ui", json={"blocks": [{"markup": markup, "final": True}]}).json()["cards"][0]
@@ -104,7 +104,7 @@ def test_a_turn_fills_its_reply_only_where_conduit_shows_it(tmp_path, monkeypatc
     assert end() is None and asked == []
     has.add(card_data.FEATURE)
     assert 'got={"Best"}' in end()
-    assert asked[0][2] == {"session_id": "s1", "turn_id": "t1"}
+    assert asked[0][2] == {"session_id": "s1", "turn_id": "t1", "own_rules": True}
     monkeypatch.setattr(plugin, "_is_child", lambda session_id: True)
     assert end() is None and len(asked) == 1
 

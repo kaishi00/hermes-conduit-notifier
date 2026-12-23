@@ -255,7 +255,9 @@ notes:
     transform_llm_output writes them into the reply, which Hermes then stores and sends as the final text. An MCP tool runs only when
     its own server marks it read-only, read from tools.mcp_tool's _mcp_tool_server_names and
     _tool_read_only_hints (what Hermes' trust gate reads). Where those are gone, no MCP tool runs and the
-    card keeps the values it starts with.
+    card keeps the values it starts with. A card kept as a page asks again with no chat running
+    (page_card.refresh, POST /pages/{id}/refresh), so its MCP servers are found first through
+    hermes_cli.mcp_startup's ensure_mcp_discovery_before_agent_build; without it they keep their last values.
   hermes tools the plugin runs: >-
     tool_dispatch.py runs each Hermes tool the plugin uses on someone's behalf as a tool call, through
     handle_function_call (tools.calls since v0.23.6, model_tools before), so every plugin's pre_tool_call
@@ -1106,6 +1108,8 @@ imports:
     optional: ["load_picker_context"]
   hermes_cli.managed_scope:
     optional: ["is_key_managed"]
+  hermes_cli.mcp_startup:
+    optional: ["ensure_mcp_discovery_before_agent_build"]
   hermes_cli.model_switch:
     optional: ["switch_model"]
   hermes_cli.models_validate:
@@ -1276,6 +1280,7 @@ module_paths:
   - hermes_cli/install_identity
   - hermes_cli/inventory
   - hermes_cli/managed_scope
+  - hermes_cli/mcp_startup
   - hermes_cli/model_switch
   - hermes_cli/models_validate
   - hermes_cli/plugins
@@ -1462,12 +1467,15 @@ routes:
   - GET /notifications/reply-sources
   - PUT /notifications/reply-sources
   - GET /pages
+  - POST /pages
   - DELETE /pages/{page_id}
   - GET /pages/{page_id}
+  - GET /pages/{page_id}/card
   - GET /pages/{page_id}/data
   - DELETE /pages/{page_id}/data/{key}
   - PUT /pages/{page_id}/data/{key}
   - GET /pages/{page_id}/html
+  - POST /pages/{page_id}/refresh
   - POST /pair
   - POST /pair/main
   - POST /pair/remove
