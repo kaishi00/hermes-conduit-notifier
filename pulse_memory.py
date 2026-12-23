@@ -247,7 +247,7 @@ _SHORT_DATES = frozenset((
     "bir", "iki", "üç", "beş", "tri", "dva", "pet", "tři", "pět", "két", "hét", "tíz", "fem", "sju", "syv",
     "ett", "час", "два", "три", "дві", "две", "пет"))
 # "29.12", "3/4", "the 5th", "5 dec", "dec 5".
-_DAY_IN_NUMBERS = re.compile(rf"\d[./-]\d|\d(?:st|nd|rd|th)\b|\b\d{{1,2}}\.?\s+{_MONTH.pattern}"
+_DAY_IN_NUMBERS = re.compile(rf"\d+(?:[./-]\d+)+|\d+(?:st|nd|rd|th)\b|\b\d{{1,2}}\.?\s+{_MONTH.pattern}"
                              rf"|{_MONTH.pattern}\s+\d{{1,2}}\b(?!:)")
 # "the 5", never "the 5 pm": a day, among the words that gave a date.
 _THE_FIFTH = re.compile(r"\bthe \d{1,2}\b(?!:|\s*(?:[ap]\.?m\b|o'clock))")
@@ -711,6 +711,12 @@ def _on_named_day(when: datetime, said: str) -> bool:
     return not named or _weekday(when) in named
 
 
+def _on_numbered_day(when: datetime, said: str) -> bool:
+    """Whether ``when`` falls on a day of the month ``said`` (normalized) gives ("5 dec", "29.12"), when it gives one."""
+    days = {int(number) for day in _DAY_IN_NUMBERS.finditer(said) for number in re.findall(r"\d+", day[0])}
+    return not days or when.day in days
+
+
 def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[datetime] = None) -> bool:
     """Whether the words that gave a date (``when``, for a due date) were said
     for ``row``'s item: each part on its row or the row either side
@@ -720,7 +726,7 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
     Further off, a part counts only when it holds a number ("29.12", "at
     8:30"), the user said it word for word, and the item's own line names a
     day too, the same one ("29.12 at half past eight" ... "I'm going alone
-    on Tuesday"): the date may be another thing's otherwise (issues 1869
+    on Tuesday", never "on 6 Dec"): the date may be another thing's otherwise (issues 1869
     and 1915). A part with no number counts there only in one message with a
     number beside it."""
     parts = _whole_parts(_date_parts(words))
@@ -755,7 +761,7 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
     places = said_in(near, word_for_word=False)
     if all(places):
         return in_order(places)
-    if not _names_a_day(own) or (when is not None and not _on_named_day(when, own)):
+    if not _names_a_day(own) or (when is not None and not (_on_named_day(when, own) and _on_numbered_day(when, own))):
         return False
     if in_order([found or (far if numbered(part) else []) for part, found, far in zip(parts, places, said_in(users))]):
         return True

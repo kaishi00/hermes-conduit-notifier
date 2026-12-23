@@ -2685,6 +2685,7 @@ def test_a_due_date_the_user_never_gave_is_left_out():
             (["The plumber comes at 5.", "Tomorrow the dentist."], "2026-10-21T17:00", "at 5 … tomorrow"),
             (["The plumber comes at 5.", "I had some soup", "Tomorrow the dentist."], "2026-10-21T17:00", "at 5 … tomorrow"),
             (["The plumber comes at 5:30.", *between, "Tomorrow the dentist."], "2026-10-21T17:30", "at 5:30 … tomorrow"),
+            (["The dentist is 5 Dec at 8:30", *between, "I'll call the plumber 6 Dec"], "2026-12-05T08:30", "5 Dec … at 8:30"),
             ("The plumber comes at 9. The party is on the 5.", "2027-02-05T09:00", "at 9 … the 5"),
             ("The plumber comes at 9. We go to Rome in May.", "2027-05-01T09:00", "at 9 … in May"),
             ("Mind the 5. Mark is here at 5. Tomorrow the dentist.", "2026-10-21T17:00", "at 5 … tomorrow"),
