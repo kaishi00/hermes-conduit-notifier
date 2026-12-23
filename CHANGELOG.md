@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.331.2 (2026-12-23)
+
+### Fixes
+
+- A bot's work update that arrives while you're on a call follows Proactive boards again, as it does outside a call.
+
 ## 0.331.1 (2026-12-23)
 
 ### Fixes
