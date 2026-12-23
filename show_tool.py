@@ -246,17 +246,46 @@ BOARD_RULE = ("[Conduit draws boards, but most answers read best as plain text: 
               "board in a reply only when it shows something the first doesn't. When the user has said how they want cards used, do as they say. Never draw data "
               "as an HTML ::preview page.]")
 TEMPLATES_RULE = "[Your saved card templates (conduit_show type template): {names}.]"
+# A profile's display.conduit_explanation_boards, switched on in Conduit's
+# Settings > Chat: when it's true the rule beside a turn draws for the
+# explanations a picture explains better; unset or anything else is off.
+EXPLANATION_BOARDS_SETTING = "conduit_explanation_boards"
+EXPLANATION_BOARD_RULE = (
+    "[Conduit draws boards. Draw a board proactively when a visual materially improves understanding, even "
+    "without an explicit request (the weather or a forecast, places on a map, a plan by day, numbers to "
+    "compare, system architecture, multi-stage workflows, UI states, a list to tick off, changes to code or a "
+    "config as a diff). For an explanatory visual, load the drawing-boards skill and choose a format early; "
+    "after research, show it with conduit_show as cards (through tool_search and tool_call when it's deferred). "
+    "Keep the substantive explanation in your reply alongside the board, without duplicating it. Draw a second "
+    "board in a reply only when it shows something the first doesn't. When the user has said how they want "
+    "cards used, do as they say. Never draw data as an HTML ::preview page.]")
 
 
 DESKTOP_BOARD_RULE = BOARD_RULE.replace("[Conduit draws boards", "[Hermes Desktop draws boards")
+DESKTOP_EXPLANATION_BOARD_RULE = EXPLANATION_BOARD_RULE.replace("[Conduit draws boards", "[Hermes Desktop draws boards")
 # A Conduit that draws the HTML a reply writes ("reply-html": a page in a card,
 # a few tags as text) hears it may, but only for what no card covers (Eric
 # 2026-11-26: data stays on conduit_show).
 REPLY_HTML_FEATURE = "reply-html"
-REPLY_HTML_BOARD_RULE = BOARD_RULE.replace(
-    "Never draw data as an HTML ::preview page.]",
+_REPLY_HTML_DRAWING_RULE = (
     "HTML written in your reply draws too (a page in a card; <details>, <mark>, <kbd> and a colored <span> in the "
     "text), but only for a visual no card covers: never draw data a card can show as HTML or a ::preview page.]")
+REPLY_HTML_BOARD_RULE = BOARD_RULE.replace("Never draw data as an HTML ::preview page.]", _REPLY_HTML_DRAWING_RULE)
+REPLY_HTML_EXPLANATION_BOARD_RULE = EXPLANATION_BOARD_RULE.replace(
+    "Never draw data as an HTML ::preview page.]", _REPLY_HTML_DRAWING_RULE)
+
+
+def explanation_boards_enabled() -> bool:
+    """Whether this profile opted into boards for explanations
+    (`display.conduit_explanation_boards`). Unset, non-boolean or a config
+    that can't be read is off, leaving the default "only when they help" rule."""
+    try:
+        from hermes_cli.config_effective import load_user_config_effective
+        display = load_user_config_effective(Path(get_hermes_home()) / "config.yaml").get("display")
+    except Exception:  # noqa: BLE001 — the default rule stands if the setting can't be read
+        logger.debug("conduit_push: couldn't read the explanation boards setting", exc_info=True)
+        return False
+    return isinstance(display, dict) and display.get(EXPLANATION_BOARDS_SETTING) is True
 
 
 def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambda: False) -> str | None:
@@ -265,7 +294,8 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
     elsewhere, where boards would only be Markdown."""
     if turn_source == "desktop" and available():
         try:
-            return _with_templates(DESKTOP_BOARD_RULE) if _desktop_app() and desktop_half() else None
+            rule = DESKTOP_EXPLANATION_BOARD_RULE if explanation_boards_enabled() else DESKTOP_BOARD_RULE
+            return _with_templates(rule) if _desktop_app() and desktop_half() else None
         except Exception:  # noqa: BLE001
             return None
     if turn_source != "conduit" or not available():
@@ -277,7 +307,11 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
         html = store.has_feature_everywhere(REPLY_HTML_FEATURE)
     except Exception:  # noqa: BLE001
         return None
-    return _with_templates(REPLY_HTML_BOARD_RULE if html else BOARD_RULE)
+    if explanation_boards_enabled():
+        rule = REPLY_HTML_EXPLANATION_BOARD_RULE if html else EXPLANATION_BOARD_RULE
+    else:
+        rule = REPLY_HTML_BOARD_RULE if html else BOARD_RULE
+    return _with_templates(rule)
 
 
 def _with_templates(rule: str) -> str:

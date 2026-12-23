@@ -978,6 +978,69 @@ def test_a_conduit_that_draws_reply_html_hears_it_may_but_only_where_no_card_fit
         "Hermes Desktop doesn't draw it"
 
 
+def _load_display(monkeypatch, display, seen=None):
+    hermes_cli = types.ModuleType("hermes_cli")
+    hermes_cli.__path__ = []
+    effective = types.ModuleType("hermes_cli.config_effective")
+
+    def load(path):
+        if seen is not None:
+            seen.append(path)
+        return {"display": display}
+
+    effective.load_user_config_effective = load
+    monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config_effective", effective)
+
+
+def test_explanation_boards_setting_adds_the_proactive_rule(tool_home, monkeypatch):
+    _exchange(PresentStore(tool_home), features=BOARD_FEATURES)
+    _load_display(monkeypatch, {})
+    assert tool.board_rule("conduit") == tool.BOARD_RULE
+    seen = []
+    _load_display(monkeypatch, {"conduit_explanation_boards": True}, seen)
+    rule = tool.board_rule("conduit")
+    assert rule == tool.EXPLANATION_BOARD_RULE != tool.BOARD_RULE
+    assert pathlib.Path(seen[0]).parent == tool_home and pathlib.Path(seen[0]).name == "config.yaml"
+    for phrase in ("Draw a board proactively", "even without an explicit request", "system architecture",
+                   "multi-stage workflows", "UI states", "Keep the substantive explanation",
+                   "second board in a reply only when it shows something the first doesn't",
+                   "When the user has said how they want cards used, do as they say",
+                   "Never draw data as an HTML ::preview page."):
+        assert phrase in rule
+    assert "architecture" not in tool.BOARD_RULE, "the default rule stays the #942 wording"
+
+    _exchange(PresentStore(tool_home), features=BOARD_FEATURES + (tool.REPLY_HTML_FEATURE,))
+    html = tool.board_rule("conduit")
+    assert html == tool.REPLY_HTML_EXPLANATION_BOARD_RULE != tool.REPLY_HTML_BOARD_RULE
+    assert "HTML written in your reply draws too" in html
+    assert "never draw data a card can show as HTML" in html
+
+    monkeypatch.setattr(tool, "_desktop_app", lambda: True)
+    assert tool.board_rule("desktop", desktop_half=lambda: True) == tool.DESKTOP_EXPLANATION_BOARD_RULE
+    assert tool.DESKTOP_EXPLANATION_BOARD_RULE.startswith("[Hermes Desktop draws boards")
+
+
+def test_explanation_boards_setting_is_off_unless_true_and_readable(tool_home, monkeypatch):
+    _exchange(PresentStore(tool_home), features=BOARD_FEATURES)
+    for display in ({}, {"conduit_explanation_boards": "true"}, {"conduit_explanation_boards": 1},
+                    {"conduit_explanation_boards": False}, {"other": True}):
+        _load_display(monkeypatch, display)
+        assert tool.board_rule("conduit") == tool.BOARD_RULE, display
+
+    hermes_cli = types.ModuleType("hermes_cli")
+    hermes_cli.__path__ = []
+    broken = types.ModuleType("hermes_cli.config_effective")
+
+    def fail(path):
+        raise OSError("no config")
+
+    broken.load_user_config_effective = fail
+    monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config_effective", broken)
+    assert tool.board_rule("conduit") == tool.BOARD_RULE, "a config that can't be read keeps today's rule"
+
+
 def test_the_tool_offers_the_boards_layout_and_follow_ups():
     properties = tool.SCHEMA["parameters"]["properties"]
     assert properties["layout"]["enum"] == ["stack", "tabs"] and properties["next"]["maxItems"] == 4
