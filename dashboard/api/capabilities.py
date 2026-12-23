@@ -30,6 +30,9 @@ ROUTE_CAPABILITIES = (
     "memory",
     "personality",
     "gpt-live",
+    # POST /gpt-live/session takes a custom voice's ID (voice_…) as `voice`
+    # (hermes-conduit-desktop#2301).
+    "gpt-live-custom-voice",
     "grok-live",
     "voice-sessions",
     "voice-tags",

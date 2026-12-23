@@ -823,7 +823,7 @@ class _GptLiveWatchSession(_WatchAudioSession):
         except core.TokenError:
             voice = None
         if voice:
-            message += (f". If your ChatGPT plan doesn't offer the voice {voice.capitalize()}, "
+            message += (f". If your ChatGPT plan doesn't offer the voice {voice if voice.startswith('voice_') else voice.capitalize()}, "
                         "pick another in GPT-Live's settings")
         return WatchAudioFailure("unreachable", message)
 

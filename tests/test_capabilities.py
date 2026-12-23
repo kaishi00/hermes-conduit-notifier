@@ -51,7 +51,8 @@ def test_every_capability_names_a_served_route_family():
     paths = {route.path for route in api.router.routes}
     prefixes = {
         "gemini-live": "/gemini-live/", "qwen-live": "/qwen-live/", "web-search": "/web-search", "memory": "/memory/",
-        "personality": "/personality", "gpt-live": "/gpt-live/", "grok-live": "/grok-live/",
+        "personality": "/personality", "gpt-live": "/gpt-live/",
+        "gpt-live-custom-voice": "/gpt-live/session", "grok-live": "/grok-live/",
         "voice-sessions": "/voice/sessions", "voice-tags": "/voice/tags", "voice-summary": "/voice/summary",
         "voice-chat-calls": "/voice/chat-calls",
         "voice-side-chat-recap": "/voice/sessions",
@@ -77,6 +78,7 @@ def test_every_capability_names_a_served_route_family():
         "turn-surface-discard": "/turn-surface/discard",
         "turn-surface-windows": "/turn-surface",
         "turn-surface-linux": "/turn-surface",
+        "turn-surface-android": "/turn-surface",
         "turn-surface-browser": "/turn-surface",
         "turn-surface-browser-marks": "/turn-surface",
         "browser-closed": "/browser/closed",
