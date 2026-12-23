@@ -12,14 +12,19 @@ the card's words as a plain HTML page.
 from __future__ import annotations
 
 import html
+import logging
 import re
 from typing import Any, Optional
 
 from . import card_data, card_markup, card_pictures, card_state_store
 from .page_store import CARD, PageError, PageStore
 
+logger = logging.getLogger(__name__)
+
 # A Conduit that draws a page of kind card says this in its exchange.
 FEATURE = "card-pages"
+# What the user sets in the card, in the page's data: a list as POST /boards/card-state takes.
+STATE_KEY = "card-state"
 MAX_PROBLEMS = card_markup.MAX_PROBLEMS
 _MCP = re.compile(r"<data\b[^>]*\bmcp_", re.IGNORECASE)
 
@@ -48,8 +53,21 @@ def keep(store: PageStore, markup: Any, sessions: list[str]) -> dict[str, Any]:
     page = store.kept_from(sessions, key)
     if page is not None and card_markup.unanswered(store.html(page["id"])[0]) == card_markup.unanswered(markup):
         return page
-    return store.publish(card.get("title") or "Card", markup, page_id=page["id"] if page else None, kind=CARD,
+    kept = store.publish(card.get("title") or "Card", markup, page_id=page["id"] if page else None, kind=CARD,
                          session_id=sessions[0] if sessions else None, card_key=key)
+    if page is None:
+        _bring_state(store, kept["id"], sessions, key)
+    return kept
+
+
+def _bring_state(store: PageStore, page_id: str, sessions: list[str], key: str) -> None:
+    """A new page starts as the user left the card in the chat."""
+    try:
+        state = card_state_store.CardStateStore(store.root.parent).states(sessions).get(key) if sessions else None
+        if state:
+            store.set_data(page_id, STATE_KEY, state)
+    except (OSError, ValueError):  # it's kept, from its starting values
+        logger.debug("conduit_push: couldn't bring a kept card's state", exc_info=True)
 
 
 def read(store: PageStore, page_id: Any, version: Optional[int] = None) -> dict[str, Any]:

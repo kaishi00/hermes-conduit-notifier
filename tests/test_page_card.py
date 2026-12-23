@@ -126,3 +126,13 @@ def test_hermes_publishes_and_reads_a_card(tmp_path, monkeypatch):
     assert call(tool.PUBLISH, title="B", html="<p>", card=MARKUP)["error"] == "invalid"
     has["on"] = False
     assert "too old" in call(tool.PUBLISH, title="B", card=MARKUP)["note"]
+
+
+def test_a_kept_card_starts_as_the_user_left_it(http, asked):
+    markup = MARKUP.replace("<Metric", "<State servings={4} />\n<Metric", 1)
+    saved = http.post(f"{BASE}/boards/card-state", json={"sessions": ["s1"], "key": "bagels", "title": "Bagels",
+                                                         "state": [{"name": "servings", "number": 9}]})
+    assert saved.status_code == 200
+    page = _keep(http, markup)
+    assert http.get(f"{BASE}/pages/{page['id']}/data").json()["data"] == {
+        "card-state": [{"name": "servings", "number": 9}]}
