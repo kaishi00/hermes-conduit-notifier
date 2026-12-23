@@ -921,8 +921,11 @@ def test_desktop_hears_the_board_rule_only_with_its_half(tool_home, monkeypatch)
     monkeypatch.setattr(tool, "_desktop_app", lambda: True)
     assert tool.board_rule("desktop", desktop_half=lambda: True) == tool.DESKTOP_BOARD_RULE
     assert tool.DESKTOP_BOARD_RULE.startswith("[Hermes Desktop draws boards")
+    seen = []
+    _load_display(monkeypatch, {}, seen)
     assert tool.board_rule("desktop", desktop_half=lambda: False) is None
     assert tool.board_rule("desktop") is None
+    assert seen == [], "no rule, so the config isn't read"
     monkeypatch.setattr(tool, "_desktop_app", lambda: False)
     assert tool.board_rule("desktop", desktop_half=lambda: True) is None, "the web dashboard hears no rule"
 
