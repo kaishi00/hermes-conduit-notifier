@@ -152,7 +152,7 @@
       var flat = lists.length === 1 && lists[0] === values;
       if (!flat && lists.length !== out.series.length) return "values needs one list for each of the chart's " + out.series.length + " series";
       for (var l = 0; l < lists.length; l++) {
-        if (!Array.isArray(lists[l]) || !lists[l].every(function (value) { return typeof value === "number" && isFinite(value); })) {
+        if (!Array.isArray(lists[l]) || !Array.from(lists[l]).every(function (value) { return typeof value === "number" && isFinite(value); })) {
           return "values must be numbers";
         }
         out.series[l].values = lists[l].slice(0, MAX_POINTS).map(function (value) {

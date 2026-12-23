@@ -190,6 +190,7 @@ def test_series_from_the_code_past_what_a_kind_draws_go():
 @pytest.mark.parametrize("bind, why", [
     ({"to": "values", "expr": "[1, 2, 3]"}, "one value for each label"),
     ({"to": "values", "expr": "['a', 'b']"}, "must be numbers"),
+    ({"to": "values", "expr": "[1, , ]"}, "must be numbers"),
     ({"to": "values", "expr": "[1, 0 / 0]"}, "must be numbers"),
     ({"to": "values", "expr": "[[1, 2], [3, 4]]"}, "one list for each"),
     ({"to": "values", "expr": "[-1, 2]"}, "never negative"),
