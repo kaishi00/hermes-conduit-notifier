@@ -2932,6 +2932,15 @@ def test_a_compacted_agents_approval_answered_after_its_end_clears_the_wait(on, 
     assert store_mod.Store(on.home).get("W1").status == "running"
 
 
+def test_an_agent_a_compacted_agent_starts_waits_on_the_workstream(on, hermes, approvals):
+    start()
+    plugin._subagent_start(child_session_id="child-1", parent_session_id="20261031_work_1")
+    plugin._compacted_children["child-1b"] = "child-1"
+    plugin._subagent_start(child_session_id="nested", parent_session_id="child-1b")
+    _asks("nested")
+    assert store_mod.Store(on.home).get("W1").status == "needs_you"
+
+
 def test_another_chats_agent_waits_on_no_workstream(on, hermes, approvals):
     start()
     plugin._subagent_start(child_session_id="child-1", parent_session_id=OTHER_CHAT)
@@ -2949,6 +2958,12 @@ def test_a_room_workstreams_approval_push_names_it_by_its_ref(on, hermes, approv
     _asks("20261031_work_1")
     approval, = [event for event in approvals if event["type"] == "approval.needed"]
     assert (approval["title"], approval["session_title"]) == ("Approval needed · W1 · Login bug", "W1 · Login bug")
+    # Its question too.
+    monkeypatch.setattr(plugin, "_clarify_loop_active", False)
+    plugin._pre_tool_call(session_id="20261031_work_1", turn_id="t2", tool_call_id="c1", tool_name="clarify",
+                          args={"question": "Which branch?"})
+    question, = [event for event in approvals if event["type"] == "input.needed"]
+    assert (question["title"], question["session_title"]) == ("Input needed · W1 · Login bug", "W1 · Login bug")
 
 
 def _waits_on_a_question(home, session_id="20261031_work_1", request_id="conduit-push-q1"):

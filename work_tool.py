@@ -7325,6 +7325,13 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
             _shown_named(store, work.ref, shown_turn)
 
 
+def _keep_agent_work(session_id: str, works_for: tuple[str, str]) -> None:
+    """Notes the workstream an agent's session works for (under _wake_lock)."""
+    _agent_works[session_id] = works_for
+    while len(_agent_works) > MAX_AGENT_WORKS:
+        _agent_works.popitem(last=False)
+
+
 def agent_started(child: Any, parent: Any, subagent_id: Any = "") -> None:
     """A chat started a delegate agent (subagent_start): one a workstream
     started is counted as its own, so its turn's end waits for it; one the
@@ -7337,9 +7344,7 @@ def agent_started(child: Any, parent: Any, subagent_id: Any = "") -> None:
     with _wake_lock:
         works_for = (str(home), work.ref) if work is not None else _agent_works.get(parent)
         if works_for is not None:
-            _agent_works[child] = works_for
-            while len(_agent_works) > MAX_AGENT_WORKS:
-                _agent_works.popitem(last=False)
+            _keep_agent_work(child, works_for)
     if work is None:
         if is_bot_chat(parent, home):
             with _wake_lock:
@@ -7368,7 +7373,7 @@ def agent_chat(session_id: str, started_as: str = "") -> str:
     with _wake_lock:
         works_for = _agent_works.get(session_id) or _agent_works.get(started_as)
         if works_for is not None:
-            _agent_works[session_id] = works_for
+            _keep_agent_work(session_id, works_for)
     if works_for is None:
         return ""
     try:

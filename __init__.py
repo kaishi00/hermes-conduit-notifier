@@ -2454,8 +2454,9 @@ def _subagent_start(**kwargs: Any) -> None:
                 _child_parents[child] = parent
     # It shows under its parent's running turn, for a chat opened in another app (live_steps).
     _quietly(live_steps.agent_started, _text(kwargs.get("parent_session_id")), child, kwargs.get("child_goal"))
-    # One a workstream started keeps it working past its own turn's end.
-    _quietly(work_tool.agent_started, child, _text(kwargs.get("parent_session_id")),
+    # One a workstream started keeps it working past its own turn's end. An agent that started
+    # it goes by the id it started with, which a compaction moved.
+    _quietly(work_tool.agent_started, child, _child_root(kwargs.get("parent_session_id")),
              _text(kwargs.get("child_subagent_id")))
 
 
