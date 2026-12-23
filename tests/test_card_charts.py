@@ -265,3 +265,10 @@ def test_a_bound_cell_is_cut_as_a_written_one_and_an_empty_slot_is_a_dash():
         {"kind": "table", "table": {"columns": ["A"], "rows": [["x"]]},
          "bind": [{"to": "rows", "expr": "[[' '.repeat(90) + 'far'], ['a'.repeat(79) + String.fromCodePoint(128512, 128512)], new Array(1)]"}]}]}]})
     assert _elements(answer["card"])[0]["table"]["rows"] == [["far"], ["a" * 79 + "\U0001F600"], ["\u2013"]]
+
+
+def test_labels_never_name_values_that_couldnt_be_worked_out():
+    chart = _chart("line", [[1, 2]], ["a", "b"])["chart"]
+    answer = _drawn({"type": "composed", "state": [{"name": "n", "number": 3}], "sections": [{"items": [
+        {"kind": "chart", "chart": chart, "bind": [{"to": "labels", "expr": "['x', 'y']"}, {"to": "values", "expr": "gone.values"}]}]}]})
+    assert _elements(answer["card"])[0]["chart"] == chart and len(answer["errors"]) == 1
