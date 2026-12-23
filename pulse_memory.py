@@ -232,8 +232,13 @@ _SHORTENED = frozenset(("dr", "mr", "mrs", "ms", "prof", "st", "nr", "no", "hr",
                         "bzw", "tel", "mme", "mlle", "dott", "ing"))
 _MONTH = re.compile(r"jan|feb|m[aä]r|apr|ma[ijy]a?\b|jun|jul|a[uv]g|sep|o[ckt]t|nov|de[czs]")
 _LITTLE = re.compile(r"[a-z\u00df-\u024f\u0400-\u04ff]{1,3}")
-# Short words that name a day or a time by themselves.
-_SHORT_DATES = frozenset(("one", "two", "six", "ten", "mon", "tue", "wed", "thu", "fri", "sat", "sun", "hoy"))
+# Short words that name a day or a time by themselves: English, then the hours of the other languages people
+# use ("a las dos", "um elf", "в час").
+_SHORT_DATES = frozenset((
+    "one", "two", "six", "ten", "mon", "tue", "wed", "thu", "fri", "sat", "sun", "hoy",
+    "elf", "uno", "una", "dos", "une", "dix", "tre", "sei", "uma", "dez", "een", "zes", "dua", "dwa",
+    "bir", "iki", "üç", "beş", "tri", "dva", "pet", "tři", "pět", "két", "hét", "tíz", "fem", "sju", "syv",
+    "ett", "час", "два", "три", "дві", "две", "пет"))
 _NUMBER_WORD = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight)\b")
 _CLOCK = re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?)?|\b(?:noon|midnight)\b|\d{1,2}\s*[点點時时]")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
@@ -771,9 +776,14 @@ def _only_a_time(part: str) -> bool:
 def _find(part: str, line: str) -> Optional[re.Match]:
     """``part`` word for word in ``line``, both normalized: never inside a
     longer word or number ("at 10" in "at 100")."""
+    return _finder(part).search(line)
+
+
+def _finder(part: str) -> re.Pattern:
+    """What ``_find`` looks for."""
     kind = lambda char: r"\d" if char.isdigit() else _SPACED if re.match(_SPACED, char) else None
     before, after = kind(part[0]), kind(part[-1])
-    return re.search((f"(?<!{before})" if before else "") + re.escape(part) + (f"(?!{after})" if after else ""), line)
+    return re.compile((f"(?<!{before})" if before else "") + re.escape(part) + (f"(?!{after})" if after else ""))
 
 
 def _sentences(line: str) -> list[tuple[int, int]]:
@@ -794,10 +804,9 @@ def _places(part: str, line: str) -> list[int]:
     (``_says``). A sentence that says nothing else goes with the one before
     it ("Tomorrow we have the dentist. At four." says "tomorrow at four")."""
     sentences = _sentences(line)
-    together = _find(part, line)
-    if together:  # word for word, even over a stop
-        return [n for n, (start, end) in enumerate(sentences) if start < together.end() <= end or (
-            start <= together.start() < end and _find(part, line[start:end]))]
+    together = list(_finder(part).finditer(line))
+    if together:  # word for word, even over a stop, each time it's said
+        return [n for n, (start, end) in enumerate(sentences) if any(start < found.end() <= end for found in together)]
     said = {word for _, word in _WORDS.findall(part)}
     found = []
     for n, (start, end) in enumerate(sentences):
