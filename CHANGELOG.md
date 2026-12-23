@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.7 (2026-12-23)
+
+### Fixes
+
+- An approval asked by an agent that a workstream's helper agent started, after that helper's chat was compacted, now
+  shows on the workstream's card too. Before, the workstream still read as working.
+
 ## 0.329.6 (2026-12-23)
 
 ### Fixes
