@@ -219,6 +219,8 @@ OLD_CODE_NOTE = ("cards: this version of Conduit runs no card code, so state, co
                  "the top: the card shows the values written in it")
 OLD_CHARTS_NOTE = ("cards: this version of Conduit draws no charts or tables inside a composed card and fewer chart kinds, so "
                    "those became text, and a chart card its nearest kind with up to 24 labels")
+DESKTOP_CHARTS_NOTE = ("cards: Hermes Desktop draws no charts or tables inside a composed card and fewer chart kinds, so "
+                       "those became text, and a chart card its nearest kind with up to 24 labels")
 ROOM_ACTIONS_NOTE = ("cards: a tap in a room would speak for the user to everyone in it, so fields and send and tap "
                      "buttons were left out; open and copy buttons stay")
 SAVED_NOTE = "Saved. Show a template with a card of type template, its name and the values for its slots."
@@ -1279,6 +1281,8 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
         board_id = desktop_board(_kept_board(drawn, layout, follow_ups))
         if board_id:
             line = f'::conduit-board{{id="{board_id}"}}'
+            if drawn != cards:
+                problems.insert(0, DESKTOP_CHARTS_NOTE)
             return _board({"ok": True, "directive": line, _FOR_DESKTOP: True}, drawn, layout, follow_ups, problems,
                           DESKTOP_SHOWN_NOTE.format(line=line))
     if cards and source not in (None, "conduit"):
