@@ -82,7 +82,7 @@ SCHEMA: dict[str, Any] = {
         "card: show it, or answer in text. In a typed chat most answers need no card: use one only when the user "
         "asks to see something or it shows what prose and a short list can't (the weather or a forecast, several "
         "places, a plan by day, numbers to compare, a list to tick off, a diff), never for an explanation, advice, a short "
-        "answer or a few points. When the user has said how they want cards used, do as they say. When you do "
+        "answer or a few points, unless this profile's drawing rule switched on Proactive boards. When the user has said how they want cards used, do as they say. When you do "
         "show something, prefer cards, which Conduit draws natively: a map with pins and a route, one place in detail, several "
         "places to swipe through, big numbers (stats), a line, bar or pie chart, a weather forecast, a comparison "
         "of two to four options, steps the user can tick off (with timers), photos, videos or audio to play, people "
@@ -246,17 +246,49 @@ BOARD_RULE = ("[Conduit draws boards, but most answers read best as plain text: 
               "board in a reply only when it shows something the first doesn't. When the user has said how they want cards used, do as they say. Never draw data "
               "as an HTML ::preview page.]")
 TEMPLATES_RULE = "[Your saved card templates (conduit_show type template): {names}.]"
+# A profile's display.conduit_proactive_boards, switched on in Conduit's
+# Settings > Chat: when it's true the rule beside a turn draws boards
+# proactively for anything a visual explains better, without an explicit
+# request; unset or anything else is off, leaving the default rule.
+PROACTIVE_BOARDS_SETTING = "conduit_proactive_boards"
+PROACTIVE_BOARD_RULE = (
+    "[Conduit draws boards. This profile switched on Proactive boards: draw a board proactively when a visual "
+    "materially improves understanding, even without an explicit request (the weather or a forecast, places on a "
+    "map, a plan by day, numbers to compare, system architecture, multi-stage workflows, UI states, a list to tick "
+    "off, changes to code or a config as a diff). Where the conduit_show description or the drawing-boards skill "
+    "say to draw only when the user asks or the answer would be hard to read without one, or never for an "
+    "explanation, follow this rule instead. For an explanatory visual, load the drawing-boards skill and choose a "
+    "format early; after research, show it with conduit_show as cards (through tool_search and tool_call when it's "
+    "deferred). Keep the substantive explanation in your reply alongside the board, without duplicating it. Draw a "
+    "second board in a reply only when it shows something the first doesn't. When the user has said how they want "
+    "cards used, do as they say. Never draw data as an HTML ::preview page.]")
 
 
 DESKTOP_BOARD_RULE = BOARD_RULE.replace("[Conduit draws boards", "[Hermes Desktop draws boards")
+DESKTOP_PROACTIVE_BOARD_RULE = PROACTIVE_BOARD_RULE.replace("[Conduit draws boards", "[Hermes Desktop draws boards")
 # A Conduit that draws the HTML a reply writes ("reply-html": a page in a card,
 # a few tags as text) hears it may, but only for what no card covers (Eric
 # 2026-11-26: data stays on conduit_show).
 REPLY_HTML_FEATURE = "reply-html"
-REPLY_HTML_BOARD_RULE = BOARD_RULE.replace(
-    "Never draw data as an HTML ::preview page.]",
+_REPLY_HTML_DRAWING_RULE = (
     "HTML written in your reply draws too (a page in a card; <details>, <mark>, <kbd> and a colored <span> in the "
     "text), but only for a visual no card covers: never draw data a card can show as HTML or a ::preview page.]")
+REPLY_HTML_BOARD_RULE = BOARD_RULE.replace("Never draw data as an HTML ::preview page.]", _REPLY_HTML_DRAWING_RULE)
+REPLY_HTML_PROACTIVE_BOARD_RULE = PROACTIVE_BOARD_RULE.replace(
+    "Never draw data as an HTML ::preview page.]", _REPLY_HTML_DRAWING_RULE)
+
+
+def proactive_boards_enabled() -> bool:
+    """Whether this profile opted into Proactive boards
+    (`display.conduit_proactive_boards`). Unset, non-boolean or a config
+    that can't be read is off, leaving the default "only when they help" rule."""
+    try:
+        from hermes_cli.config_effective import load_user_config_effective
+        display = load_user_config_effective(Path(get_hermes_home()) / "config.yaml").get("display")
+    except Exception:  # noqa: BLE001 — the default rule stands if the setting can't be read
+        logger.debug("conduit_push: couldn't read the proactive boards setting", exc_info=True)
+        return False
+    return isinstance(display, dict) and display.get(PROACTIVE_BOARDS_SETTING) is True
 
 
 def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambda: False) -> str | None:
@@ -265,7 +297,8 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
     elsewhere, where boards would only be Markdown."""
     if turn_source == "desktop" and available():
         try:
-            return _with_templates(DESKTOP_BOARD_RULE) if _desktop_app() and desktop_half() else None
+            rule = DESKTOP_PROACTIVE_BOARD_RULE if proactive_boards_enabled() else DESKTOP_BOARD_RULE
+            return _with_templates(rule) if _desktop_app() and desktop_half() else None
         except Exception:  # noqa: BLE001
             return None
     if turn_source != "conduit" or not available():
@@ -277,7 +310,11 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
         html = store.has_feature_everywhere(REPLY_HTML_FEATURE)
     except Exception:  # noqa: BLE001
         return None
-    return _with_templates(REPLY_HTML_BOARD_RULE if html else BOARD_RULE)
+    if proactive_boards_enabled():
+        rule = REPLY_HTML_PROACTIVE_BOARD_RULE if html else PROACTIVE_BOARD_RULE
+    else:
+        rule = REPLY_HTML_BOARD_RULE if html else BOARD_RULE
+    return _with_templates(rule)
 
 
 def _with_templates(rule: str) -> str:

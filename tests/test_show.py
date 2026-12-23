@@ -978,6 +978,80 @@ def test_a_conduit_that_draws_reply_html_hears_it_may_but_only_where_no_card_fit
         "Hermes Desktop doesn't draw it"
 
 
+def _load_display(monkeypatch, display, seen=None):
+    hermes_cli = types.ModuleType("hermes_cli")
+    hermes_cli.__path__ = []
+    effective = types.ModuleType("hermes_cli.config_effective")
+
+    def load(path):
+        if seen is not None:
+            seen.append(path)
+        return {"display": display}
+
+    effective.load_user_config_effective = load
+    monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config_effective", effective)
+
+
+def test_proactive_boards_setting_adds_the_proactive_rule(tool_home, monkeypatch):
+    _exchange(PresentStore(tool_home), features=BOARD_FEATURES)
+    _load_display(monkeypatch, {})
+    assert tool.board_rule("conduit") == tool.BOARD_RULE
+    seen = []
+    _load_display(monkeypatch, {"conduit_proactive_boards": True}, seen)
+    rule = tool.board_rule("conduit")
+    assert rule == tool.PROACTIVE_BOARD_RULE != tool.BOARD_RULE
+    assert pathlib.Path(seen[0]).parent == tool_home and pathlib.Path(seen[0]).name == "config.yaml"
+    for phrase in ("This profile switched on Proactive boards", "draw a board proactively",
+                   "even without an explicit request", "the weather or a forecast", "numbers to compare",
+                   "system architecture", "multi-stage workflows", "UI states", "changes to code or a config as a diff",
+                   "Where the conduit_show description or the drawing-boards skill say to draw only when the user asks",
+                   "never for an explanation, follow this rule instead", "Keep the substantive explanation",
+                   "second board in a reply only when it shows something the first doesn't",
+                   "When the user has said how they want cards used, do as they say",
+                   "Never draw data as an HTML ::preview page."):
+        assert phrase in rule
+    assert "architecture" not in tool.BOARD_RULE, "the default rule stays the #942 wording"
+
+    _exchange(PresentStore(tool_home), features=BOARD_FEATURES + (tool.REPLY_HTML_FEATURE,))
+    html = tool.board_rule("conduit")
+    assert html == tool.REPLY_HTML_PROACTIVE_BOARD_RULE != tool.REPLY_HTML_BOARD_RULE
+    assert "HTML written in your reply draws too" in html
+    assert "never draw data a card can show as HTML" in html
+
+    monkeypatch.setattr(tool, "_desktop_app", lambda: True)
+    assert tool.board_rule("desktop", desktop_half=lambda: True) == tool.DESKTOP_PROACTIVE_BOARD_RULE
+    assert tool.DESKTOP_PROACTIVE_BOARD_RULE.startswith("[Hermes Desktop draws boards")
+
+
+def test_proactive_boards_setting_is_off_unless_true_and_readable(tool_home, monkeypatch):
+    _exchange(PresentStore(tool_home), features=BOARD_FEATURES)
+    for display in ({}, {"conduit_proactive_boards": "true"}, {"conduit_proactive_boards": 1},
+                    {"conduit_proactive_boards": False}, {"other": True}):
+        _load_display(monkeypatch, display)
+        assert tool.board_rule("conduit") == tool.BOARD_RULE, display
+
+    hermes_cli = types.ModuleType("hermes_cli")
+    hermes_cli.__path__ = []
+    broken = types.ModuleType("hermes_cli.config_effective")
+
+    def fail(path):
+        raise OSError("no config")
+
+    broken.load_user_config_effective = fail
+    monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config_effective", broken)
+    assert tool.board_rule("conduit") == tool.BOARD_RULE, "a config that can't be read keeps today's rule"
+
+
+def test_the_tool_description_and_skill_defer_to_proactive_boards():
+    skill = " ".join((pathlib.Path(tool.__file__).parent / "skills" / tool.SKILL_NAME / "SKILL.md")
+                     .read_text(encoding="utf-8").split())
+    assert "unless this profile's drawing rule switched on Proactive boards" in tool.SCHEMA["description"]
+    assert "unless the per-turn drawing rule says this profile switched on Proactive boards" in skill
+    assert "then draw proactively when a visual materially improves understanding" in skill
+
+
 def test_the_tool_offers_the_boards_layout_and_follow_ups():
     properties = tool.SCHEMA["parameters"]["properties"]
     assert properties["layout"]["enum"] == ["stack", "tabs"] and properties["next"]["maxItems"] == 4
@@ -1008,8 +1082,8 @@ def test_the_model_draws_cards_only_when_they_help():
     for text in (tool.BOARD_RULE, tool.SCHEMA["description"], skill):
         assert "the weather" in text, "the three set the same bar"
     # The user's wishes stand as their own sentence, not inside the "never" list.
-    assert "a few points. When the user has said how they want cards used" in tool.SCHEMA["description"]
-    assert "bullet points. When the user has said how they want cards used" in " ".join(skill.split())
+    assert "a few points, unless this profile's drawing rule switched on Proactive boards. When the user has said how they want cards used" in tool.SCHEMA["description"]
+    assert "bullet points — unless the per-turn drawing rule says this profile switched on Proactive boards, then draw proactively when a visual materially improves understanding, even without an explicit request. When the user has said how they want cards used" in " ".join(skill.split())
 
 
 FRENCH_ITEMS = ["Le CLAC de la pédale: par le plancher, pas par l'air. Le seul bruit qu'un voisin entend",
