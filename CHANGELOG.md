@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.10 (2026-12-23)
+
+### Fixes
+
+- Pulse no longer takes "a bit" in Chinese (早一点, 有一点) for one o'clock when
+  it checks a date said a few messages earlier.
+
 ## 0.329.9 (2026-12-23)
 
 ### Fixes
