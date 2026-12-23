@@ -117,6 +117,11 @@ def test_a_deadline_is_kept_only_when_its_words_and_its_day_are_in_the_event():
                 {"due": "2027-12-03", "due_words": "3 November"},  # over DEADLINE_WITHIN_S out
                 {"event": "E2"}, {"event": True}, {"event": "E" + "1" * 5000}, {"text": ""}, {"due": None}):
         assert memory._deadline({**good, **bad}, events, UTC, []) is None, bad
+    # The day's words in pieces, each as the event has it; words scattered over the event aren't a day.
+    assert memory._deadline({**good, "due_words": "Tuesday … 3 November"}, events, UTC, [])["due"] == "2026-11-03"
+    scattered = [{**events[0], "text": "Your free trial ends soon. 3 people watched. See you in November."}]
+    assert memory._deadline({**good, "evidence": "Your free trial ends", "due_words": "3 November"},
+                            scattered, UTC, []) is None
     # A plain repeat the model missed: the same day, in the same words.
     remembered = [{"id": 7, "text": "Netflix free trial ends", "evidence": "x", "due": "2026-11-03"}]
     assert memory._deadline(good, events, UTC, remembered)["same_as"] == 7

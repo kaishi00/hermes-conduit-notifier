@@ -2628,6 +2628,17 @@ def test_a_due_date_said_in_pieces_or_earlier_in_the_chat_is_kept(caplog):
                    ("Idem sam zubaru", "2026-10-29T08:30", "29.10. at 8:30"),
                    ("Idem sam zubaru", "2026-10-26T07:00", "at 7"),
                    ("Idem sam zubaru", "2026-10-26", "on Monday")) == ["2026-10-29T08:30", "", "", ""]
+    # A date and its time the user gave in two messages, each with its number; a plain day from further off isn't one.
+    split = [_row(1, "user", "The appointment is 29.10", DAY + 60), _row(2, "assistant", "What time?", DAY + 70),
+             _row(3, "user", "At 8:30, gym is on Thursday", DAY + 80), _row(4, "assistant", "Noted.", DAY + 90),
+             _row(5, "assistant", "Who is it with?", DAY + 95), _row(6, "user", "I will see the dentist", DAY + 100)]
+    assert due(split, ("I will see the dentist", "2026-10-29T08:30", "29.10 … at 8:30"),
+               ("I will see the dentist", "2026-10-29", "on Thursday"),
+               ("I will see the dentist", "2026-10-29T08:30", "on Friday … at 8:30")) == ["2026-10-29T08:30", "", ""]
+    # Chinese has no spaces to split at.
+    chunk = [_row(1, "user", "明天我们有牙医，下午四点去", DAY + 60)]
+    assert due(chunk, ("明天我们有牙医，下午四点去", "2026-10-21T16:00", "明天 下午四点"),
+               ("明天我们有牙医，下午四点去", "2026-10-21T17:00", "明天 下午五点")) == ["2026-10-21T16:00", ""]
     assert sum("left out a due date" in record.getMessage() for record in caplog.records) == 3
     assert "zubaru" not in caplog.text
 
@@ -2636,7 +2647,7 @@ def test_a_day_named_in_another_language_is_heard_too():
     for text in ("Sutra imamo zubara", "u utorak idem", "za 5 minuta", "sljedeći put u petak u 8", "Идемо сутра",
                  "29.12 u pola 9 ujutro", "am 29.12. zum Zahnarzt", "Morgen zum Zahnarzt", "On se voit demain",
                  "dentista el jueves", "domani dal dentista", "amanhã tenho dentista", "jutro dentysta",
-                 "yarın dişçi", "besok ke dokter", "завтра к врачу", "내일 치과"):
+                 "yarın dişçi", "Cuma günü dişçi", "Termin am 29.12 um", "besok ke dokter", "завтра к врачу", "내일 치과"):
         assert memory.dated(text), text
     for text in ("Guten Morgen!", "Dobro jutro", "Hermes 1.0.8 is out", "it costs 29.12 euros", "Senin fikrin ne?",
                  "a martini at the mart", "three utorrent files", "version 1.2.3 works"):

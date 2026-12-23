@@ -212,6 +212,7 @@ INBOX_SCHEMA = {"type": "object", "properties": {"deadlines": {"type": ["array",
 
 _CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|…)\s*")
+_WORDS = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]|[^\W\u3040-\u30ff\u3400-\u9fff]+")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -355,7 +356,7 @@ _DATED_ELSEWHERE = re.compile(
     r"|oggi|domani|dopodomani|stasera|lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica"
     r"|hoje|amanhã|(?:segunda|terça|quarta|quinta|sexta)-feira"
     r"|dzisiaj|dziś|(?<!dobro )jutro|pojutrze|poniedział(?:ek|ku)|wtor(?:ek|ku)|środ[aęy]|czwart(?:ek|ku)|piąt(?:ek|ku)|sobot[aęy]|niedziel[aęi]"
-    r"|bugün|yarın|bu\s+akşam|pazartesi|salı|çarşamba|perşembe|cumartesi"
+    r"|bugün|yarın|bu\s+akşam|pazartesi|salı|çarşamba|perşembe|cuma|cumartesi"
     r"|hari\s+ini|besok|lusa|nanti\s+malam|selasa|rabu|kamis|jumat|sabtu"
     r"|сегодня|завтра|послезавтра|понедельник\w*|вторник\w*|сред[ауы]|четверг\w*|пятниц\w*|суббот\w*|воскресень\w*"
     r"|danas|sutra|prekosutra|večeras|veceras|noćas|nocas|vikend\w*"
@@ -367,7 +368,7 @@ _DATED_ELSEWHERE = re.compile(
     r")\b"
     r"|오늘|내일|모레|[월화수목금토일]요일"
     r"|(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\.\s?(?:0?[1-9]|1[0-2])\.(?!\d{1,3}\b)"
-    r"|(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\s+(?:um|u|o|à|a\s+las|alle)\s",
+    r"|(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\s+(?:um|u|o|à|a\s+las|alle)(?:\s|$)",
     re.IGNORECASE)
 
 
@@ -666,21 +667,26 @@ def _dated(value: str, words: Any, said_at: datetime, zone: tzinfo,
 
 
 def _said_near(words: Any, chunk: Sequence[Any], row: Any) -> bool:
-    """Whether the words that gave a date are on ``row`` or the row either
-    side of it ("Friday?" "Yes"), or, when they hold a number ("29.12 at
-    half past eight"), word for word anywhere the user said them in the
-    chunk: a plain "Thursday" further off may be another thing's (issue
-    1869)."""
+    """Whether the words that gave a date were said for ``row``'s item: each
+    part on its row or the row either side ("Friday?" "Yes"), or, when the
+    part holds a number ("29.12", "at 8:30"), word for word in anything the
+    user said in the chunk. A part with no number counts further off only in
+    one message with a number beside it ("29.12 … at half past eight"): a
+    plain "Thursday" may be another thing's (issue 1869)."""
     parts = _date_parts(words)
     at = next((n for n, other in enumerate(chunk) if other is row), None)
     if at is None or not parts:
         return False
     near = [_norm(_text(other["content"])) for other in chunk[max(0, at - 1):at + 2]]
-    if all(any(_says(part, line) for line in near) for part in parts):
+    users = [_norm(_text(other["content"])) for other in chunk if other["role"] == "user"]
+
+    def numbered(said: str) -> bool:
+        return len(said) >= FAR_DATE_CHARS and any(char.isdigit() for char in said)
+
+    if all(any(_says(part, line) for line in near) or (numbered(part) and any(part in line for line in users))
+           for part in parts):
         return True
-    said = "".join(parts)
-    return len(said) >= FAR_DATE_CHARS and any(char.isdigit() for char in said) and any(
-        other["role"] == "user" and all(part in _norm(_text(other["content"])) for part in parts) for other in chunk)
+    return numbered("".join(parts)) and any(all(part in line for part in parts) for line in users)
 
 
 def _date_parts(words: Any) -> list[str]:
@@ -691,10 +697,11 @@ def _date_parts(words: Any) -> list[str]:
 def _says(part: str, line: str) -> bool:
     """Whether ``line`` has ``part``'s words, both normalized: together, or
     in their order with others between them, as a day and its time are often
-    said ("Tomorrow we have the dentist at four" says "tomorrow at four")."""
+    said ("Tomorrow we have the dentist at four" says "tomorrow at four").
+    Chinese and Japanese, written without spaces, go by their characters."""
     if part in line:
         return True
-    words, said = re.findall(r"\w+", part), iter(re.findall(r"\w+", line))
+    words, said = _WORDS.findall(part), iter(_WORDS.findall(line))
     return bool(words) and all(word in said for word in words)
 
 
@@ -1204,7 +1211,7 @@ def _deadline(raw: Any, events: Sequence[dict], zone: tzinfo, remembered: Sequen
     words = _norm(raw.get("due_words"))
     dates = _date_parts(words)
     if not parts or not all(part in content for part in parts) or not dates \
-            or not all(_says(part, content) for part in dates) \
+            or not all(part in content for part in dates) \
             or not isinstance(raw.get("due"), str):
         return None  # not what the event says
     due, due_at = _dated(raw["due"], words, _local(event["at_utc"], zone), zone, within=DEADLINE_WITHIN_S)
