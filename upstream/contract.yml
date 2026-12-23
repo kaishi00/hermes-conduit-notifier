@@ -1106,6 +1106,8 @@ imports:
     optional: ["load_picker_context"]
   hermes_cli.managed_scope:
     optional: ["is_key_managed"]
+  hermes_cli.mcp_startup:
+    optional: ["ensure_mcp_discovery_before_agent_build"]
   hermes_cli.model_switch:
     optional: ["switch_model"]
   hermes_cli.models_validate:
@@ -1276,6 +1278,7 @@ module_paths:
   - hermes_cli/install_identity
   - hermes_cli/inventory
   - hermes_cli/managed_scope
+  - hermes_cli/mcp_startup
   - hermes_cli/model_switch
   - hermes_cli/models_validate
   - hermes_cli/plugins
@@ -1462,12 +1465,15 @@ routes:
   - GET /notifications/reply-sources
   - PUT /notifications/reply-sources
   - GET /pages
+  - POST /pages
   - DELETE /pages/{page_id}
   - GET /pages/{page_id}
+  - GET /pages/{page_id}/card
   - GET /pages/{page_id}/data
   - DELETE /pages/{page_id}/data/{key}
   - PUT /pages/{page_id}/data/{key}
   - GET /pages/{page_id}/html
+  - POST /pages/{page_id}/refresh
   - POST /pair
   - POST /pair/main
   - POST /pair/remove

@@ -98,15 +98,17 @@ def _reads_only(tool: str) -> bool:
         return False
 
 
-def run(calls: list[tuple[str, dict[str, Any]]], session_id: Any = None, turn_id: Any = None) -> list[Answer]:
+def run(calls: list[tuple[str, dict[str, Any]]], session_id: Any = None, turn_id: Any = None,
+        own_rules: bool = True) -> list[Answer]:
     """What each call answered, side by side, as calls of this chat's turn:
-    one still running after ``WAIT_S`` is given up on."""
+    one still running after ``WAIT_S`` is given up on. ``own_rules=False``
+    is for a kept card asked again: it belongs to no chat (tool_dispatch)."""
     answers = [Answer(error=f"a reply's cards make at most {MAX_CALLS} calls")] * len(calls)
     threads = []
     for index, (tool, args) in enumerate(calls[:MAX_CALLS]):
         answers[index] = Answer(error="it took too long")
         thread = threading.Thread(target=contextvars.copy_context().run, name="conduit-card-data", daemon=True,
-                                  args=(_run, tool, args, session_id, turn_id, answers, index))
+                                  args=(_run, tool, args, session_id, turn_id, own_rules, answers, index))
         try:
             thread.start()
         except RuntimeError:  # no thread to be had just now
@@ -119,16 +121,17 @@ def run(calls: list[tuple[str, dict[str, Any]]], session_id: Any = None, turn_id
     return list(answers)
 
 
-def _run(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any, answers: list[Answer], index: int) -> None:
+def _run(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any, own_rules: bool, answers: list[Answer],
+         index: int) -> None:
     try:
-        answers[index] = _asked(tool, args, session_id, turn_id)
+        answers[index] = _asked(tool, args, session_id, turn_id, own_rules)
     except Exception:  # noqa: BLE001 — the card keeps the value it starts with
         logger.info("conduit_push: a card's %s call failed", tool, exc_info=True)
         answers[index] = Answer(error="it failed")
 
 
-def _asked(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any) -> Answer:
-    result = tool_dispatch.run(tool, args, session_id=session_id, turn_id=turn_id)
+def _asked(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any, own_rules: bool) -> Answer:
+    result = tool_dispatch.run(tool, args, session_id=session_id, turn_id=turn_id, own_rules=own_rules)
     if isinstance(result, str):
         if len(result) > MAX_ANSWER:
             return Answer(error="its answer is too long for a card")
@@ -141,6 +144,17 @@ def _asked(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any) -> An
     if isinstance(result, dict) and (result.get("error") or result.get("success") is False or "_multimodal" in result):
         return Answer(error=str(result.get("error") or "it failed")[:300])
     return Answer(result)
+
+
+def connect() -> None:
+    """Has Hermes connect this profile's MCP servers, as it does before a
+    chat: a kept card may be opened before any chat has been."""
+    try:
+        from hermes_cli.mcp_startup import ensure_mcp_discovery_before_agent_build
+
+        ensure_mcp_discovery_before_agent_build(logger=logger, timeout=WAIT_S, thread_name="conduit-card-mcp")
+    except Exception:  # noqa: BLE001 — a Hermes laid out otherwise: the card keeps what it has
+        logger.debug("conduit_push: couldn't connect the MCP servers for a kept card", exc_info=True)
 
 
 # --- What of an answer goes in the card -----------------------------------------

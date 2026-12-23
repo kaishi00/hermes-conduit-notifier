@@ -7,6 +7,9 @@ where a reply puts ``::page{id="…"}`` on its own line. A page keeps the
 user's input in a small store of its own through ``window.hermes.storage``;
 Hermes reads it with ``conduit_page_data``, never writes it. A page can't send
 prompts: ``window.hermes.send`` answers ``undelivered``.
+
+A page can be a card instead (page_card): the markup of a reply's ``ui``
+block, which the user kept from a chat or Hermes publishes as ``card``.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
 
-from .page_store import PageError, PageStore, directive
+from .page_store import CARD, HTML, PageError, PageStore, directive
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -36,7 +39,10 @@ PUBLISH_DESCRIPTION = (
     "read its current source with conduit_page_read first, and keep what the user didn't ask to change. Each publish adds "
     "a version; older ones stay readable. The page can keep the user's input with window.hermes.storage (get, set, "
     "remove and keys, each returning a Promise; values are any JSON, up to 256 KB a page); read it with conduit_page_data. "
-    "A page can't send you messages. After publishing, put the directive from the result on its own line in your "
+    "A page can't send you messages. For a dashboard of figures, metrics or controls, pass card instead of html: "
+    "the markup of one ui block, as you'd write it in a reply. It draws natively, its Data values are asked again "
+    "whenever the user opens it, and what they set in it is in conduit_page_data as card-state. A page the user kept from a "
+    "chat's card is one too, and stays a card. After publishing, put the directive from the result on its own line in your "
     "reply, so the page shows in the chat."
 )
 LIST_DESCRIPTION = (
@@ -44,7 +50,7 @@ LIST_DESCRIPTION = (
     "was last updated and how many versions it has."
 )
 READ_DESCRIPTION = (
-    "Read a page's HTML source, with its title and its versions. It reads the current version unless version is "
+    "Read a page's source (html, or card for a card), with its title and its versions. It reads the current version unless version is "
     "given. Read it before publishing a change with conduit_page_publish."
 )
 DATA_DESCRIPTION = (
@@ -62,11 +68,12 @@ PUBLISH_SCHEMA: dict[str, Any] = {
         "properties": {
             "title": {"type": "string", "description": "The page's title, as Pages lists it."},
             "html": {"type": "string", "description": "The whole HTML document, self-contained."},
+            "card": {"type": "string", "description": "In place of html: the markup of one ui block."},
             "page_id": {"type": "string", "description": "A page to add this version to; leave out for a new page."},
             "description": {"type": "string", "description": "One line on what the page is for, shown under its title."},
             "note": {"type": "string", "description": "What changed in this version, in a few words."},
         },
-        "required": ["title", "html"],
+        "required": ["title"],
     },
 }
 LIST_SCHEMA: dict[str, Any] = {
@@ -165,13 +172,35 @@ def handle(name: str, args: Any, *, session_id: Any = None, store: Optional[Page
 
 def _publish(store: PageStore, args: dict, session_id: Any) -> str:
     page_id = args.get("page_id") or None
-    meta = store.publish(args.get("title"), args.get("html"), page_id=page_id, description=args.get("description"),
-                         note=args.get("note"), session_id=session_id if isinstance(session_id, str) else None)
+    source, kind, problems = args.get("html"), HTML, []
+    if args.get("card"):
+        if source:
+            raise PageError("invalid", "Pass html or card, not both")
+        source, problems = _card(args["card"], session_id)
+        kind = CARD
+    meta = store.publish(args.get("title"), source, page_id=page_id, description=args.get("description"),
+                         note=args.get("note"), session_id=session_id if isinstance(session_id, str) else None,
+                         kind=kind)
     line = directive(meta["id"])
     what = "Published" if page_id is None else f"Published version {meta['current']} of"
     return _answer(ok=True, id=meta["id"], version=meta["current"], title=meta["title"], directive=line,
                    note=f"{what} \"{meta['title']}\". Put {line} on its own line in your reply so Conduit shows "
-                        f"the page. Pages keeps it, so the user can open it again later.")
+                        f"the page. Pages keeps it, so the user can open it again later.",
+                   **({"problems": problems} if problems else {}))
+
+
+def _card(markup: Any, session_id: Any) -> tuple[str, list[str]]:
+    """A card's markup with its live values in it, asked as calls of this
+    chat, and what was left out of it."""
+    from . import card_data, card_markup, page_card
+    from .present_store import PresentStore
+
+    if not PresentStore(get_hermes_home()).has_feature_everywhere(page_card.FEATURE):
+        raise PageError("invalid", "One of the user's Conduits is too old to draw a card as a page: publish html")
+    markup = page_card.unfenced(markup)
+    page_card.checked(markup)
+    markup, _ = card_markup.refill(markup, lambda calls: card_data.run(calls, session_id))
+    return markup, page_card.checked(markup)[1][:page_card.MAX_PROBLEMS]
 
 
 def _list(store: PageStore, args: dict, session_id: Any) -> str:
@@ -184,7 +213,8 @@ def _read(store: PageStore, args: dict, session_id: Any) -> str:
     meta = store.page(args.get("page_id"))
     html, number = store.html(meta["id"], _version(args.get("version")))
     return _answer(ok=True, id=meta["id"], title=meta["title"], description=meta["description"], version=number,
-                   current=meta["current"], versions=[entry["n"] for entry in meta["versions"]], html=html)
+                   current=meta["current"], versions=[entry["n"] for entry in meta["versions"]],
+                   **{meta["kind"]: html})
 
 
 def _data(store: PageStore, args: dict, session_id: Any) -> str:
