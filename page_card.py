@@ -27,7 +27,8 @@ FEATURE = "card-pages"
 # What the user sets in the card, in the page's data: a list as POST /boards/card-state takes.
 STATE_KEY = "card-state"
 MAX_PROBLEMS = card_markup.MAX_PROBLEMS
-_MCP = re.compile(r"<data\b[^>]*\btool\s*=\s*\W{0,2}mcp_", re.IGNORECASE)
+# A live value from an MCP server, wherever its tag has the tool. One too many only looks for servers once more.
+_MCP = re.compile(r"\btool\s*=\s*\W{0,2}mcp_", re.IGNORECASE)
 
 
 def checked(markup: Any) -> tuple[dict[str, Any], list[str]]:
