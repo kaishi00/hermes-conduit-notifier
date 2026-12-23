@@ -117,7 +117,7 @@ def test_each_hop_passes_hermes_checks(monkeypatch):
     httpx = pytest.importorskip("httpx")
     pages = {"https://a.example/": httpx.Response(302, headers={"location": "https://inside.example/"}),
              "https://ok.example/": httpx.Response(200, content=b"x" * 50),
-             "https://down.example/": httpx.Response(200, headers={"location": ""})}
+             "https://down.example/": httpx.Response(302, headers={"location": ""})}
     seen = []
 
     def answer(request):
@@ -136,7 +136,8 @@ def test_each_hop_passes_hermes_checks(monkeypatch):
     assert pictures._fetch("https://a.example/", 10) is None
     assert pictures._fetch("https://blocked.example/", 10) is None
     assert pictures._fetch("http://ok.example/", 10) is None
-    assert seen == ["https://ok.example/", "https://a.example/"]
+    assert pictures._fetch("https://down.example/", 10) is None
+    assert seen == ["https://ok.example/", "https://a.example/", "https://down.example/"], "a redirect to nowhere isn't asked again"
 
 
 def test_only_a_drawn_card_finds_its_pictures(http, monkeypatch):  # noqa: F811
@@ -183,6 +184,35 @@ def test_a_few_threads_find_the_pictures_and_past_the_queue_one_can_be_asked_for
     pictures.wanted(f"bagel {room}")
     _wait()
     assert found[-1] == f"bagel {room}"
+
+
+def test_a_picture_no_thread_could_look_for_is_asked_for_again(monkeypatch):
+    found = []
+    monkeypatch.setattr(pictures, "find", lambda query, path: found.append(query) is None)
+
+    def refused(self):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as none:
+        none.setattr(threading.Thread, "start", refused)
+        assert pictures.wanted("bagel") == pictures.url_for("bagel")
+    assert not pictures._waiting and not pictures._finding and pictures._finders == 0
+    pictures.wanted("bagel")
+    _wait()
+    assert found == ["bagel"]
+
+
+def test_a_search_out_of_time_fetches_no_picture(monkeypatch):
+    now, asked = [0.0], []
+
+    def fetch(url, limit):
+        asked.append(url)
+        now[0] += pictures.FIND_S + 1
+        return url, PAGE.encode()
+
+    monkeypatch.setattr(pictures.time, "monotonic", lambda: now[0])
+    assert not pictures.find("bagel", pictures.path_for("bagel"), lambda query: ["https://a.example", "https://b.example"], fetch)
+    assert asked == ["https://a.example"]
 
 
 def test_a_picture_that_doesnt_come_in_time_isnt_kept_in_part(monkeypatch):
