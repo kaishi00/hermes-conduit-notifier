@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
+from . import plugin_skills
 from .conduit_first import HEALTH_FIRST
 from .health_store import (CATEGORIES, METRICS, RECORDS, SYMPTOMS, HealthError, HealthStore, parse_day,
                            store_for)
@@ -28,6 +29,8 @@ logger = logging.getLogger("hermes.plugins.conduit_push")
 TOOL_NAME = "conduit_health"
 TOOLSET = "conduit"
 SKILL_NAME = "reading-health-data"
+# Its line in Hermes' skill index (plugin_skills).
+SKILL_LINE = "Use when reading or discussing the user's Apple Health data."
 MAX_DAYS = 92
 MAX_METRICS = 8
 MAX_EVENTS = 200
@@ -133,11 +136,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], skill_path: Any) -> N
                 ctx.register_tool(**tool)
         except Exception:  # noqa: BLE001
             logger.warning("conduit_push: could not register %s", TOOL_NAME, exc_info=True)
-    if hasattr(ctx, "register_skill"):
-        try:
-            ctx.register_skill(SKILL_NAME, skill_path)
-        except Exception:  # noqa: BLE001
-            logger.warning("conduit_push: could not register the %s skill", SKILL_NAME, exc_info=True)
+    plugin_skills.register(ctx, SKILL_NAME, skill_path, SKILL_LINE)
 
 
 def _store() -> HealthStore:

@@ -85,6 +85,8 @@ DATED_IDLE_S = 120.0
 DATED_ROWS = 20
 # A chunk never spans a local date change or a gap this long.
 GAP_S = 4 * 3600.0
+# Date words shorter than this ("at 9") only count beside their item (_said_near).
+FAR_DATE_CHARS = 5
 # Unanswered messages at the end wait this long for their reply.
 HOLD_S = 6 * 3600.0
 CHUNK_CHARS = 12_000
@@ -179,7 +181,7 @@ Each item has:
 - "due": only when a day or time was actually said for it: "YYYY-MM-DD", or "YYYY-MM-DDTHH:MM" when a time was said, in the user's local time. Resolve words like "Friday" or "tomorrow" against the date on the line they were said on. Otherwise null. Never guess a date. Not for a date that comes back every year: that's "every_year".
 - "every_year": only for a fact about a date that comes back every year, such as a birthday or an anniversary, when its day was said: "MM-DD", or "YYYY-MM-DD" when the year it began was said too (the year someone was born, or married). Otherwise null.
 - "occasion": with "every_year", what the date is: "birthday", "anniversary" or "other". Otherwise null.
-- "due_words": the exact words that gave the date ("due" or "every_year"), or null.
+- "due_words": the exact words that gave the date ("due" or "every_year"), copied from their line, with "…" for words left out between a day and its time, or null.
 - "place": only for a commitment or a promise said for a place rather than a time ("next time I'm at Costco", "when I get home", "when I leave work"): the place's words as said on its line ("Costco", "home", "work"). Otherwise null. Never guess a place.
 - "place_on": with "place", "leave" when it's for leaving the place, else "arrive". Otherwise null.
 - "calendar": only for a commitment with a day and a time said for being somewhere or meeting someone then (an appointment, a meeting, a flight, a reservation, a class): a short title for its calendar entry, from the words on its line ("Dentist", "Dinner with Sam"). Otherwise null.
@@ -313,7 +315,8 @@ def due_chats(pulse_store: store.PulseStore, sources: Sequence[tuple[str, Path, 
             yield Chat(profile, home, row["chat_id"], 0, start, start, until, table, since if window else 0.0)
 
 
-# Words that name a day or a time, in English and Chinese or Japanese. May
+# Words that name a day or a time, in English and Chinese or Japanese, and
+# the plain ones (today, tomorrow, the weekdays) in _DATED_ELSEWHERE. May
 # counts only with its day, so the modal verb never wakes a chat: month-first
 # ("May 12", "May the 12th") or day-first ("12th of May", "12 May" when the
 # month is capitalised, with or without an ordinal, since "3 may be enough" and
@@ -339,9 +342,39 @@ _DATED = re.compile(
     re.IGNORECASE)
 
 
+# Today, tonight, tomorrow and the weekdays in the other languages Conduit
+# ships in and in Bosnian, Croatian and Serbian (issue 1869), and a date with
+# its dots ("29.12."; three numbers in a row with no year are a version).
+# Left out: words that mean something else as often ("segunda", "pazar",
+# "senin"), and "morgen" and "jutro" where they're a greeting.
+_DATED_ELSEWHERE = re.compile(
+    r"\b(?:"
+    r"heute|(?<!guten )(?<!schönen )morgen|übermorgen|montags?|dienstags?|mittwochs?|donnerstags?|freitags?|samstags?|sonntags?"
+    r"|hoy|mañana|esta\s+noche|lunes|martes|miércoles|jueves|viernes|sábado|domingo"
+    r"|aujourd['’]hui|demain|ce\s+soir|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche"
+    r"|oggi|domani|dopodomani|stasera|lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica"
+    r"|hoje|amanhã|(?:segunda|terça|quarta|quinta|sexta)-feira"
+    r"|dzisiaj|dziś|(?<!dobro )jutro|pojutrze|poniedział(?:ek|ku)|wtor(?:ek|ku)|środ[aęy]|czwart(?:ek|ku)|piąt(?:ek|ku)|sobot[aęy]|niedziel[aęi]"
+    r"|bugün|yarın|bu\s+akşam|pazartesi|salı|çarşamba|perşembe|cumartesi"
+    r"|hari\s+ini|besok|lusa|nanti\s+malam|selasa|rabu|kamis|jumat|sabtu"
+    r"|сегодня|завтра|послезавтра|понедельник\w*|вторник\w*|сред[ауы]|четверг\w*|пятниц\w*|суббот\w*|воскресень\w*"
+    r"|danas|sutra|prekosutra|večeras|veceras|noćas|nocas|vikend\w*"
+    r"|poned(?:j)?elj(?:ak|ka|kom)|utor(?:ak|ka|kom)|srijed(?:a|e|i|u|om)|sred(?:a|e|u|om)|[čc]etvrt(?:ak|ka|kom)"
+    r"|pet(?:ak|ka|kom)|subot(?:a|e|i|u|om)|ned(?:j)?elj(?:a|e|i|u|om)"
+    r"|za\s+(?:\d+|pola)\s+(?:minut|sat|dan|sedmic|tjed|nedelj|mjesec|mesec)\w*"
+    r"|данас|сутра|прекосутра|вечерас|ноћас|понедељ(?:ак|ка|ком)|утор(?:ак|ка|ком)|сред(?:а|е|у|ом)|четврт(?:ак|ка|ком)"
+    r"|пет(?:ак|ка|ком)|субот(?:а|е|у|ом)|недељ(?:а|е|у|ом)"
+    r")\b"
+    r"|오늘|내일|모레|[월화수목금토일]요일"
+    r"|(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\.\s?(?:0?[1-9]|1[0-2])\.(?!\d{1,3}\b)"
+    r"|(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\s+(?:um|u|o|à|a\s+las|alle)\s",
+    re.IGNORECASE)
+
+
 def dated(text: Any) -> bool:
-    """Whether ``text`` names a day or a time (``_DATED``)."""
-    return bool(_DATED.search(str(text or "")))
+    """Whether ``text`` names a day or a time (``_DATED``, ``_DATED_ELSEWHERE``)."""
+    text = str(text or "")
+    return bool(_DATED.search(text) or _DATED_ELSEWHERE.search(text))
 
 
 def said_a_date(home: Path, chat_id: str, after_id: int, since: float) -> bool:
@@ -594,12 +627,17 @@ def _row_with(evidence: str, chunk: Sequence[Any], hint: Any, role: Optional[str
 
 def _due(value: Any, words: Any, chunk: Sequence[Any], row: Any, zone: tzinfo) -> tuple[str, Optional[float]]:
     """The due date as said and its time, only when the words that gave it
-    are on the item's own line or the one either side ("Friday?" "Yes"),
-    it isn't before the day they were said, and a weekday they name is the
-    date's."""
-    if not isinstance(value, str) or not value.strip() or not _said_near(words, chunk, row):
+    were said for the item (``_said_near``), it isn't before the day they
+    were said, and a weekday they name is the date's."""
+    if not isinstance(value, str) or not value.strip():
         return "", None
-    return _dated(value, words, _local(row["timestamp"], zone), zone)
+    if not _said_near(words, chunk, row):
+        logger.debug("conduit_push: Pulse memory left out a due date: its words aren't near line %s", row["id"])
+        return "", None
+    due = _dated(value, words, _local(row["timestamp"], zone), zone)
+    if not due[0]:
+        logger.debug("conduit_push: Pulse memory left out a due date that doesn't fit its words, line %s", row["id"])
+    return due
 
 
 def _dated(value: str, words: Any, said_at: datetime, zone: tzinfo,
@@ -629,18 +667,42 @@ def _dated(value: str, words: Any, said_at: datetime, zone: tzinfo,
 
 def _said_near(words: Any, chunk: Sequence[Any], row: Any) -> bool:
     """Whether the words that gave a date are on ``row`` or the row either
-    side of it."""
-    said = _norm(words)
+    side of it ("Friday?" "Yes"), or, when they hold a number ("29.12 at
+    half past eight"), word for word anywhere the user said them in the
+    chunk: a plain "Thursday" further off may be another thing's (issue
+    1869)."""
+    parts = _date_parts(words)
     at = next((n for n, other in enumerate(chunk) if other is row), None)
-    return at is not None and bool(said) and any(said in _norm(_text(other["content"]))
-                                                 for other in chunk[max(0, at - 1):at + 2])
+    if at is None or not parts:
+        return False
+    near = [_norm(_text(other["content"])) for other in chunk[max(0, at - 1):at + 2]]
+    if all(any(_says(part, line) for line in near) for part in parts):
+        return True
+    said = "".join(parts)
+    return len(said) >= FAR_DATE_CHARS and any(char.isdigit() for char in said) and any(
+        other["role"] == "user" and all(part in _norm(_text(other["content"])) for part in parts) for other in chunk)
+
+
+def _date_parts(words: Any) -> list[str]:
+    """The words that gave a date, in the parts an ellipsis splits them into."""
+    return [part for part in (_norm(p) for p in _ELLIPSIS.split(words if isinstance(words, str) else "")) if part]
+
+
+def _says(part: str, line: str) -> bool:
+    """Whether ``line`` has ``part``'s words, both normalized: together, or
+    in their order with others between them, as a day and its time are often
+    said ("Tomorrow we have the dentist at four" says "tomorrow at four")."""
+    if part in line:
+        return True
+    words, said = re.findall(r"\w+", part), iter(re.findall(r"\w+", line))
+    return bool(words) and all(word in said for word in words)
 
 
 def _yearly(value: Any, occasion: Any, words: Any, chunk: Sequence[Any], row: Any, zone: tzinfo) -> tuple[str, str]:
     """A fact's yearly date as said, "MM-DD" or "YYYY-MM-DD" with the year it
     began, and what it is (OCCASIONS, "other" when the model named none),
-    only when the words that gave it are on its line or the one either side,
-    as for a due date. A year before MIN_YEAR or after the one it was said
+    only when the words that gave it were said for it (``_said_near``), as
+    for a due date. A year before MIN_YEAR or after the one it was said
     in is left out, and so is one that makes 29 February no real date."""
     found = _YEARLY.fullmatch(value.strip()) if isinstance(value, str) else None
     if found is None or not _said_near(words, chunk, row):
@@ -1140,7 +1202,9 @@ def _deadline(raw: Any, events: Sequence[dict], zone: tzinfo, remembered: Sequen
     content = _norm(_event_content(event))
     parts = _parts(evidence)
     words = _norm(raw.get("due_words"))
-    if not parts or not all(part in content for part in parts) or not words or words not in content \
+    dates = _date_parts(words)
+    if not parts or not all(part in content for part in parts) or not dates \
+            or not all(_says(part, content) for part in dates) \
             or not isinstance(raw.get("due"), str):
         return None  # not what the event says
     due, due_at = _dated(raw["due"], words, _local(event["at_utc"], zone), zone, within=DEADLINE_WITHIN_S)

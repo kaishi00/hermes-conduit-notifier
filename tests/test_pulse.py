@@ -2603,6 +2603,46 @@ def test_a_due_date_must_be_said_near_its_item():
     assert items[0]["due"] == "2026-11-20"  # "month" names no Monday
 
 
+def test_a_due_date_said_in_pieces_or_earlier_in_the_chat_is_kept(caplog):
+    """Issue 1869: both lost their time, so no reminder came."""
+    item = lambda evidence, due, words: {"kind": "commitment", "text": "x", "evidence": evidence, "due": due,
+                                         "due_words": words}
+    due = lambda chunk, *raw: [memory.extract(FakeModel({"items": [item(*r)]}), chunk, UTC)[0][0]["due"] for r in raw]
+    # DAY is Tuesday 2026-10-20. A day and its time with words between them, quoted together or with an ellipsis.
+    chunk = [_row(1, "user", "Tomorrow we have the dentist at four.", DAY + 60)]
+    assert due(chunk, ("we have the dentist", "2026-10-21T16:00", "tomorrow at four"),
+               ("we have the dentist", "2026-10-21T16:00", "Tomorrow … at four"),
+               ("we have the dentist", "2026-10-21T16:00", "at four … tomorrow"),
+               ("we have the dentist", "2026-10-21T17:00", "tomorrow at five")) \
+        == ["2026-10-21T16:00"] * 3 + [""]
+    # The day on one line, its time on the next.
+    chunk = [_row(1, "user", "I'll see the dentist on Friday", DAY + 60), _row(2, "assistant", "At nine?", DAY + 70),
+             _row(3, "user", "Yes", DAY + 80)]
+    assert due(chunk, ("I'll see the dentist", "2026-10-23T09:00", "on Friday … at nine")) == ["2026-10-23T09:00"]
+    # A date with its number the user gave a few lines before; Hermes's own, a short one or a bare weekday isn't enough.
+    chunk = [_row(1, "user", "No, it's 29.10 u pola 9 ujutro. Gym at 7 on Monday", DAY + 60),
+             _row(2, "assistant", "Fixed: 29.10. at 8:30.", DAY + 70), _row(3, "user", "Thanks", DAY + 80),
+             _row(4, "assistant", "Anything else?", DAY + 90), _row(5, "user", "Idem sam zubaru", DAY + 100)]
+    with caplog.at_level("DEBUG", logger=memory.logger.name):
+        assert due(chunk, ("Idem sam zubaru", "2026-10-29T08:30", "29.10 u pola 9 ujutro"),
+                   ("Idem sam zubaru", "2026-10-29T08:30", "29.10. at 8:30"),
+                   ("Idem sam zubaru", "2026-10-26T07:00", "at 7"),
+                   ("Idem sam zubaru", "2026-10-26", "on Monday")) == ["2026-10-29T08:30", "", "", ""]
+    assert sum("left out a due date" in record.getMessage() for record in caplog.records) == 3
+    assert "zubaru" not in caplog.text
+
+
+def test_a_day_named_in_another_language_is_heard_too():
+    for text in ("Sutra imamo zubara", "u utorak idem", "za 5 minuta", "sljedeći put u petak u 8", "Идемо сутра",
+                 "29.12 u pola 9 ujutro", "am 29.12. zum Zahnarzt", "Morgen zum Zahnarzt", "On se voit demain",
+                 "dentista el jueves", "domani dal dentista", "amanhã tenho dentista", "jutro dentysta",
+                 "yarın dişçi", "besok ke dokter", "завтра к врачу", "내일 치과"):
+        assert memory.dated(text), text
+    for text in ("Guten Morgen!", "Dobro jutro", "Hermes 1.0.8 is out", "it costs 29.12 euros", "Senin fikrin ne?",
+                 "a martini at the mart", "three utorrent files", "version 1.2.3 works"):
+        assert not memory.dated(text), text
+
+
 def test_a_fact_about_a_yearly_date_keeps_its_day_instead_of_a_due_date():
     chunk = [_row(1, "user", "Sam's birthday is on 8 November, she turns 40", DAY + 60),
              _row(2, "user", "We got married on 3 June 2016", DAY + 70),

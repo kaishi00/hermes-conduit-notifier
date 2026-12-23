@@ -43,7 +43,8 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import calls, card_schema, card_templates, live_frame_store, reply_sources, review_store, turn_surface
+from . import (calls, card_schema, card_templates, live_frame_store, plugin_skills, reply_sources, review_store,
+               turn_surface)
 from .present_store import (CHAT_CARDS_FEATURE, MAX_CARD_MARKDOWN_CHARS, MAX_CARD_TITLE_CHARS, PresentError,
                             PresentStore, clip_markdown)
 
@@ -52,6 +53,8 @@ logger = logging.getLogger("hermes.plugins.conduit_push")
 TOOL_NAME = "conduit_show"
 # The board recipes (skills/drawing-boards).
 SKILL_NAME = "drawing-boards"
+# Its line in Hermes' skill index (plugin_skills).
+SKILL_LINE = "Use when drawing a card, form or board with conduit_show."
 # A Conduit that offers Send text for a contact card's message says this in
 # its exchange (plugin 0.67+).
 TEXT_DRAFTS_FEATURE = "text-drafts"
@@ -313,11 +316,8 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool] = lambda _: False,
              reviews: ReviewHost | None = None) -> None:
     """Registers the tool and its recipes, if this Hermes supports plugin
     tools and skills."""
-    if skill_path is not None and hasattr(ctx, "register_skill"):
-        try:
-            ctx.register_skill(SKILL_NAME, skill_path)
-        except Exception:  # noqa: BLE001
-            logger.warning("conduit_push: could not register the %s skill", SKILL_NAME, exc_info=True)
+    if skill_path is not None:
+        plugin_skills.register(ctx, SKILL_NAME, skill_path, SKILL_LINE)
     if not hasattr(ctx, "register_tool"):
         return
 
