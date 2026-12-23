@@ -665,7 +665,9 @@ SCHEMAS: dict[str, dict] = {
             "ref": _REF_SCHEMA,
             "compact": {"type": "boolean", "description": "For status only: latest findings/changes, no successful "
                         "step log. Omit for details. Transcript requests always include details."},
-            "transcript": {"type": "boolean", "description": "Also its latest messages."}},
+            "transcript": {"type": "boolean", "description": "Also its latest messages."},
+            "full": {"type": "boolean", "description": "Return the whole report when result_truncated says the "
+                     "result was cut."}},
             "required": ["ref"]},
     },
     "work_close": {
@@ -1275,7 +1277,8 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
             if work is None:
                 return _no_such(args.get("ref"))
             if name == "work_read":
-                return _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True)
+                return _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True,
+                     full=args.get("full") is True)
             if work.kind != "workstream":
                 what = (f"{work.ref} is your ask to {_ask_bot(work)}; its answer comes back to you. To add to it, ask "
                         "again with work_ask.") if work.kind == "ask_out" else (
@@ -1415,7 +1418,8 @@ def _elsewhere(home: Path, name: str, args: dict, chat: str) -> dict:
     if work is None:
         return _no_such(args.get("ref"))
     if name == "work_read":
-        return _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True)
+        return _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True,
+                     full=args.get("full") is True)
     if work.kind != "workstream" or _from_call(work) or _in_room(work) or work.session_id == chat:
         # Asks are the Bot Chat's to answer, a call's job is its call's, and
         # work a group room sent reports there, out of this chat's sight.
@@ -4536,14 +4540,27 @@ def _worker_read(home: Path, me: work_store.Work, name: str, args: dict) -> dict
         return _no_such(args.get("ref"))
     if work.kind != "workstream":
         return {"ok": False, "ref": work.ref, "error": "ask", "note": WORKER_ONLY_WORKSTREAMS.format(ref=work.ref, bot=bot)}
-    out = _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True)
+    out = _read(home, work, bool(args.get("transcript")), compact=args.get("compact") is True,
+                     full=args.get("full") is True)
     out["note"] = WORKER_READ_NOTE.format(bot=bot)
     return out
 
 
-def _read(home: Path, work: work_store.Work, transcript: bool, *, compact: bool = False) -> dict:
+def _read(home: Path, work: work_store.Work, transcript: bool, *, compact: bool = False, full: bool = False) -> dict:
     out = _row(work, result_chars=work_store.RESULT_CHARS)
     out.update({"ok": True, "goal": work.goal})
+    # A report longer than the result's room is kept whole beside it (work_store
+    # FULL_RESULT_CHARS). The result stays cut, as ever; full=true returns the whole report.
+    whole = work_store.Store(home).full_result(work)
+    if whole and out.get("result") == _cut(work.last_result, work_store.RESULT_CHARS):
+        out["result_truncated"] = True
+        out["result_chars"] = len(whole)
+        if full:
+            out["result"] = whole
+            out["result_truncated"] = False
+        else:
+            out["result_note"] = (f"This result is cut: the report is {len(whole):,} characters. "
+                                  "work_read with full=true returns all of it.")
     steps = work_store.Store(home).steps(work.ref, limit=8)
     if steps:
         out["recent_steps"] = [{"tool": _shown_tool(step["tool"]), "summary": step["summary"],

@@ -2069,7 +2069,10 @@ and every bot's own setting too:
   questions, user instructions, assumptions, sends, latest finding and
   change, and unsuccessful or unfinished steps. It counts omissions. Read
   without compact for the normal detail window before relying on evidence.
-  `transcript=true` always requests the full view.
+  `transcript=true` always requests the full view. A workstream's result is
+  kept to 2,000 characters; when its report was longer, `work_read` says so
+  (`result_truncated`, `result_chars`) and `work_read(full=true)` returns the
+  whole report (up to 50,000 characters).
 - With coordination on, the Bot Chat can refer to unchanged work by ref,
   status and age rather than repeat its task, progress and routine reports.
   This requires the same bot and chat to still be replaying the exact notes

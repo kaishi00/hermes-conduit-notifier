@@ -174,6 +174,12 @@ STATUSES = ("starting", "running", "needs_you", "waiting", "ready", "done", "fai
 # "ready" stays active: it waits on the user to look, until it's closed.
 ACTIVE = ("starting", "running", "needs_you", "waiting", "ready")
 RESULT_CHARS = 2000
+# A report longer than RESULT_CHARS is also kept whole (up to this many
+# characters) in the meta table, so work_read(full=true) can return it. The
+# work row's last_result stays cut at RESULT_CHARS, so every reader of it,
+# and the room an answer shares with a report, work as before.
+FULL_RESULT_CHARS = 50_000
+FULL_RESULT_KEY = "full_result:"
 TITLE_CHARS = 80
 GOAL_CHARS = 2000
 STEP_SUMMARY_CHARS = 200
@@ -1020,8 +1026,12 @@ class Store:
             raise ValueError(f"unknown fields {sorted(unknown)}")
         if "status" in fields and fields["status"] not in STATUSES:
             raise ValueError(f"unknown status {fields['status']}")
+        whole = ""
         if "last_result" in fields:
+            raw = fields["last_result"].strip() if isinstance(fields["last_result"], str) else ""
             fields["last_result"] = _clip(fields["last_result"], RESULT_CHARS)
+            if len(raw) > RESULT_CHARS:
+                whole = json.dumps({"clipped": fields["last_result"], "full": raw[:FULL_RESULT_CHARS]})
         if "title" in fields:
             fields["title"] = _clip(fields["title"], TITLE_CHARS)
         values = {key: (json.dumps(value) if key in _JSON_FIELDS else value) for key, value in fields.items()}
@@ -1039,7 +1049,25 @@ class Store:
             changed = con.execute(f"UPDATE work SET {', '.join(f'{key} = ?' for key in values)} WHERE {where}",
                                   (*values.values(), *args)).rowcount
             row = con.execute("SELECT * FROM work WHERE ref = ?", (ref,)).fetchone() if changed else None
+            if changed and whole:
+                con.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+                            (FULL_RESULT_KEY + ref, whole, whole))
         return _work(row) if row else None
+
+    def full_result(self, work: "Work") -> str:
+        """The whole report behind a cut ``last_result``, or "" when it wasn't
+        cut or a later result has replaced it (the kept copy is only taken
+        for the very text the row still holds)."""
+        if not work.last_result or not work.last_result.endswith("…"):
+            return ""
+        try:
+            kept = json.loads(self.get_meta(FULL_RESULT_KEY + work.ref) or "{}")
+        except ValueError:
+            return ""
+        if not isinstance(kept, dict) or kept.get("clipped") != work.last_result:
+            return ""
+        full = kept.get("full")
+        return full if isinstance(full, str) and len(full) > len(work.last_result) else ""
 
     def mark_seen(self, refs: list[str]) -> None:
         if not refs or not self.path.is_file():

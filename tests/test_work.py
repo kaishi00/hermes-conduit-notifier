@@ -2,6 +2,7 @@
 designs/bot-mode-coordinator): a bot's Bot Chat coordinates work sessions
 of its own, names them by ref only, and keeps to its policy."""
 import contextvars
+import dataclasses
 import threading
 from collections import OrderedDict
 import json
@@ -11463,3 +11464,69 @@ def test_handoff_idempotency_survives_the_tui_gateway_without_submission_ids(bot
     assert len([n for n in notes if n["chat"] == NAHIDA_CHAT]) == 1
     row = store_mod.Store(bots["hermes"]).handoff_get("H1")
     assert row["idem_key"] == "k:tui1" and row["status"] == "delivered"
+
+
+# A report longer than RESULT_CHARS (notifier#1902) ----------------------------------
+
+def _long_report(size=9000):
+    lines = [f"| row {n} | " + "finding " * 6 + "|" for n in range(400)]
+    return "REPORT:\n" + "\n".join(lines)[:size]
+
+
+def test_a_report_past_the_result_room_is_kept_whole_beside_the_cut_result(home):
+    store = store_mod.Store(home)
+    ref = store.add("workstream", title="Audit", status="running").ref
+    report = _long_report()
+    assert len(report) > 4 * store_mod.RESULT_CHARS
+    row = store.update(ref, status="done", last_result=report)
+    # The row is cut exactly as before: nothing that reads last_result sees more.
+    assert len(row.last_result) == store_mod.RESULT_CHARS and row.last_result.endswith("…")
+    assert store.full_result(row) == report.strip()
+    # A report that fits is stored as ever and has no whole copy to return.
+    short = store.update(ref, last_result="REPORT: all checked.")
+    assert short.last_result == "REPORT: all checked." and store.full_result(short) == ""
+    # A later cut result isn't answered with an older report's copy.
+    again = store.update(ref, last_result=report + " And one more finding.")
+    assert store.full_result(again).endswith("And one more finding.")
+    other = store.update(ref, last_result="x" * 3000)
+    assert store.full_result(other) == "x" * 3000
+    stale = dataclasses.replace(other, last_result=again.last_result)
+    assert store.full_result(stale) == ""
+
+
+def test_a_whole_report_is_capped_at_full_result_chars(home):
+    store = store_mod.Store(home)
+    ref = store.add("workstream", title="Audit", status="running").ref
+    row = store.update(ref, status="done", last_result="y" * (store_mod.FULL_RESULT_CHARS + 500))
+    assert len(store.full_result(row)) == store_mod.FULL_RESULT_CHARS
+
+
+def test_work_read_says_a_result_was_cut_and_full_returns_the_whole_report(on, hermes, home):
+    start()
+    sid = "20261031_work_1"
+    report = _long_report()
+    _turns_db(home, sid, [("user", "Find out why the login page is slow.", None), ("assistant", report, None)])
+    _finish(sid, report)
+    read = call("work_read", {"ref": "W1"})
+    # What it returned before is unchanged: a cut result, now with the signal that it is cut.
+    assert read["ok"] and len(read["result"]) <= store_mod.RESULT_CHARS and read["result"].endswith("…")
+    assert read["result_truncated"] is True and read["result_chars"] == len(report.strip())
+    assert "full=true" in read["result_note"]
+    whole = call("work_read", {"ref": "W1", "full": True})
+    assert whole["result"] == report.strip()  # the lines of a table stay lines
+    assert whole["result_truncated"] is False and "result_note" not in whole
+    # The workstreams' other readers still get their short views.
+    row, = [item for item in call("work_list", {"filter": "all"})["work"] if item["ref"] == "W1"]
+    assert len(row["result"]) <= work.DIGEST_RESULT_CHARS
+
+
+def test_work_read_full_changes_nothing_for_a_report_that_fits(on, hermes, home):
+    start()
+    sid = "20261031_work_1"
+    _turns_db(home, sid, [("user", "Find out why the login page is slow.", None),
+                          ("assistant", "REPORT: the session check runs twice.", None)])
+    _finish(sid, "REPORT: the session check runs twice.")
+    plain = call("work_read", {"ref": "W1"})
+    full = call("work_read", {"ref": "W1", "full": True})
+    assert plain["result"] == full["result"] == "REPORT: the session check runs twice."
+    assert "result_truncated" not in plain and "result_truncated" not in full
