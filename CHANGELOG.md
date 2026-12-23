@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.329.5 (2026-12-23)
+
+### Fixes
+
+- A card a bot writes out as text in its reply is shown even when its words hold raw line breaks or tabs.
+
 ## 0.329.4 (2026-12-22)
 
 ### Security
