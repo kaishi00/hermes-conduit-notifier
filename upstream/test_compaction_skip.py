@@ -33,7 +33,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from conftest import COPY_IGNORE, PLUGIN, ROOT, TOKEN, _free_port, _hermes_bin, own_host
+from conftest import COPY_IGNORE, PLUGIN, ROOT, TOKEN, _free_port, _hermes_bin, once_the_gateway_is_up, own_host
 from test_bot_work import _fake_llm, _text_of, _write_profile
 
 WAIT_S = 180
@@ -193,7 +193,7 @@ def ran(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, Any]:
                         if response.status == 200:
                             break
                 time.sleep(0.5)
-            asyncio.run(_chat(port, home))
+            asyncio.run(once_the_gateway_is_up(lambda: _chat(port, home)))
             time.sleep(1)
             return {"rows": _rows(home), "turned_down": turned_down, "log": log_path}
         finally:
