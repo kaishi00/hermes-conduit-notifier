@@ -279,8 +279,11 @@ def test_an_empty_label_slot_keeps_its_place():
 
 def test_bound_words_are_cut_between_characters():
     answer = _drawn({"type": "composed", "state": [{"name": "n", "number": 3}], "sections": [{"items": [
-        {"kind": "text", "text": "Start", "bind": [{"to": "text", "expr": "'\U0001F600'.repeat(600)"}]}]}]})
+        {"kind": "text", "text": "Start", "bind": [{"to": "text", "expr": "'\U0001F600'.repeat(600)"}]}]}],
+        "actions": [{"label": "Open", "action": "open", "target": "https://example.com",
+                     "bind": [{"to": "label", "expr": "'\U0001F600'.repeat(60)"}]}]})
     assert _elements(answer["card"])[0]["text"] == "\U0001F600" * 500
+    assert answer["card"]["actions"][0]["label"] == "\U0001F600" * 40
     assert _norm(answer["card"])[0] == answer["card"]
 
 
