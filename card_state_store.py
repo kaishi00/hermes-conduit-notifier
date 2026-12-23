@@ -89,7 +89,7 @@ def _value(kind: str, raw: Any) -> Any:
         return raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw == raw \
             and abs(raw) != float("inf") else None
     if kind == "text":
-        return card_schema.clean_text(raw)[:MAX_TEXT] if isinstance(raw, str) else None
+        return card_schema.clean_typed(raw)[:MAX_TEXT] if isinstance(raw, str) else None
     if kind == "on":
         return raw if isinstance(raw, bool) else None
     if not isinstance(raw, list):
@@ -100,7 +100,7 @@ def _value(kind: str, raw: Any) -> Any:
     texts = raw[:MAX_TEXTS]
     if not all(isinstance(item, str) for item in texts):
         return None
-    return [card_schema.clean_text(item)[:MAX_TEXTS_ITEM] for item in texts]
+    return [card_schema.clean_typed(item)[:MAX_TEXTS_ITEM] for item in texts]
 
 
 def _state(value: Any) -> list[dict[str, Any]]:

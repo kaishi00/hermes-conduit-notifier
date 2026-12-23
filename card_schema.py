@@ -412,6 +412,14 @@ def clean_text(text: str) -> str:
     return _cleaned(text, "").strip()
 
 
+def clean_typed(text: str) -> str:
+    """What a user typed into a card's text field, as the card runtime's
+    cleanTyped keeps it: line breaks and the spaces at its ends stay, other
+    control characters become spaces and hidden ones are dropped."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "\n".join(_cleaned(line, "") for line in lines)
+
+
 def _clean_line(text: str) -> str:
     """Control characters become spaces; a hidden one becomes \ufffd, so a
     line of code shows where one was and a copied patch doesn't hide it."""
