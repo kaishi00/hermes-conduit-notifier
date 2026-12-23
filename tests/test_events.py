@@ -965,3 +965,11 @@ def test_every_copy_of_the_level_kinds_agrees():
         outgoing = {}
         e2e._copy_routing({"type": kind, "level": "active"}, outgoing)
         assert outgoing == {"level": "active"}, kind
+
+
+def test_a_card_written_in_a_reply_is_its_title():
+    from events import plain_text
+    reply = 'Here you go.\n```ui\n<Card live="b" title="Bagels">\n<div>\n<Text>Hi</Text>\n</Card>\n```\nEnjoy.'
+    assert plain_text(reply) == "Here you go.\n🗂 Bagels\nEnjoy."
+    assert plain_text("```ui\n<Text>Hi</Text>") == "🗂 Card"
+    assert plain_text("````md\n```ui\nexample\n```\n````").count("example") == 1

@@ -4552,6 +4552,16 @@ the schema's `board` section.
   its live name, else its title, else `card`, `title`, `state`: the card's
   list of named values). The newest save wins. Hermes hears a changed card
   once, at the chat's next turn, with its values.
+- **Cards written in a reply.** On a typed turn from a Conduit that draws them
+  (`ui-cards` in its exchange), Hermes may write a composed card straight
+  into its reply as a `ui` code block of JSX-style tags (`card_markup.py`),
+  with no tool call. Conduit sends the markup it has so far to
+  `POST /boards/ui` (`blocks`: up to 12, each its `markup` and whether it's
+  `final`) and draws the `card` that comes back for each, or its `markdown`,
+  while the reply streams: a part shows once its tag closes. The card goes
+  through the same checks as `conduit_show`'s, nothing is kept, and what was
+  left out is told to Hermes once, at the chat's next turn. A notification
+  shows the card's title.
 - **Recipes.** The `conduit_push:drawing-boards` skill holds the plans for a
   trip, a comparison, a dashboard from the user's data and a tracker. On a
   turn from a Conduit that draws boards, Hermes gets a short rule on when to

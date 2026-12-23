@@ -1,5 +1,5 @@
 """Boards: the ticks on conduit_show's checklist cards, interactive cards'
-state, the taps on its cards'
+state, the cards a reply writes as markup, the taps on its cards'
 buttons, the boards agents showed in group rooms, the boards Hermes Desktop draws, the diffs too long
 for a card to carry, and the rounds of review cards, kept on the host."""
 
@@ -169,6 +169,50 @@ async def post_board_card_state(request: Request, response: Response,
         raise
     except Exception as exc:
         raise core._unexpected("card-state", exc, feature="Interactive cards")
+
+
+# --- Cards written in a reply ---------------------------------------------------
+#
+# A reply's ``ui`` block is a card written as markup (card_markup). Conduit
+# sends what it has of each block, again and again while the reply streams,
+# and draws the cards that come back; a whole one it can keep. Nothing is
+# kept here.
+
+REPLY_CARDS_MAX_BODY_BYTES = 1024 * 1024
+
+# A reply being written asks a few times a second, on each of the user's Conduits.
+_reply_card_limiter = core._MintLimiter(1200, 60.0, message="Too many cards at once; try again shortly")
+
+
+def compile_reply_cards(body: Any) -> Dict[str, Any]:
+    module = core._plugin_package_module("card_markup")
+    asked = body.get("blocks") if isinstance(body, dict) else None
+    if not isinstance(asked, list) or not asked or len(asked) > module.MAX_BLOCKS:
+        raise core.TokenError(400, f"blocks is a list of 1 to {module.MAX_BLOCKS} blocks")
+    cards: List[Optional[Dict[str, Any]]] = []
+    for block in asked:
+        if not isinstance(block, dict) or not isinstance(block.get("markup"), str):
+            raise core.TokenError(400, "A block needs its markup")
+        card = module.compile_card(block["markup"], final=block.get("final") is True)
+        cards.append(None if card is None else {"card": card, "markdown": module.markdown(card)})
+    return {"cards": cards}
+
+
+@router.post("/boards/ui")
+async def post_reply_cards(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    body = await core._read_json_body(request, REPLY_CARDS_MAX_BODY_BYTES)
+    try:
+        return await core._run_scoped(profile, core._limited(_reply_card_limiter, profile,
+                                                             lambda: compile_reply_cards(body)))
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NO_STORE}
+        raise
+    except Exception as exc:
+        raise core._unexpected("ui-cards", exc, feature="Cards in a reply")
 
 
 # --- Taps on a card's buttons ---------------------------------------------------

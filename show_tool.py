@@ -43,7 +43,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import (calls, card_schema, card_templates, live_frame_store, plugin_skills, reply_sources, review_store,
+from . import (calls, card_markup, card_schema, card_templates, live_frame_store, plugin_skills, reply_sources, review_store,
                turn_surface)
 from .present_store import (CHAT_CARDS_FEATURE, MAX_CARD_MARKDOWN_CHARS, MAX_CARD_TITLE_CHARS, PresentError,
                             PresentStore, clip_markdown)
@@ -287,6 +287,24 @@ REPLY_HTML_PROACTIVE_BOARD_RULE = PROACTIVE_BOARD_RULE.replace(
     "Never draw data as an HTML ::preview page.]", _REPLY_HTML_DRAWING_RULE)
 
 
+# A Conduit that draws a card written straight into the reply (card_markup)
+# hears how: for a card built from parts, above all one the user plays with.
+# conduit_show keeps the ready-made kinds, calls, templates and rooms.
+UI_RULE = """[A card you'd build from parts (type composed: a calculator, a scaler, a planner, a form) goes straight into your reply instead, in a typed chat: a ```ui code block, which Conduit draws as you write it, with no tool call. On a voice call, in a group room, for a saved template and for the other card types use conduit_show. One card per block:
+```ui
+<Card title="Bagels" live="bagels">
+<State servings={4} />
+<Script>function derive(s) { return { flour: 125 * s.servings } }
+function reset() { return { servings: 4 } }</Script>
+<Slider bind="servings" min={1} max={24} label="Servings" />
+<Row><Metric label="Flour" value={`${flour} g`} start="500 g" /><Metric label="Bagels" value={servings} /></Row>
+<Button on="reset">Reset</Button>
+<Button action="send" target={`Scale the method for ${servings}`}>Send</Button>
+</Card>
+```
+State and Script come first. Braces hold a literal or an expression over the state and what derive returns; start is what one shows before the code runs. Script is plain functions: no imports, components, timers or network. Tags: Column, Row, Grid columns={2}, Tabs with Tab label, Text role="heading|caption|mono", Metric, Badge tone, Icon symbol, Image src, Progress value, Divider, Input, Select options={["g","oz"]}, Toggle, Date, Number, Slider, Stepper, Segmented, Button (on, or action open, copy, send or tap with target; confirm for a send or a purchase). At most 6 fields. No HTML, className or style.]"""
+
+
 def proactive_boards_enabled() -> bool:
     """Whether this profile opted into Proactive boards
     (`display.conduit_proactive_boards`). Unset, non-boolean or a config
@@ -320,13 +338,14 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
         if not store.has_feature_everywhere(card_schema.BOARD_FEATURE):
             return None
         html = store.has_feature_everywhere(REPLY_HTML_FEATURE)
+        written = store.has_feature_everywhere(card_markup.FEATURE)
     except Exception:  # noqa: BLE001
         return None
     if not spoken and proactive_boards_enabled():
         rule = REPLY_HTML_PROACTIVE_BOARD_RULE if html else PROACTIVE_BOARD_RULE
     else:
         rule = REPLY_HTML_BOARD_RULE if html else BOARD_RULE
-    return _with_templates(rule)
+    return _with_templates(f"{rule}\n{UI_RULE}" if written else rule)
 
 
 def _with_templates(rule: str) -> str:

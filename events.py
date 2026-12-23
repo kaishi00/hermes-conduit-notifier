@@ -1192,6 +1192,43 @@ def page_end(lines: list[str], start: int) -> int:
         return end
 
 
+# A reply's ``ui`` block (card_markup) is a card Conduit draws there.
+_UI_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*ui[ \t]*$", re.IGNORECASE)
+_UI_TITLE = re.compile(r"""<Card\b[^>]*?\btitle=(?:"([^"\n]{1,120})"|'([^'\n]{1,120})')""", re.IGNORECASE)
+
+
+def ui_cards_said(text: str) -> str:
+    """``text`` with each ``ui`` block as the card it draws, by its title."""
+    if "ui" not in text.lower():
+        return text
+    lines = text.split("\n")
+    out: list[str] = []
+    index = 0
+    fence: str | None = None
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        found = _PAGE_FENCE.match(line)
+        if fence:
+            if found and found.group(1)[0] == fence[0] and len(found.group(1)) >= len(fence):
+                fence = None
+        elif found and _UI_FENCE.match(line.rstrip("\r")):
+            markup = []
+            while index < len(lines):
+                closing = _PAGE_FENCE.match(lines[index])
+                index += 1
+                if closing and closing.group(1)[0] == found.group(1)[0] and len(closing.group(1)) >= len(found.group(1)):
+                    break
+                markup.append(lines[index - 1])
+            title = _UI_TITLE.search("\n".join(markup))
+            out.append(f"🗂 {title.group(1) or title.group(2)}" if title else "🗂 Card")
+            continue
+        elif found:
+            fence = found.group(1)
+        out.append(line)
+    return "\n".join(out)
+
+
 def pages_said(text: str, said: str = _PAGE_SAID) -> str:
     """``text`` with each page outside a code fence as ``said``."""
     if "<" not in text:
@@ -1286,14 +1323,15 @@ def plain_text(value: Any) -> str:
     """A Markdown reply as a notification shows it: the words without the
     markup (fences, emphasis, headings, link targets, table rules), and a
     file Hermes attached as its name, not its path, and a page the reply
-    wrote in HTML as "🗂 Page", its other tags gone. Code inside a fence
-    stays, it is the content."""
+    wrote in HTML as "🗂 Page", its other tags gone. A card it wrote in a
+    ``ui`` block is its title; any other code inside a fence stays, it is the
+    content."""
     if not isinstance(value, str):
         return ""
     lines: list[str] = []
     fenced = False
     # A page the reply wrote is said to be one, and its tags go (pages_said).
-    for line in pages_said(value).splitlines():
+    for line in pages_said(ui_cards_said(value)).splitlines():
         if _FENCE.match(line):
             fenced = not fenced
             continue
