@@ -150,6 +150,23 @@ def test_hermes_hears_what_a_chart_or_a_table_cant_take():
     assert any("one value per label" in note for note in problems) and any("columns are written out" in note for note in problems)
 
 
+@pytest.mark.parametrize("kind, labels, extra, drawn", [
+    ("line", '["a", "b"]', "<Series values={[1, 2, 3]} />", [[5, 6]]),
+    ("line", "{names}", "<Series values={[3, 4]} /><Series values={[1, 2, 3]} />", [[5, 6], [3, 4]]),
+    ("donut", '["a", "b"]', "<Series values={[3, 4]} />", [[5, 6]]),
+])
+def test_a_series_left_out_leaves_the_others_following_the_state(kind, labels, extra, drawn):
+    labels = labels if labels.startswith("{") else f"{{{labels}}}"
+    problems = []
+    card = card_markup.compile_card(
+        '<Card title="A"><Script>function derive() { return { names: ["a", "b"], balance: [5, 6] } }</Script>'
+        f'<Chart kind="{kind}" labels={labels}><Series values={{balance}} />{extra}</Chart></Card>', True, problems)
+    assert sum("1 series left out" in note for note in problems) == 1
+    answer = _drawn(card)
+    assert not answer.get("errors")
+    assert [each["values"] for each in _elements(answer["card"])[0]["chart"]["series"]] == drawn
+
+
 @pytest.mark.parametrize("bind, why", [
     ({"to": "values", "expr": "[1, 2, 3]"}, "one value for each label"),
     ({"to": "values", "expr": "['a', 'b']"}, "must be numbers"),

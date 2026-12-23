@@ -706,6 +706,8 @@ _FIELD_EXTRAS = {"lines": ("text",), "placeholder": ("text",), "options": ("choi
 CODE_INPUTS = {"slider": "number", "stepper": "number", "segmented": "choice"}
 MAX_STATE = 24
 MAX_CHART_SERIES = 4
+# A heatmap's rows are its series (cards/card-schema.json).
+MAX_HEATMAP_ROWS = 12
 MAX_SECTIONS_FLAT = 8
 MAX_DEPTH = 3
 _JS_NAME = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
@@ -1496,6 +1498,15 @@ def _table_rules(table: dict[str, Any], path: str, notes: list[str] | None) -> b
 # Which kinds draw one series, never negative (but a waterfall's changes), and which need two.
 _ONE_SERIES = ("pie", "donut", "waterfall", "histogram")
 _TWO_SERIES = {"scatter": MAX_CHART_SERIES, "range": 2}
+
+
+def max_series(kind: str) -> int:
+    """How many series a chart of this kind draws."""
+    if kind in _ONE_SERIES:
+        return 1
+    return MAX_HEATMAP_ROWS if kind == "heatmap" else _TWO_SERIES.get(kind, MAX_CHART_SERIES)
+
+
 _NO_SERIES = ("no series has one value per label (a pie, donut or histogram needs one, never negative; "
               "scatter and range need two)")
 

@@ -225,7 +225,8 @@ async def post_reply_cards(request: Request, response: Response, profile: Option
 # Copying a card's text and saving its tables: Conduit sends the card as it's
 # drawn, with what the user set on it, and nothing is kept (card_export).
 
-EXPORT_MAX_BODY_BYTES = 1024 * 1024
+# A card full of tables is about 2.5 MB.
+EXPORT_MAX_BODY_BYTES = 4 * 1024 * 1024
 _export_limiter = core._MintLimiter(60, 60.0, message="Too many exports; try again shortly")
 
 

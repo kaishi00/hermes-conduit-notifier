@@ -906,7 +906,16 @@ class _Compiler:
                 count = next((len(each) for each, stays in zip(known, fixed) if stays and each), 1)
                 known = [each if stays and each else [UNKNOWN if place == 0 else 0] * count
                          for place, (each, stays) in enumerate(zip(known, fixed))]
-        chart: dict[str, Any] = {"kind": str(given.get("kind", given.get("type", "line"))).lower(), "labels": known[0] or [],
+        kind = str(given.get("kind", given.get("type", "line"))).lower()
+        if whole is None and any(isinstance(values, Expr) for _, values in lines):
+            # What the schema would leave out goes from the binding too: the code gives a list for each series drawn.
+            fits = [place for place, each in enumerate(known[1:]) if len(each or []) == len(known[0] or [])]
+            fits = fits[:card_schema.max_series(kind)]
+            if len(fits) < len(lines):
+                self.note(node, f"{len(lines) - len(fits)} series left out: each needs one value per label, and a "
+                                f"{kind} shows at most {card_schema.max_series(kind)}")
+                lines, known = [lines[place] for place in fits], [known[0], *(known[place + 1] for place in fits)]
+        chart: dict[str, Any] = {"kind": kind, "labels": known[0] or [],
                                  "series": [{**({"name": name} if isinstance(name, str) and name else {}), "values": values or []}
                                             for (name, _), values in zip(lines, known[1:])]}
         if isinstance(given.get("unit"), str):
