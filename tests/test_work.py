@@ -6380,6 +6380,7 @@ def test_the_settings_read_as_edit_bot_shows_them(home, hermes):
                         "workstream_model": None, "coordination": "ask",
                         "coordinations": ["off", "ask", "auto"], "quick_steps": 5,
                         "quick_steps_choices": [5, 10, 20], "unavailable": "",
+                        "collect_reports": 0, "collect_reports_choices": [0, 1, 3, 5],
                         "watch_budget": {"reads": 30, "wakeups": 12},
                         "managed_work": "off", "managed_work_picked": False, "managed_work_host": None}
     assert not store_mod.exists(home)

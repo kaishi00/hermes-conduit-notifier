@@ -92,6 +92,10 @@ DEFAULT_MAX_RUNNING = 4
 # rest goes to a workstream (Eric 2026-11-10: "can that number be
 # configurable?"). The first is the default.
 QUICK_STEPS = (5, 10, 20)
+# How many minutes the Bot Chat waits to collect finished workstream reports
+# before one update carries them (notifier issue 1877). 0 is off: the update
+# goes a few seconds after the first report, as always.
+COLLECT_REPORTS = (0, 1, 3, 5)
 # What a restart does with a workstream it stopped that had nothing
 # uncertain in flight (C.7): continue it once, or only tell the coordinator.
 AFTER_RESTART = ("continue", "ask")
@@ -770,6 +774,19 @@ class Store:
         if value not in QUICK_STEPS:
             raise ValueError(f"quick_steps must be one of {', '.join(str(n) for n in QUICK_STEPS)}")
         self.set_meta("quick_steps", str(value))
+
+    def collect_reports(self) -> int:
+        """Minutes finished reports are collected before the Bot Chat is woken (0: off)."""
+        try:
+            value = int(self.get_meta("collect_reports", "0"))
+        except ValueError:
+            return 0
+        return value if value in COLLECT_REPORTS else 0
+
+    def set_collect_reports(self, value: int) -> None:
+        if isinstance(value, bool) or value not in COLLECT_REPORTS:
+            raise ValueError(f"collect_reports must be one of {', '.join(str(n) for n in COLLECT_REPORTS)}")
+        self.set_meta("collect_reports", str(value))
 
     def after_restart(self) -> str:
         value = self.get_meta("after_restart", DEFAULT_AFTER_RESTART)

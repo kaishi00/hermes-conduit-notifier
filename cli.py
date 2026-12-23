@@ -73,6 +73,10 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
                       help="for on: how the Bot Chat keeps its workstreams working together in the turns it "
                            "starts itself: it asks you before it starts, stops or redirects work (ask, the "
                            "default), does those on its own (auto), or only passes reports on (off)")
+    work.add_argument("--collect-reports", type=int, choices=[0, 1, 3, 5], default=None,
+                      help="for on: minutes the Bot Chat collects finished workstream reports before one update "
+                           "carries them (0, the default, is off). Questions, approvals, failures and work for "
+                           "another bot's ask never wait")
     scope = work.add_mutually_exclusive_group()
     scope.add_argument("--default", dest="host_default", action="store_true",
                        help="this host's default instead of this bot's: every bot that never picked a setting, "
@@ -537,7 +541,7 @@ def _work(args: argparse.Namespace) -> int:
 
 
 # What --default and --all leave alone: a bot's own settings beyond on and off.
-_PER_BOT_OPTIONS = ("max_running", "after_restart", "approvals", "coordination", "model")
+_PER_BOT_OPTIONS = ("max_running", "after_restart", "approvals", "coordination", "model", "collect_reports")
 
 
 def _work_host(home: Path, args: argparse.Namespace, action: str) -> int:
@@ -627,6 +631,8 @@ def _work_on_registry(store: Any, args: argparse.Namespace, action: str) -> int:
             store.set_workstream_model(None if picked.lower() == "bot" else chosen)
         if getattr(args, "coordination", None):
             store.set_coordination(args.coordination)
+        if getattr(args, "collect_reports", None) is not None:
+            store.set_collect_reports(args.collect_reports)
     elif action == "off":
         store.set_policy("off")
     mode = store.policy()
@@ -635,7 +641,8 @@ def _work_on_registry(store: Any, args: argparse.Namespace, action: str) -> int:
              f"up to {store.max_running()} running at once; after a restart, safe work is "
              f"{'continued' if store.after_restart() == 'continue' else 'left to ask about'}; workstream "
              f"approvals: {store.workstream_approvals()}; workstream model: "
-             f"{_workstream_model_line(store.workstream_model())}; coordination: {store.coordination()})"
+             f"{_workstream_model_line(store.workstream_model())}; coordination: {store.coordination()}"
+             f"{'; collecting finished reports for ' + str(store.collect_reports()) + ' min' if store.collect_reports() else ''})"
              if mode != "off" else ""))
     if action == "status" and mode != "off" and store.coordination() != "off":
         from . import work_watch

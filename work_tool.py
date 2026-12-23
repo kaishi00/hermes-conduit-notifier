@@ -7872,9 +7872,24 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
         if (text and not (failed or interrupted or screen or _call_of(work)) and _watched(work)
                 and _cut(text, DIGEST_RESULT_CHARS) == _cut(settled.last_result, DIGEST_RESULT_CHARS)):
             work_replay.remember_report(home, settled, line + options, included)
-        _report(home, work, line, kind="call" if _call_of(work) else "work", bot_chat_extra=options)
+        _report(home, work, line, kind="call" if _call_of(work) else "work", bot_chat_extra=options,
+                collect=_collectable(store, work, failed=failed, interrupted=interrupted, screen=bool(screen),
+                                     ready=ready or fields["status"] != "done"))
         if shown:
             _shown_named(store, work.ref, shown_turn)
+
+
+def _collectable(store: work_store.Store, work: work_store.Work, *, failed: bool, interrupted: bool, screen: bool,
+                 ready: bool) -> bool:
+    """Whether a settled turn's report may wait for others (collect_reports): only a plain finish of
+    a workstream the Bot Chat coordinates. A failure, a stop, a wait on the user, work marked ready
+    for them, a call's job and work for another bot's ask (that bot waits on the answer) never wait."""
+    if failed or interrupted or screen or ready or _call_of(work) or not _watched(work):
+        return False
+    try:
+        return _asked_for(store, work) is None
+    except Exception:  # noqa: BLE001 — sent as before
+        return False
 
 
 def _keep_agent_work(session_id: str, works_for: tuple[str, str]) -> None:
@@ -8671,19 +8686,20 @@ def app_settings(home: Path) -> dict:
             "managed_work_host": work_store.host_managed_work(home),
             **(_decision_model(home,store) if work_runtime.enabled(home) else {}),
             "quick_steps": store.quick_steps(), "quick_steps_choices": list(work_store.QUICK_STEPS),
+            "collect_reports": store.collect_reports(), "collect_reports_choices": list(work_store.COLLECT_REPORTS),
             "unavailable": work_broker.unavailable_reason() or ""}
 
 
 def app_set_settings(home: Path, body: Optional[dict]) -> dict:
     """The user's change from Edit Bot > Work: any of ``policy``,
-    ``quick_steps``, ``coordination``, ``watch_budget``, ``max_running``, ``after_restart``,
+    ``quick_steps``, ``collect_reports``, ``coordination``, ``watch_budget``, ``max_running``, ``after_restart``,
     ``workstream_approvals`` and ``workstream_model`` (null for the bot's own), each
     checked before any is kept. Turning workstreams off stops nothing that
     is running. The answer is the settings as they are now."""
     home = Path(home)
     body = body if isinstance(body, dict) else {}
     known = ("policy", "max_running", "after_restart", "workstream_approvals", "workstream_model", "coordination",
-             "quick_steps", "watch_budget", "managed_work", "managed_work_host")
+             "quick_steps", "watch_budget", "collect_reports", "managed_work", "managed_work_host")
     if work_runtime.enabled(home) or body.get('managed_work')=='on':known+=('impact_route',)  # turned on in this change, too
     if 'impact_route' in body and ('impact_route' not in known or body['impact_route'] not in ('off','on')):
         return {'ok':False,'error':'impact_route'}
@@ -8709,6 +8725,11 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
                                   or steps not in work_store.QUICK_STEPS):
         return {"ok": False, "error": "invalid",
                 "note": f"quick_steps is one of {', '.join(str(n) for n in work_store.QUICK_STEPS)}."}
+    collect = body.get("collect_reports")
+    if "collect_reports" in body and (isinstance(collect, bool) or not isinstance(collect, int)
+                                      or collect not in work_store.COLLECT_REPORTS):
+        return {"ok": False, "error": "invalid",
+                "note": f"collect_reports is one of {', '.join(str(n) for n in work_store.COLLECT_REPORTS)} (minutes; 0 is off)."}
     picked = body.get("workstream_model")
     if "workstream_model" in body and picked is not None and not _model_pick_ok(picked):
         return {"ok": False, "error": "invalid",
@@ -8742,6 +8763,8 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         follow_switch()
     if "watch_budget" in body:
         store.set_watch_budget(body["watch_budget"])
+    if "collect_reports" in body:
+        store.set_collect_reports(collect)
     if "quick_steps" in body:
         store.set_quick_steps(steps)
         _quick_steps_cache.pop(str(home), None)
@@ -10333,7 +10356,7 @@ def _in_room(work: work_store.Work) -> bool:
 
 
 def _report(home: Path, work: work_store.Work, line: str, kind: str = "work", chat: Optional[str] = None,
-            key: str = "", item: str = "", bot_chat_extra: str = "") -> None:
+            key: str = "", item: str = "", bot_chat_extra: str = "", collect: bool = False) -> None:
     """A line about a workstream for whoever it reports to: posted in the
     group room it was started from (room_work), else queued for the Bot
     Chat's work update, as is a room's line that couldn't be posted, with
@@ -10376,7 +10399,7 @@ def _report(home: Path, work: work_store.Work, line: str, kind: str = "work", ch
             # Decided now, by the turn that reported: by the update's send a later turn (one an ask's send
             # queued) may have started, which says nothing of this report (issue 1682, GLM on #1686).
             _note_peer_report(home, target, line + bot_chat_extra)
-        _queue_wake(home, target, line + bot_chat_extra, kind=kind)
+        _queue_wake(home, target, line + bot_chat_extra, kind=kind, **({"collect": True} if collect else {}))
         # Settled only once the Bot Chat's line is kept: a restart in between posts it again.
         _settle_room_line(store, item, "refused")
     else:
@@ -10411,8 +10434,17 @@ def _line_tracked(home: Path, item: str) -> bool:
     return any(key[0] == str(home) and any(i == item for _line, i in held) for key, held in _call_held.items())
 
 
+def _collect_window(home: Path) -> float:
+    """Seconds a finished report may wait for others (the bot's collect_reports, 0 when off or unreadable)."""
+    try:
+        return 60.0 * work_store.Store(home).collect_reports() if work_store.exists(home) else 0.0
+    except Exception:  # noqa: BLE001 — sent as before
+        logger.debug("conduit_push: couldn't read collect_reports", exc_info=True)
+        return 0.0
+
+
 def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", item: str = "",
-                ref: str = "") -> None:
+                ref: str = "", collect: bool = False) -> None:
     """A line for a Bot Chat's next work update, batched; ``kind`` "ask"
     for an ask from another bot (its turn says how to answer), "answer" for
     the user's yes tapped on a question's card (its turn is theirs), "call" for
@@ -10422,7 +10454,13 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
     caught in the batch goes out again (``_replay``); ``item`` is that row
     when it does. "tell" is another bot's note, which needs no answer.
     ``ref`` is kept on the row: an ask's ref, or the profile of the bot that
-    sent a note, so a wake Hermes refuses can tell that bot (issue 2395)."""
+    sent a note, so a wake Hermes refuses can tell that bot (issue 2395).
+    ``collect``: a plain finished report (nothing waits on it), which the bot's
+    collect_reports setting may hold for other reports (issue 1877). The
+    window counts from the first such line and later ones don't extend it;
+    any other line queued meanwhile sends the batch in WAKE_BATCH_S, with
+    everything collected. A replayed row isn't collected again: its wait
+    was lost with the process, so it goes out a few seconds after the load."""
     key = (str(home), coordinator)
     if kind == "ask" or (kind == "tell" and ref):
         # Another bot's own ask or note (one names its sender): that bot tells the user, so the Bot Chat's
@@ -10475,11 +10513,23 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
             _wake_checks.setdefault(key, set()).add(line)
         lines, timer = _wakes.get(key, ([], None))
         lines.append(line)
+        window = _collect_window(home) if collect and kind == "work" else 0.0
         if timer is None:
+            if window > 0:
+                _collect_until[key] = time.monotonic() + window
+            timer = threading.Timer(window if window > 0 else WAKE_BATCH_S, _timed_wake, args=(home, coordinator))
+            timer.daemon = True
+            _wakes[key] = (lines, timer)
+            timer.start()
+        elif window <= 0 and key in _collect_until:
+            # Something that must not wait: the collected reports go with it, soon.
+            _collect_until.pop(key, None)
+            timer.cancel()
             timer = threading.Timer(WAKE_BATCH_S, _timed_wake, args=(home, coordinator))
             timer.daemon = True
             _wakes[key] = (lines, timer)
             timer.start()
+            logger.info("conduit_push: %s's collected reports go now: %s", coordinator, _cut(line, 80))
         else:
             _wakes[key] = (lines, timer)
     # Last: a line let go after a call is in neither list until it's queued here.
@@ -10539,6 +10589,7 @@ def _send_wake(home: Path, coordinator: str) -> None:
     with _wake_lock:
         lines, _ = _wakes.pop(key, ([], None))
         held_since = _wake_held.pop(key, None)
+        _collect_until.pop(key, None)
         # Taken with its lines: an ask queued after this keeps its own mark.
         marked = _wake_asks.get(key, set())
         asks = {line for line in lines if line in marked}
@@ -10760,6 +10811,7 @@ def _hold_wake(home: Path, coordinator: str, lines: list[str], asks: set[str], a
     with _wake_lock:
         # Lines queued meanwhile join these; their own timer (if any) finds them gone.
         more, timer = _wakes.pop(key, ([], None))
+        _collect_until.pop(key, None)
         if timer is not None:
             timer.cancel()
         retry = threading.Timer(delay, _timed_wake, args=(home, coordinator))
@@ -10874,6 +10926,8 @@ _wake_items: dict[tuple[str, str], list[str]] = {}
 _finished: set[str] = set()
 # When each held update first found its Bot Chat busy.
 _wake_held: dict[tuple[str, str], float] = {}
+# (home, coordinator) -> when the collected finished reports go (monotonic), while their timer is the long one.
+_collect_until: dict[tuple[str, str], float] = {}
 # Line rows an update is sending right now (_send_wake), so a hand-off from
 # another copy's unload doesn't queue them a second time (take_lines).
 _wake_sending: set[str] = set()
@@ -10940,6 +10994,7 @@ def stop() -> None:
         pending = list(_wakes.values())
         _wakes.clear()
         _wake_held.clear()
+        _collect_until.clear()
         checks = list(_call_checks.values())
         _call_checks.clear()
         grace = list(_call_grace)
