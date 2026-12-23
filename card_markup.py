@@ -658,18 +658,19 @@ class _Compiler:
                 wrong = f"a card asks at most {MAX_CALLS} different calls"
             else:
                 self.calls.append((tool, args))
-        if wrong is not None:
+        got = given.get("got")
+        value = card_data.as_kind(kind, got)
+        # What it came back with stays when the tool can't be asked now (its server isn't connected yet).
+        if wrong is not None and (value is None or self.fills is not None):
             self.note(node, f"{wrong}, so {name} stays as it starts")
             return
         self.filled.append(name)
         if self.fills is not None:
             self.fills.take(node, tool, args, path, kind)
-        got = given.get("got")
         failed = _object(got.source) if isinstance(got, Expr) else None
         if failed is not None:
             self.note(node, f"{str(failed.get('error') or 'it failed')[:300]}, so {name} stays as it starts")
             return
-        value = card_data.as_kind(kind, got)
         if value is not None:
             self.state[-1][kind] = value
             self.starts[name] = value
@@ -1181,7 +1182,7 @@ def fill(text: str, run: Callable[[list[tuple[str, dict[str, Any]]]], list[card_
     """The reply with each Data tag's answer written into it (``got``), its
     calls made by ``run``; None when its blocks ask nothing."""
     fills = Fills()
-    found = [block for block in blocks(text) if block.closed]
+    found = blocks(text)
     for block in found:
         compile_card(block.markup, True, fills=fills)
     if not fills.calls:

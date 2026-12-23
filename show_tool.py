@@ -320,7 +320,7 @@ DATA_RULE = ("[In a ui block, <Data name=\"temp\" tool=\"mcp__weather__now\" arg
              "back is written into the tag as got: never write that yourself. Use it for a tool whose answer you know "
              "the shape of. It takes only tools that change nothing: "
              f"{', '.join(card_data.READS)} (their read actions) and MCP tools marked read-only. At most "
-             f"{card_markup.MAX_DATA} values from {card_markup.MAX_CALLS} calls a card.]")
+             f"{card_markup.MAX_DATA} values from {card_markup.MAX_CALLS} calls a card, {card_data.MAX_CALLS} calls a reply.]")
 
 
 def _finds_pictures() -> bool:

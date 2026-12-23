@@ -72,7 +72,7 @@ def test_two_cards_keep_their_own_answers(monkeypatch):
 
 def test_a_reply_that_asks_nothing_is_left_alone(monkeypatch):
     asked = _answers(monkeypatch, {})
-    for text in ("Plain.", "```ui\n<Text>Hi</Text>\n```", f"```html\n{MARKUP}\n```", f"```ui\n{MARKUP}",
+    for text in ("Plain.", "```ui\n<Text>Hi</Text>\n```", f"```html\n{MARKUP}\n```",
                  '```ui\n<Data name="x" tool="terminal" start={0} /><Text>{x}</Text>\n```'):
         assert _filled(text) is None, text
     assert asked == []
@@ -211,3 +211,29 @@ def test_hermes_hears_of_data_only_where_it_draws(monkeypatch):
     assert tool.DATA_RULE not in tool.board_rule("conduit")
     has.add(data.FEATURE)
     assert tool.board_rule("conduit").endswith("\n" + tool.DATA_RULE)
+
+
+def test_a_reply_that_ends_inside_its_block_keeps_its_values_too(monkeypatch):
+    _answers(monkeypatch, {"data": {"web": [{"title": "Brooklyn"}]}})
+    cut = REPLY[:REPLY.rindex("\n```")]
+    assert 'got={"Brooklyn"}' in card_markup.fill(cut, lambda calls: data.run(calls, "s1", "t1"))
+
+
+def test_an_action_that_isnt_a_name_is_told_not_raised():
+    for action in ('["events"]', "{}", "3"):
+        problems = []
+        card = card_markup.compile_card(f'<Data name="x" tool="conduit_calendar" args={{{{action: {action}}}}} '
+                                        'start={0} /><Text>{x}</Text>', True, problems)
+        assert card is not None and "action here is one of" in problems[0]
+
+
+def test_what_came_back_stays_when_its_server_is_gone():
+    markup = MARKUP.replace("web_search", "mcp__gone__now").replace("<Data", '<Data got={"Queens"}')
+    filled, problems = [], []
+    card = card_markup.compile_card(markup, True, problems, filled=filled)
+    assert card["state"][0]["text"] == "Queens" and filled == ["top"] and problems == []
+
+
+def test_a_long_answer_is_refused_whatever_its_shape(monkeypatch):
+    monkeypatch.setattr(data.tool_dispatch, "run", lambda *args, **ids: {"text": "x" * data.MAX_ANSWER})
+    assert "too long" in data.run([("web_search", {})])[0].error

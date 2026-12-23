@@ -69,8 +69,8 @@ def refusal(tool: Any, args: Any) -> str | None:
     except (TypeError, ValueError):
         return "args is an object written out"
     if tool in READS:
-        actions = READS[tool]
-        if actions and args.get("action") not in actions:
+        actions, action = READS[tool], args.get("action")
+        if actions and not (isinstance(action, str) and action in actions):
             return f"{tool}'s action here is one of {', '.join(sorted(actions))}"
         if tool == "conduit_maps" and pulse_tools.maps_uses_where(args):
             return "a card can't read where the user is: name the places"
@@ -136,6 +136,8 @@ def _asked(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any) -> An
             result = json.loads(result)
         except ValueError:
             return Answer(result)
+    elif len(json.dumps(result, ensure_ascii=False, default=str)) > MAX_ANSWER:
+        return Answer(error="its answer is too long for a card")
     if isinstance(result, dict) and (result.get("error") or result.get("success") is False or "_multimodal" in result):
         return Answer(error=str(result.get("error") or "it failed")[:300])
     return Answer(result)
