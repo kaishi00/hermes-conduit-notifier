@@ -233,7 +233,7 @@ _export_limiter = core._MintLimiter(60, 60.0, message="Too many exports; try aga
 def export_card(body: Any) -> Dict[str, Any]:
     exported = core._plugin_package_module("card_export").export(body.get("card") if isinstance(body, dict) else None)
     if exported is None:
-        raise core.TokenError(400, "Expected a JSON object with a card")
+        raise core.TokenError(400, "Expected a JSON object with a card Conduit draws")
     return exported
 
 

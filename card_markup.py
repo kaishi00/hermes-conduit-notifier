@@ -903,7 +903,9 @@ class _Compiler:
             if follows:
                 # What's written out stays, and sets how many points the rest starts with.
                 fixed = [not isinstance(each, Expr) for each in (labels, *(values for _, values in lines))]
-                count = next((len(each) for each, stays in zip(known, fixed) if stays and each), 1)
+                lengths = [len(each) for each, stays in zip(known, fixed) if stays and each]
+                # The labels', or the one most of the series have when those come from the code.
+                count = lengths[0] if fixed[0] and known[0] else max(lengths, key=lengths.count, default=1)
                 known = [each if stays and each else [UNKNOWN if place == 0 else 0] * count
                          for place, (each, stays) in enumerate(zip(known, fixed))]
         kind = str(given.get("kind", given.get("type", "line"))).lower()

@@ -153,6 +153,7 @@ def test_hermes_hears_what_a_chart_or_a_table_cant_take():
 @pytest.mark.parametrize("kind, labels, extra, drawn", [
     ("line", '["a", "b"]', "<Series values={[1, 2, 3]} />", [[5, 6]]),
     ("line", "{names}", "<Series values={[3, 4]} /><Series values={[1, 2, 3]} />", [[5, 6], [3, 4]]),
+    ("line", "{names}", "<Series values={[1, 2, 3]} /><Series values={[3, 4]} /><Series values={[7, 8]} />", [[5, 6], [3, 4], [7, 8]]),
     ("donut", '["a", "b"]', "<Series values={[3, 4]} />", [[5, 6]]),
 ])
 def test_a_series_left_out_leaves_the_others_following_the_state(kind, labels, extra, drawn):
