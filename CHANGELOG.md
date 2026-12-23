@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.330.1 (2026-12-23)
+
+### Fixes
+
+- In an interactive card, a text field you clear stays empty instead of filling back in with its first value.
+
 ## 0.330.0 (2026-12-23)
 
 ### Fixes
