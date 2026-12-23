@@ -250,6 +250,26 @@ test("a bound value is cleaned as the host cleans it, and an empty one keeps its
   assert.equal(out.errors.length, 2);
 });
 
+test("a text field keeps the spaces and line breaks its user types", () => {
+  const field = (id, more) => ({ kind: "field", id, input: "text", label: id, ...more });
+  const card = runtime().createCard({
+    type: "composed",
+    state: [{ name: "note", text: "" }],
+    code: "",
+    sections: [{ items: [field("bound", { bind: [{ to: "value", expr: "note" }] }), field("own"),
+      { kind: "text", text: "x", bind: [{ to: "text", expr: "note" }] }] }],
+  });
+  const typed = "Buy milk \r\n\u200b and ";
+  card.dispatch({ path: "sections.0.items.1", value: "Two " });
+  const out = card.dispatch({ path: "sections.0.items.0", value: typed });
+  const [bound, own, words] = out.card.sections[0].items;
+  assert.equal(bound.value, "Buy milk \n and ");
+  assert.equal(own.value, "Two ");
+  // Everything else stays one trimmed line, as the host reads it.
+  assert.equal(words.text, "Buy milk    and");
+  assert.equal(card.dispatch({ path: "sections.0.items.0", value: "  " }).card.sections[0].items[0].value, "  ");
+});
+
 test("a text field its user clears draws empty, not back at its start", () => {
   const card = runtime().createCard({
     type: "composed",
