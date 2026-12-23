@@ -22,7 +22,8 @@ A block holds one card::
 
 A value in braces is a literal (a number, true, a quoted text, a list of
 those) or else an expression that follows the card's state: a bind of the
-composed card. Its starting value is ``start``, or is worked out when the
+composed card. ``<Image query="sesame bagel">`` is a picture the host finds
+(card_pictures). A bound value's starting value is ``start``, or is worked out when the
 expression only names state values. ``Column``, ``Row``, ``Grid`` and
 ``Tabs`` hold the rest; more elements than a section takes go on in the next.
 
@@ -37,9 +38,9 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass, field
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
-from . import card_schema
+from . import card_pictures, card_schema
 
 FENCE_INFO = "ui"
 # A Conduit that draws ``ui`` blocks says this in its exchange.
@@ -50,6 +51,7 @@ MAX_REPLY = 400_000
 # Boxes past this deep add nothing (card_schema.MAX_DEPTH) and are read flat.
 MAX_NESTING = 32
 MAX_ITEMS = 6
+MAX_PICTURES = 6
 MAX_PROBLEMS = 12
 MAX_REGEX = 500
 # What a bound value shows until the card's code has run, when neither start
@@ -470,8 +472,10 @@ def as_text(value: Any) -> str | None:
 
 
 class _Compiler:
-    def __init__(self, problems: list[str]):
+    def __init__(self, problems: list[str], pictures: Callable[[str], str]):
         self.problems = problems
+        self.pictures = pictures
+        self.queries: set[str] = set()
         self.state: list[dict[str, Any]] = []
         self.starts: dict[str, Any] = {}
         self.code = ""
@@ -641,6 +645,8 @@ class _Compiler:
             out = {"kind": "icon", "symbol": given.get("symbol", given.get("id", words))}
         elif tag in ("image", "img"):
             out = {"kind": "image"}
+            if "url" not in given and "query" in given:
+                return self._picture(out, node, given)
             if "url" in given:
                 self.follow(out, node, "url", given["url"])
             if "label" in given:
@@ -724,6 +730,22 @@ class _Compiler:
             handler = self._handler(node, given["on"])
             if handler:
                 out["on"] = handler
+        return out
+
+    def _picture(self, out: dict[str, Any], node: Node, given: dict[str, Any]) -> dict[str, Any] | None:
+        """A picture named by what it shows: the file the host finds for it
+        (card_pictures), which may come after the card."""
+        query = card_pictures.clean(given["query"])
+        if not query:
+            self.note(node, f"a picture's query is written out, up to {card_pictures.MAX_QUERY} characters, dropped")
+            return None
+        if query not in self.queries and len(self.queries) >= MAX_PICTURES:
+            self.note(node, f"a card finds at most {MAX_PICTURES} pictures by query, dropped")
+            return None
+        self.queries.add(query)
+        out["url"] = self.pictures(query)
+        if "label" in given:
+            self.follow(out, node, "label", given["label"])
         return out
 
     def _button(self, node: Node, given: dict[str, Any], words: Any, parts: list[Any]) -> dict[str, Any] | None:
@@ -915,19 +937,22 @@ def _template_parts(value: Expr) -> list[Any]:
 _PLACE = re.compile(r"^cards\[0\](?:\.sections\[(\d+)\](?:\.items\[(\d+)\])?)?")
 
 
-def compile_card(markup: Any, final: bool = True, problems: list[str] | None = None) -> dict[str, Any] | None:
+def compile_card(markup: Any, final: bool = True, problems: list[str] | None = None,
+                 pictures: Callable[[str], str] | None = None) -> dict[str, Any] | None:
     """The card a block's markup writes, normalized as conduit_show's are, or
     None while (or when) there's nothing to draw. ``problems`` gets what was
-    left out, by the line of the block it's on."""
+    left out, by the line of the block it's on. ``pictures`` says where the
+    picture for a query is: card_pictures.wanted where the card is drawn, so
+    it's found; reading the card alone finds nothing."""
     said: list[str] = []
     try:
-        return _compiled(markup, final, said)
+        return _compiled(markup, final, said, pictures or card_pictures.url_for)
     finally:
         if problems is not None:
             problems.extend(dict.fromkeys(said))
 
 
-def _compiled(markup: Any, final: bool, said: list[str]) -> dict[str, Any] | None:
+def _compiled(markup: Any, final: bool, said: list[str], pictures: Callable[[str], str]) -> dict[str, Any] | None:
     if not isinstance(markup, str):
         return None
     if len(markup) > MAX_MARKUP:
@@ -941,7 +966,7 @@ def _compiled(markup: Any, final: bool, said: list[str]) -> dict[str, Any] | Non
     top = Node("card", "Card", 1, dict(cards[0].attrs) if cards else {}, [
         node for node in root.children if not (isinstance(node, Node) and node.tag == "card" and node is not cards[0])],
         True)
-    compiler = _Compiler(said)
+    compiler = _Compiler(said, pictures)
     compiler.setup(top)
     compiler.place(compiler.children(top))
     if not any(section["items"] for section in compiler.sections):

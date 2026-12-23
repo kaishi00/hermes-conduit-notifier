@@ -43,8 +43,8 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import (calls, card_markup, card_schema, card_templates, live_frame_store, plugin_skills, reply_sources, review_store,
-               turn_surface)
+from . import (calls, card_markup, card_pictures, card_schema, card_templates, live_frame_store, plugin_skills,
+               reply_sources, review_store, turn_surface)
 from .present_store import (CHAT_CARDS_FEATURE, MAX_CARD_MARKDOWN_CHARS, MAX_CARD_TITLE_CHARS, PresentError,
                             PresentStore, clip_markdown)
 
@@ -305,6 +305,22 @@ function reset() { return { servings: 4 } }</Script>
 State and Script come first. Braces hold a literal or an expression over the state and what derive returns; start is what one shows before the code runs. Script is plain functions: no imports, components, timers or network. Tags: Column, Row, Grid columns={2}, Tabs with Tab label, Text role="heading|caption|mono", Metric, Badge tone, Icon symbol, Image src, Progress value, Divider, Input, Select options={["g","oz"]}, Toggle, Date, Number, Slider, Stepper, Segmented, Button (on, or action open, copy or send with target, or action tap, which sends its label; confirm for a send or a purchase). At most 6 fields. No HTML, className or style.]"""
 
 
+# With a Conduit that waits for a picture still being found, and a web search
+# to find it with (card_pictures).
+PICTURES_RULE = ("[In a ui block, <Image query=\"sesame bagel\" /> draws a picture found on the web for those words, so you "
+                 "needn't look up a link: name what it should show, never anything private about the user. At most "
+                 f"{card_markup.MAX_PICTURES} a card, where a picture helps.]")
+
+
+def _finds_pictures() -> bool:
+    try:
+        from tools.web_tools import check_web_api_key
+
+        return bool(check_web_api_key())
+    except Exception:  # noqa: BLE001 — a Hermes without a web search finds none
+        return False
+
+
 def proactive_boards_enabled() -> bool:
     """Whether this profile opted into Proactive boards
     (`display.conduit_proactive_boards`). Unset, non-boolean or a config
@@ -339,13 +355,16 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
             return None
         html = store.has_feature_everywhere(REPLY_HTML_FEATURE)
         written = store.has_feature_everywhere(card_markup.FEATURE)
+        pictures = written and store.has_feature_everywhere(card_pictures.FEATURE) and _finds_pictures()
     except Exception:  # noqa: BLE001
         return None
     if not spoken and proactive_boards_enabled():
         rule = REPLY_HTML_PROACTIVE_BOARD_RULE if html else PROACTIVE_BOARD_RULE
     else:
         rule = REPLY_HTML_BOARD_RULE if html else BOARD_RULE
-    return _with_templates(f"{rule}\n{UI_RULE}" if written else rule)
+    if written:
+        rule = f"{rule}\n{UI_RULE}"
+    return _with_templates(f"{rule}\n{PICTURES_RULE}" if pictures else rule)
 
 
 def _with_templates(rule: str) -> str:

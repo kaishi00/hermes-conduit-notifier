@@ -186,6 +186,8 @@ _reply_card_limiter = core._MintLimiter(1200, 60.0, message="Too many cards at o
 
 def compile_reply_cards(body: Any) -> Dict[str, Any]:
     module = core._plugin_package_module("card_markup")
+    # A picture a card names by its query is found as the card is drawn.
+    pictures = core._plugin_package_module("card_pictures")
     asked = body.get("blocks") if isinstance(body, dict) else None
     if not isinstance(asked, list) or not asked or len(asked) > module.MAX_BLOCKS:
         raise core.TokenError(400, f"blocks is a list of 1 to {module.MAX_BLOCKS} blocks")
@@ -193,7 +195,7 @@ def compile_reply_cards(body: Any) -> Dict[str, Any]:
     for block in asked:
         if not isinstance(block, dict) or not isinstance(block.get("markup"), str):
             raise core.TokenError(400, "A block needs its markup")
-        card = module.compile_card(block["markup"], final=block.get("final") is True)
+        card = module.compile_card(block["markup"], final=block.get("final") is True, pictures=pictures.wanted)
         cards.append(None if card is None else {"card": card, "markdown": module.markdown(card)})
     return {"cards": cards}
 
