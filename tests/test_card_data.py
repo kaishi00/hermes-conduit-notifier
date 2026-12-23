@@ -144,7 +144,7 @@ def test_an_mcp_tool_its_server_marks_read_only_can_be_asked(monkeypatch):
 def test_args_are_written_out():
     for args, read in (('{{city: "Boston", days: [1, 2], "in": {deep: null, on: true}}}',
                         {"city": "Boston", "days": [1, 2], "in": {"deep": None, "on": True}}),
-                       ("{{}}", {}), ("{{city: 'O\\'Hare',}}", {"city": "O'Hare"})):
+                       ("{{}}", {}), ("{}", {}), ("{{city: 'O\\'Hare',}}", {"city": "O'Hare"})):
         assert card_markup._object(args[1:-1]) == read
     for worked_out in ("{city}", "{city: q}", "{...all}", "{a: 1 + 1}", "{a: `x${q}`}", "[1]", "{a: 1", "{a 1}"):
         assert card_markup._object(worked_out) is None, worked_out

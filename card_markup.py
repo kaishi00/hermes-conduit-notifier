@@ -448,7 +448,10 @@ _BARE_KEY = re.compile(r"[A-Za-z_$][\w$]*")
 
 def _object(source: str) -> dict[str, Any] | None:
     """An object written out in braces, ``{city: "Boston", days: 3}``, with
-    lists and objects inside it; None when any of it is worked out."""
+    lists and objects inside it; None when any of it is worked out. The
+    empty one is ``args={}`` too."""
+    if not source.strip():
+        return {}
     try:
         value, end = _json(source, _skip(source, 0), 0)
     except (_Cut, ValueError):
