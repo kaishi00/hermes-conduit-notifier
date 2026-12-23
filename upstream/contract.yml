@@ -1348,6 +1348,7 @@ routes:
   - GET /boards/desktop
   - POST /boards/desktop/seen
   - GET /boards/diffs
+  - POST /boards/export
   - GET /boards/reviews
   - GET /boards/rooms
   - DELETE /boards/taps

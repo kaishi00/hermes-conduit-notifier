@@ -252,6 +252,7 @@ def test_every_capability_names_a_served_route_family():
         "board-checklists": "/boards/checklists",
         "card-state": "/boards/card-state",
         "ui-cards": "/boards/ui",
+        "card-export": "/boards/export",
         "room-boards": "/boards/rooms",
         "desktop-boards": "/boards/desktop",
         "diff-cards": "/boards/diffs",

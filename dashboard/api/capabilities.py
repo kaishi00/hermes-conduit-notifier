@@ -553,6 +553,9 @@ ROUTE_CAPABILITIES = (
     # POST /boards/ui: the cards a reply's ``ui`` blocks write, compiled as
     # the reply streams (Cards Hermes shows).
     "ui-cards",
+    # POST /boards/export: a card's Markdown and its tables as CSV, as the
+    # user has it on screen (Cards Hermes shows).
+    "card-export",
     # GET /boards/rooms: the boards agents showed in a room this host runs,
     # which Conduit draws under their messages (Cards Hermes shows).
     "room-boards",
