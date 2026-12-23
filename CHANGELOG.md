@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.335.0 (2026-12-23)
+
+### New and improved
+
+- A card in a chat can be kept as a Live Page: it stays interactive, keeps its versions, and its live values are looked
+  up again when you open it. Hermes can publish one too. Conduit needs an update to show Keep.
+
 ## 0.334.0 (2026-12-23)
 
 ### New and improved
