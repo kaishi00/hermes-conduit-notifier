@@ -223,6 +223,19 @@ _CJK_NUMBER = re.compile(r"(?<!星期)(?<!礼拜)(?<!禮拜)(?<![周週])(?<!一
                          r"(?!一[点點](?:[点點儿兒]|一[点點]))"
                          r"(?!(?<=[早晚快慢有差多少再稍吃喝买買])(?<![今明当當每][早晚])一[点點])[零〇一二两兩三四五六七八九十]+[点點时時月日号號天]")
 _WORDS = re.compile(rf"({_CJK}+)|({_WORD_CHAR}+)")
+# A letter of a script that sets words apart: Korean and Thai join theirs to what follows ("내일은").
+_SPACED = r"[^\W\d_\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]"
+# Where a sentence may end, the word before it, and what follows. A dot after one of these words, a single
+# letter, a word with a dot in it ("p.m.", "29.10.") or a day before its month ("5. Dezember") ends none.
+_STOP = re.compile(r"[。！？]|[!?]+(?=\s|$)|(?P<word>\S*)(?P<dot>\.)\s+(?=(?P<next>\S*))")
+_SHORTENED = frozenset(("dr", "mr", "mrs", "ms", "prof", "st", "nr", "no", "hr", "fr", "sr", "sra", "vs", "ca", "approx",
+                        "bzw", "tel", "mme", "mlle", "dott", "ing"))
+_MONTH = re.compile(r"jan|feb|m[aä]r|apr|ma[ijy]a?\b|jun|jul|a[uv]g|sep|o[ckt]t|nov|de[czs]")
+_LITTLE = re.compile(r"[a-z\u00df-\u024f\u0400-\u04ff]{1,3}")
+# Short words that name a day or a time by themselves.
+_SHORT_DATES = frozenset(("one", "two", "six", "ten", "mon", "tue", "wed", "thu", "fri", "sat", "sun", "hoy"))
+_NUMBER_WORD = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight)\b")
+_CLOCK = re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?)?|\b(?:noon|midnight)\b|\d{1,2}\s*[点點時时]")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -642,12 +655,13 @@ def _due(value: Any, words: Any, chunk: Sequence[Any], row: Any, zone: tzinfo) -
     were said, and a weekday they name is the date's."""
     if not isinstance(value, str) or not value.strip():
         return "", None
-    if not _said_near(words, chunk, row):
-        logger.debug("conduit_push: Pulse memory left out a due date: its words aren't near line %s", row["id"])
-        return "", None
     due = _dated(value, words, _local(row["timestamp"], zone), zone)
     if not due[0]:
         logger.debug("conduit_push: Pulse memory left out a due date that doesn't fit its words, line %s", row["id"])
+        return due
+    if not _said_near(words, chunk, row, _local(due[1], zone)):
+        logger.debug("conduit_push: Pulse memory left out a due date: its words aren't near line %s", row["id"])
+        return "", None
     return due
 
 
@@ -670,24 +684,41 @@ def _dated(value: str, words: Any, said_at: datetime, zone: tzinfo,
         return "", None  # already past when it was said
     if within is not None and (when - said_at.replace(tzinfo=None)).total_seconds() > within:
         return "", None
-    named = [day for day in _WEEKDAYS if re.search(rf"\b(?:{day}|{day[:3]})\b", said)]
-    if named and _weekday(when) not in named:
+    if not _on_named_day(when, said):
         return "", None
     return value, when.replace(tzinfo=zone).timestamp()
 
 
-def _said_near(words: Any, chunk: Sequence[Any], row: Any) -> bool:
-    """Whether the words that gave a date were said for ``row``'s item: each
-    part on its row or the row either side ("Friday?" "Yes"), or, when the
-    part holds a number ("29.12", "at 8:30"), word for word in anything the
-    user said in the chunk. A part with no number counts further off only in
-    one message with a number beside it ("29.12 … at half past eight"): a
-    plain "Thursday" may be another thing's (issue 1869)."""
-    parts = _date_parts(words)
+def _on_named_day(when: datetime, said: str) -> bool:
+    """Whether ``when`` falls on a weekday ``said`` (normalized) names, when it names one."""
+    named = [day for day in _WEEKDAYS if re.search(rf"\b(?:{day}|{day[:3]})\b", said)]
+    return not named or _weekday(when) in named
+
+
+def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[datetime] = None) -> bool:
+    """Whether the words that gave a date (``when``, for a due date) were said
+    for ``row``'s item: each part on its row or the row either side
+    ("Friday?" "Yes"), a time never from a sentence before the day's ("The
+    plumber comes at 5. Tomorrow the dentist." isn't tomorrow at 5).
+    Further off, a part counts only when it holds a number ("29.12", "at
+    8:30"), the user said it word for word, and the item's own line names a
+    day too, the same one ("29.12 at half past eight" ... "I'm going alone
+    on Tuesday"): the date may be another thing's otherwise (issues 1869
+    and 1915). A part with no number counts there only in one message with a
+    number beside it."""
+    parts = _whole_parts(_date_parts(words))
     at = next((n for n, other in enumerate(chunk) if other is row), None)
     if at is None or not parts:
         return False
     near = [_norm(_text(other["content"])) for other in chunk[max(0, at - 1):at + 2]]
+    places = [[(n, sentence) for n, line in enumerate(near) for sentence in _places(part, line)] for part in parts]
+    if all(places):
+        return not any(_only_a_time(time) and not _only_a_time(day)
+                       and all(there[0] == here[0] and there[1] < here[1] for there in times for here in days)
+                       for time, times in zip(parts, places) for day, days in zip(parts, places))
+    own = _norm(_text(row["content"]))
+    if not dated(own) or (when is not None and not _on_named_day(when, own)):
+        return False
     users = [_norm(_text(other["content"])) for other in chunk if other["role"] == "user"]
 
     def numbered(said: str) -> bool:
@@ -695,10 +726,9 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any) -> bool:
         return len(said) + len(re.findall(_CJK, said)) >= FAR_DATE_CHARS and (
             any(char.isdigit() for char in said) or _CJK_NUMBER.search(said) is not None)
 
-    if all(any(_says(part, line) for line in near) or (numbered(part) and any(part in line for line in users))
-           for part in parts):
+    if all(found or (numbered(part) and any(_find(part, line) for line in users)) for part, found in zip(parts, places)):
         return True
-    return numbered("".join(parts)) and any(all(part in line for part in parts) for line in users)
+    return numbered("".join(parts)) and any(all(_find(part, line) for part in parts) for line in users)
 
 
 def _date_parts(words: Any) -> list[str]:
@@ -709,20 +739,93 @@ def _date_parts(words: Any) -> list[str]:
     return [part for part in (_norm(p) for p in _ELLIPSIS.split(words)) if part]
 
 
+def _whole_parts(parts: Sequence[str]) -> list[str]:
+    """``parts``, one that says nothing by itself ("at") put together with
+    its neighbour: "at … four" is only said where "at four" is."""
+    out: list[str] = []
+    joins = False
+    for part in parts:
+        if joins or (out and _says_little(part) and part is parts[-1]):
+            out[-1] += " " + part
+        else:
+            out.append(part)
+        joins = _says_little(out[-1])
+    return [] if joins else out
+
+
+def _says_little(part: str) -> bool:
+    """Whether every word of ``part`` is a short one that names no day or
+    time by itself ("at", "on the", "u")."""
+    return all(_LITTLE.fullmatch(word) and word not in _SHORT_DATES for _, word in _WORDS.findall(part))
+
+
+def _only_a_time(part: str) -> bool:
+    """Whether ``part`` gives a time of day and no day ("at 5", "at four", "下午3点")."""
+    if re.search(r"\d[./-]\d", part):
+        return False  # a date in numbers
+    rest = _CLOCK.sub(" ", part)
+    return not dated(rest) and (rest != part or _NUMBER_WORD.search(part) is not None
+                                or re.search(r"[点點時时]", part) is not None)
+
+
+def _find(part: str, line: str) -> Optional[re.Match]:
+    """``part`` word for word in ``line``, both normalized: never inside a
+    longer word or number ("at 10" in "at 100")."""
+    kind = lambda char: r"\d" if char.isdigit() else _SPACED if re.match(_SPACED, char) else None
+    before, after = kind(part[0]), kind(part[-1])
+    return re.search((f"(?<!{before})" if before else "") + re.escape(part) + (f"(?!{after})" if after else ""), line)
+
+
+def _sentences(line: str) -> list[tuple[int, int]]:
+    """Where each sentence of a normalized line starts and ends."""
+    starts = [0]
+    for stop in _STOP.finditer(line):
+        word = (stop["word"] or "").lstrip("(\"'")
+        if stop["dot"] and ("." in word or word in _SHORTENED or (len(word) == 1 and word.isalpha())
+                            or (word.isdigit() and _MONTH.match(stop["next"]))):
+            continue
+        starts.append(stop.end())
+    return [(start, end) for start, end in zip(starts, [*starts[1:], len(line)]) if line[start:end].strip()]
+
+
+def _places(part: str, line: str) -> list[int]:
+    """Which of ``line``'s sentences have ``part``'s words, both
+    normalized: together, or in their order with others between them
+    (``_says``). A sentence that says nothing else goes with the one before
+    it ("Tomorrow we have the dentist. At four." says "tomorrow at four")."""
+    sentences = _sentences(line)
+    together = _find(part, line)
+    if together:  # word for word, even over a stop
+        return [n for n, (start, end) in enumerate(sentences) if start < together.end() <= end or (
+            start <= together.start() < end and _find(part, line[start:end]))]
+    said = {word for _, word in _WORDS.findall(part)}
+    found = []
+    for n, (start, end) in enumerate(sentences):
+        after = sentences[n + 1] if n + 1 < len(sentences) else None
+        if after and all(run in part if run else word in said for run, word in _WORDS.findall(line[slice(*after)])):
+            end = after[1]
+        if _says(part, line[start:end]):
+            found.append(n)
+    return found
+
+
 def _says(part: str, line: str) -> bool:
-    """Whether ``line`` has ``part``'s words, both normalized: together, or
-    in their order with others between them, as a day and its time are often
-    said ("Tomorrow we have the dentist at four" says "tomorrow at four").
-    Chinese and Japanese, written without spaces, may part anywhere that
-    leaves two characters together (``_cjk_end``)."""
-    if part in line:
-        return True
+    """Whether a sentence has ``part``'s words in their order with others
+    between them, as a day and its time are often said ("Tomorrow we have
+    the dentist at four" says "tomorrow at four"). A short word that names
+    no day or time stays beside the next ("at about four", never "at the
+    office for four hours"). Chinese and Japanese, written without spaces,
+    may part anywhere that leaves two characters together (``_cjk_end``)."""
     at, words = 0, _WORDS.findall(part)
-    for run, word in words:
+    whole = lambda word: rf"(?<!{_WORD_CHAR}){re.escape(word)}(?!{_WORD_CHAR})"
+    for n, (run, word) in enumerate(words):
         if run:
             at = _cjk_end(run, line, at)
         else:
-            found = re.compile(rf"(?<!{_WORD_CHAR}){re.escape(word)}(?!{_WORD_CHAR})").search(line, at)
+            beside = ""
+            if n + 1 < len(words) and words[n + 1][1] and _says_little(word):
+                beside = rf"(?=\W+(?:{_WORD_CHAR}+\W+)?{whole(words[n + 1][1])})"
+            found = re.compile(whole(word) + beside).search(line, at)
             at = found.end() if found else -1
         if at < 0:
             return False
