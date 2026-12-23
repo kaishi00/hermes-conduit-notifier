@@ -200,6 +200,7 @@ def hermes(home, monkeypatch):
     work._agents.clear()
     work._bot_chat_agents.clear()
     work._agent_ids.clear()
+    work._agent_works.clear()
     work._held.clear()
     work._stopped_agents.clear()
     for timer in list(work._held_timers.values()):
@@ -2857,6 +2858,86 @@ def test_a_workstreams_approval_push_names_it_by_its_ref(on, hermes, monkeypatch
     plugin._pre_approval_request(session_key=OTHER_CHAT, session_id=OTHER_CHAT, description="ls", turn_id="t2")
     approval, = [event for event in pushed if event["type"] == "approval.needed"]
     assert approval["session_title"] == "Login bug"
+
+
+@pytest.fixture
+def approvals(monkeypatch):
+    """The pushes an approval sends, through the plugin's own hooks."""
+    pushed = []
+    monkeypatch.setattr(plugin, "enqueue", lambda event: pushed.append(event) or True)
+    monkeypatch.setattr(plugin, "_session_title", lambda session_id: "Login bug")
+    monkeypatch.setattr(plugin, "_home_room", lambda session_id: None)
+    monkeypatch.setattr(plugin.calls, "alert", lambda *args, **kwargs: None)
+    monkeypatch.setattr(plugin.calls, "note_waiting", lambda *args, **kwargs: False)
+    children = (plugin._child_sessions, plugin._child_parents, plugin._compacted_children)
+    yield pushed
+    for known in children:
+        known.clear()
+
+
+def _asks(session_id, *, key="20261031_work_1", command="rm -rf build", turn_id="t"):
+    asked = {"session_key": key, "session_id": session_id, "command": command, "description": command,
+             "pattern_key": "rm", "surface": "gateway", "turn_id": turn_id}
+    plugin._pre_approval_request(**asked)
+    return asked
+
+
+@pytest.mark.parametrize("asker", ["child-1", "nested"])
+def test_an_agents_approval_waits_on_its_workstream(on, hermes, approvals, monkeypatch, asker):
+    # Notifier issue 1897: Hermes names the agent's own session, so the row
+    # stayed running (no card, no word to the bot) and the push had no ref.
+    start()
+    plugin._subagent_start(child_session_id="child-1", parent_session_id="20261031_work_1")
+    plugin._subagent_start(child_session_id="nested", parent_session_id="child-1")
+    waits = []
+    monkeypatch.setattr(plugin.calls, "note_waiting", lambda session_id, kind, *, turn_session_id, **detail:
+                        waits.append((session_id, turn_session_id)))
+    asked = _asks(asker)
+    assert store_mod.Store(on.home).get("W1").status == "needs_you"
+    approval, = [event for event in approvals if event["type"] == "approval.needed"]
+    assert approval["title"] == "Approval needed · W1 · Login bug"
+    # Needs you lists it as W1's, once.
+    assert waits == [("20261031_work_1", "20261031_work_1")]
+    assert approval["session_id"] == "20261031_work_1", "it opens the workstream, whose card answers it"
+    plugin._post_approval_response(**asked, choice="once")
+    assert store_mod.Store(on.home).get("W1").status == "running"
+
+
+def test_an_agents_approval_answered_after_its_end_still_clears_the_wait(on, hermes, approvals):
+    # Hermes can report the agent's end before the wait it left.
+    start()
+    plugin._subagent_start(child_session_id="child-1", parent_session_id="20261031_work_1")
+    asked = _asks("child-1")
+    plugin._subagent_stop(child_session_id="child-1", parent_session_id="20261031_work_1")
+    plugin._post_approval_response(**asked, choice="cancelled")
+    assert store_mod.Store(on.home).get("W1").status == "running"
+
+
+def test_a_compacted_agents_approval_waits_on_its_workstream(on, hermes, approvals):
+    start()
+    plugin._subagent_start(child_session_id="child-1", parent_session_id="20261031_work_1")
+    plugin._compacted_children["child-1b"] = "child-1"
+    _asks("child-1b")
+    assert store_mod.Store(on.home).get("W1").status == "needs_you"
+
+
+def test_another_chats_agent_waits_on_no_workstream(on, hermes, approvals):
+    start()
+    plugin._subagent_start(child_session_id="child-1", parent_session_id=OTHER_CHAT)
+    _asks("child-1", key=OTHER_CHAT)
+    assert store_mod.Store(on.home).get("W1").status == "running"
+    approval, = [event for event in approvals if event["type"] == "approval.needed"]
+    assert approval["session_title"] == "Login bug"
+
+
+def test_a_room_workstreams_approval_push_names_it_by_its_ref(on, hermes, approvals, monkeypatch):
+    # Notifier issue 1897: work a group room started was titled with its hidden session's own name.
+    start()
+    monkeypatch.setattr(work, "_in_room", lambda w: True)
+    monkeypatch.setattr(work, "_report", lambda *args, **kwargs: None)
+    _asks("20261031_work_1")
+    approval, = [event for event in approvals if event["type"] == "approval.needed"]
+    assert (approval["title"], approval["session_title"]) == ("Approval needed · W1 · Login bug", "W1 · Login bug")
 
 
 def _waits_on_a_question(home, session_id="20261031_work_1", request_id="conduit-push-q1"):

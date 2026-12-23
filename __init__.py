@@ -2118,13 +2118,21 @@ def _pre_approval_request(**kwargs: Any) -> None:
         _owner_approval(kwargs)
 
 
+def _approval_turn(kwargs: dict[str, Any]) -> str:
+    """The session whose turn an approval holds up, "" when Hermes names none:
+    a workstream's own for one its delegate agent asks (notifier issue 1897)."""
+    session_id = _text(kwargs.get("session_id"))
+    return (work_tool.agent_chat(_child_root(session_id)) if session_id else "") or session_id
+
+
 def _owner_approval(kwargs: dict[str, Any]) -> None:
     session_id = _text(kwargs.get("session_key"))
     description = _text(kwargs.get("description"))
     _quietly(live_activity.reporter.waiting,
              _text(kwargs.get("session_id")) or session_id, "approval")
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_id, "approval")
-    wait_session = _text(kwargs.get("session_id")) or session_id
+    turn_session = _approval_turn(kwargs)
+    wait_session = turn_session or session_id
     _quietly(work_tool.needs_you, wait_session, description)
     _quietly(work_tool.steps_wait, wait_session, _approval_named(kwargs))
     # The event id deliberately excludes `id(kwargs)`: CPython recycles ids, so
@@ -2189,7 +2197,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         # With alert calls on, an approval left unanswered for a minute calls the
         # user too (#449), beside the answerable notification.
         calls.alert(session_id, "approval", description, profile=_current_profile(),
-                    turn_session_id=_text(kwargs.get("session_id")))
+                    turn_session_id=turn_session)
         # The command and description, for Conduit's "Needs you" list, and for a
         # call answered with no chat open (the Watch) to read out; its spoken
         # answer reaches Hermes from here (followed only with alert calls on).
@@ -2197,7 +2205,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         # way, whatever the alert calls, once its push went (Approve only for a
         # command the push could show: calls_store.answer_pushed_approval).
         if session_id and description and calls.note_waiting(
-                session_id, "approval", turn_session_id=_text(kwargs.get("session_id")),
+                session_id, "approval", turn_session_id=turn_session,
                 description=description, command=_command, title=room_title or _session_title(session_id),
                 room=room[0] if room else "",
                 pushed=bool(queued)):
@@ -2266,7 +2274,7 @@ def _post_approval_response(**kwargs: Any) -> None:
                 again = current[2].get(others[-1]) if current is not None else None
             if again is not None:
                 _quietly(again)
-        _quietly(work_tool.steps_resume, session_id or session_key, named)
+        _quietly(work_tool.steps_resume, _approval_turn(kwargs) or session_key, named)
         return
     if not notified and _approval_route(kwargs)[0] != "owner":
         return
@@ -2275,9 +2283,10 @@ def _post_approval_response(**kwargs: Any) -> None:
         _quietly(_emit_approval_clear, session_key, session_id)
     _quietly(live_activity.reporter.thinking, session_id or session_key)
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_key, "thinking")
-    _quietly(work_tool.answered, _text(kwargs.get("session_id")) or session_key)
+    wait_session = _approval_turn(kwargs) or session_key
+    _quietly(work_tool.answered, wait_session)
     if kwargs.get("surface") != "smart":  # nor did the chat wait on a smart verdict's (_pre_approval_request)
-        _quietly(work_tool.steps_resume, _text(kwargs.get("session_id")) or session_key, _approval_named(kwargs))
+        _quietly(work_tool.steps_resume, wait_session, _approval_named(kwargs))
 
 
 def _child_root(session_id: Any) -> str:
