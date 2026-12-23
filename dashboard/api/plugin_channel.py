@@ -35,6 +35,7 @@ NO_STORE = {"Cache-Control": "no-store"}
 CHANNEL_FILE = "update-channel.json"
 CHANNEL_MAX_BODY_BYTES = 4096
 MAIN = "refs/heads/main"
+OWN_BRANCH = "main"  # the one Hermes' clone is on; any other is the person's own
 _VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}")
 _TAG = re.compile(r"refs/tags/v[0-9]+(?:\.[0-9]+){2}")
 GIT_LIMIT_S = 10.0
@@ -138,7 +139,7 @@ def _held_by_hermes() -> bool:
 
 
 def supported() -> bool:
-    return not capabilities.is_managed() and _branch() is not None and not _held_by_hermes()
+    return not capabilities.is_managed() and _branch() == OWN_BRANCH and not _held_by_hermes()
 
 
 def _tracked(branch: str) -> Optional[str]:
@@ -172,10 +173,13 @@ def apply() -> bool:
 
 def _published(version: str) -> bool:
     """Whether the checkout's origin has ``version``'s tag. Raises when it can't be asked."""
-    asked = _git("ls-remote", "--exit-code", "origin", _tag(version), limit_s=ASK_ORIGIN_LIMIT_S)
-    if asked.returncode not in (0, 2):  # 2: reached, and no such ref
+    try:
+        code = _git("ls-remote", "--exit-code", "origin", _tag(version), limit_s=ASK_ORIGIN_LIMIT_S).returncode
+    except (OSError, subprocess.SubprocessError):  # no git, or no answer in time
+        code = None
+    if code not in (0, 2):  # 2: reached, and no such ref
         raise core.TokenError(503, "This Hermes couldn't reach the plugin's repository; try again shortly")
-    return asked.returncode == 0
+    return code == 0
 
 
 def view() -> Optional[Dict[str, Any]]:
@@ -205,8 +209,13 @@ def choose(body: Any) -> Dict[str, Any]:
         if version is not None and choice != before and not _published(version):
             raise core.TokenError(404, f"Plugin {version} isn't published as a version to stay on")
         _keep(choice)
-        if not apply():
-            _keep(before)
+        applied = False
+        try:
+            applied = apply()
+        finally:
+            if not applied:
+                _keep(before)
+        if not applied:
             raise core.TokenError(409, "This copy of the plugin follows a branch of its own, so Conduit leaves it there")
         return choice
 
