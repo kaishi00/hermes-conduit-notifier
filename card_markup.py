@@ -562,12 +562,12 @@ class Fills:
         answer = self.answers[self.calls.index((tool, args))]
         value = None if answer.error else card_data.find(answer.value, path, kind)
         error = answer.error or (f"there's no {_KINDS_SAID[kind]} at \"{path}\" in {tool}'s answer" if value is None else "")
-        said = {"error": error} if error else value
-        # Nothing in it ends the tag, its braces or the block around it.
-        text = json.dumps(said, ensure_ascii=False)
-        for mark in "<>`&":
+        # Nothing in it ends the tag, its braces or the block around it, and
+        # Conduit finds its end at the first "}" (ReplyCards.unfilled).
+        text = json.dumps(error or value, ensure_ascii=False)
+        for mark in "<>`&{}":
             text = text.replace(mark, f"\\u{ord(mark):04x}")
-        self.written.append((node.at, f" got={{{text}}}"))
+        self.written.append((node.at, f' got={{{{error: {text}}}}}' if error else f" got={{{text}}}"))
 
 
 

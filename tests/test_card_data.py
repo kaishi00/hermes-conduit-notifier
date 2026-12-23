@@ -1,6 +1,7 @@
 """A card's values filled from a tool's answer (card_data)."""
 
 import json
+import re
 import sys
 import threading
 import types
@@ -42,6 +43,7 @@ def test_a_reply_keeps_what_its_card_was_filled_with(http, monkeypatch):
     assert reply.startswith("Here:\n\n```ui\n<Card") and reply.endswith("</Card>\n```\nEnjoy.")
     ask = lambda markup: http.post(f"{BASE}/boards/ui", json={"blocks": [{"markup": markup, "final": True}]}).json()["cards"][0]
     before, after = ask(MARKUP), ask(card_markup.blocks(reply)[0].markup)
+    assert re.sub(r"(<Data) got=\{[^<>}]*\}{1,2}", r"\1", reply) == REPLY, "as Conduit takes it out to know the card again"
     assert before["filled"] == after["filled"] == ["top"], "the state saved for the card never sets it back"
     assert before["card"]["state"] == [{"name": "top", "text": "Looking"}]
     assert after["card"]["state"] == [{"name": "top", "text": "Best `bagels` </Card>"}]
@@ -179,6 +181,7 @@ def test_what_went_wrong_is_told_at_the_next_turn(monkeypatch):
         _answers(monkeypatch, answer)
         note = card_markup.problems_note([{"role": "assistant", "content": _filled()}])
         assert said in note and "top stays as it starts" in note
+        assert re.sub(r"(<Data) got=\{[^<>}]*\}{1,2}", r"\1", _filled()) == REPLY
 
 
 def test_a_replys_cards_make_only_so_many_calls(monkeypatch):
