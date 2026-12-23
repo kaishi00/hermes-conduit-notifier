@@ -2685,6 +2685,15 @@ def test_a_due_date_the_user_never_gave_is_left_out():
             (["The plumber comes at 5.", "Tomorrow the dentist."], "2026-10-21T17:00", "at 5 … tomorrow"),
             (["The plumber comes at 5.", "I had some soup", "Tomorrow the dentist."], "2026-10-21T17:00", "at 5 … tomorrow"),
             (["The plumber comes at 5:30.", *between, "Tomorrow the dentist."], "2026-10-21T17:30", "at 5:30 … tomorrow"),
+            (["The dentist is 5 Dec at 8:30", *between, "I'll call the plumber 6 Dec"], "2026-12-05T08:30", "5 Dec … at 8:30"),
+            (["The dentist is 5 Dec at 8:30", "I'll call the plumber 6 Dec"], "2026-12-05T08:30", "5 Dec … at 8:30"),
+            (["The dentist is 5 Dec at 8:30", *between, "I'll call the plumber Dec. 6"], "2026-12-05T08:30", "5 Dec … at 8:30"),
+            (["The dentist is on the 3rd at 9", *between, "3 MAY BE ENOUGH"], "2026-11-03T09:00", "on the 3rd at 9"),
+            (["The dentist is on the 3rd at 9", *between, "3 may be enough"], "2026-11-03T09:00", "on the 3rd at 9"),
+            (["The dentist is on the 1st at 9", *between, "The 1st may be late"], "2026-11-01T09:00", "on the 1st at 9"),
+            (["The dentist is 2.11 at 9", *between, "We won 2-0"], "2026-11-02T09:00", "2.11 at 9"),
+            ("The plumber comes at 9. The party is on the 5.", "2027-02-05T09:00", "at 9 … the 5"),
+            ("The plumber comes at 9. We go to Rome in May.", "2027-05-01T09:00", "at 9 … in May"),
             ("Mind the 5. Mark is here at 5. Tomorrow the dentist.", "2026-10-21T17:00", "at 5 … tomorrow"),
             (["Dentist is 29.12", *between, "Also call the plumber at 9:00"], "2026-12-29", "29.12"),
             (["Dentist is 29.12", *between, "I may call the plumber"], "2026-12-29", "29.12"),
@@ -2702,6 +2711,16 @@ def test_a_due_date_the_user_never_gave_is_left_out():
              _row(3, "assistant", "Tomorrow.", DAY + 80)]
     item = {"kind": "commitment", "text": "x", "evidence": "The dentist?", "due": "2026-10-21T17:00", "due_words": "at 5 … tomorrow"}
     assert memory.extract(FakeModel({"items": [item]}), chunk, UTC)[0][0]["due"] == ""
+    # A yearly date from further up isn't the one a line gives another day for.
+    chunk = [_row(n, "user", text, DAY + 60 + n) for n, text in enumerate(
+        ("Sam's birthday is on 8 November", *between, "Dad was born on 6 December"), 1)]
+    fact = lambda value, words: memory.extract(FakeModel({"items": [{
+        "kind": "fact", "text": "x", "evidence": "Dad was born on 6 December", "every_year": value, "due_words": words}]}), chunk, UTC)[0][0]
+    assert [fact(*said)["every_year"] for said in (("11-08", "on 8 November"), ("12-06", "on 6 December"))] == ["", "12-06"]
+    # A correction said after the line stays.
+    chunk = [_row(1, "user", "The dentist is on 5 Dec", DAY + 60), _row(2, "user", "Sorry, 6 Dec", DAY + 70)]
+    item = {"kind": "commitment", "text": "x", "evidence": "The dentist is on 5 Dec", "due": "2026-12-06", "due_words": "6 Dec"}
+    assert memory.extract(FakeModel({"items": [item]}), chunk, UTC)[0][0]["due"] == "2026-12-06"
     # What was said for it stays.
     for said, value, words in (
             ("Tomorrow we have the dentist at four.", "2026-10-21T16:00", "tomorrow at four"),
@@ -2723,6 +2742,14 @@ def test_a_due_date_the_user_never_gave_is_left_out():
             ("The party is on the 23rd. That's Friday.", "2026-10-23", "the 23rd … Friday"),
             ("Il dentista è il 5. febbraio alle 8", "2027-02-05T08:00", "5. febbraio … alle 8"),
             ("Tannlegen er 5. des klokka 8", "2026-12-05T08:00", "5. des … klokka 8"),
+            (["The dentist is 5 Dec at 8:30", *between, "I'll pay the dentist 5 Dec"], "2026-12-05T08:30", "5 Dec … at 8:30"),
+            (["The dentist is 5 Dec at 8:30", *between, "I'll pay the dentist Dec 5"], "2026-12-05T08:30", "5 Dec at 8:30"),
+            (["The dentist is on 29.12 at 8:30", *between, "I'll pay the dentist 9.50 on Tuesday"], "2026-12-29T08:30", "29.12 at 8:30"),
+            (["The dentist is 5 May at 8:30", *between, "I may bring Sam on 5 May"], "2027-05-05T08:30", "5 May at 8:30"),
+            (["The dentist is 5 May at 8:30", *between, "I'll pay the dentist 5 may"], "2027-05-05T08:30", "5 May at 8:30"),
+            *((["The dentist is 5 Dec at 8:30", *between, f"I'll pay the dentist {day}"], "2026-12-05T08:30", "5 Dec at 8:30")
+              for day in ("on the 5th", "on the 5", "5.12", "12/5")),
+            ("The day before 6 Dec I'll call the plumber", "2026-12-05", "the day before 6 Dec"),
             ("The party is on the 23. That's Friday.", "2026-10-23", "the 23 … Friday"),
             ("Mañana tenemos dentista a las tres", "2026-10-21T15:00", "mañana … a las tres"),
             ("明天看牙医。下午3点。", "2026-10-21T15:00", "明天下午3点"),
