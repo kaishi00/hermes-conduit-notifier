@@ -696,6 +696,40 @@ async def get_room_looks(response: Response, room_id: Optional[str] = None) -> A
     return await _room_invites_route(None, lambda rooms: looks.shown(rooms.root, room_id), "room looks")
 
 
+# Which replies in a room push (room_pushes.py): every agent's, or only its
+# lead's. The room's own setting, in the installation's root home, so it
+# takes no profile.
+
+
+def room_pushes(room_id: Any, lead_only: Any = None) -> Dict[str, Any]:
+    module = core._plugin_package_module("room_pushes")
+    root = _room_links_root()
+    try:
+        return module.view(root, room_id) if lead_only is None else module.put(root, room_id, lead_only)
+    except module.PushesError as exc:
+        raise core.TokenError(400, str(exc))
+
+
+@router.get("/rooms/pushes")
+async def get_room_pushes(response: Response, room_id: Optional[str] = None) -> Dict[str, Any]:
+    """``lead_only``: whether only the lead's replies in the room push, while a
+    lead picks who answers there (capability room-lead-pushes)."""
+    response.headers["Cache-Control"] = "no-store"
+    return await _room_choices_route(None, lambda: room_pushes(room_id), route="room pushes")
+
+
+@router.put("/rooms/pushes")
+async def put_room_pushes(request: Request, response: Response) -> Dict[str, Any]:
+    """Sets ``lead_only`` for one room: ``{"room_id": ..., "lead_only": true}``."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, ROOM_CHOICES_MAX_BODY_BYTES)
+    if not isinstance(body, dict) or not isinstance(body.get("lead_only"), bool):
+        raise HTTPException(status_code=400, headers={"Cache-Control": "no-store"},
+                            detail="Expected {\"room_id\": ..., \"lead_only\": true or false}")
+    return await _room_choices_route(None, lambda: room_pushes(body.get("room_id"), body["lead_only"]),
+                                     route="room pushes")
+
+
 # Your agents' approvals from rooms other people host (room_approvals.py):
 # listed and answered here, through this Hermes' own API server, never
 # through the room's home. Conduit asks for them every few seconds while it

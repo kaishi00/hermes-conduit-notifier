@@ -22,7 +22,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
-               room_memory, room_planner, room_posts, room_rules, room_tool, standing_notes,
+               room_memory, room_planner, room_posts, room_pushes, room_rules, room_tool, standing_notes,
                push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, tool_dispatch, turn_surface, voice_archive,
                voice_recall_coord, work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
@@ -922,6 +922,17 @@ def _member_room_turn(session_id: str) -> bool:
     return turn is not None and turn.side == "member"
 
 
+def _room_keeps_reply(session_id: str) -> bool:
+    """Whether this turn's reply stays in its room with no push: the room pushes only its lead's replies and
+    another agent leads it (room_pushes.py). Its approvals, questions and failures push as in any room."""
+    try:
+        turn = room_rules.room_turn(session_id, get_hermes_home())
+        return (turn is not None and turn.side == "home" and bool(turn.room_id)
+                and room_pushes.held_back(turn.room_id, _current_profile(), get_hermes_home()))
+    except Exception:  # noqa: BLE001 — logged by room_rules; a reply too many beats one lost
+        return False
+
+
 def _home_room(session_id: str) -> tuple[str, str] | None:
     """``(room id, name)`` of the group room this Hermes hosts that this turn
     is in, or None for any other turn (hermes-conduit#2064): its reply and
@@ -979,6 +990,7 @@ def _post_llm_call(**kwargs: Any) -> None:
              or cron_runs.quiet(session_id, kwargs.get("task_id"), response, delivered=True)
              or (pulse_turn and not pulse.pushes(session_id, kwargs.get("turn_id"), response))
              or _member_room_turn(session_id) or _lead_routing(kwargs.get("turn_id"))
+             or (not headline and _room_keeps_reply(session_id))
              or _waits_only_turn(kwargs.get("turn_id"))
              or (not headline and _peer_turn(kwargs.get("turn_id")))
              or (automation and not headline)

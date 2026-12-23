@@ -76,6 +76,7 @@ print(json.dumps({
     "lead": [lead_reason, lead_prompt, room_rules.is_lead_routing_prompt(lead_prompt)],
     "member": [member_reason, member_prompt, room_rules.is_lead_routing_prompt(member_prompt)],
     "named": [named_reason, named_prompt, room_rules.is_lead_routing_prompt(named_prompt)],
+    "leads": [room_rules.room_lead(room_id, Path(sys.argv[2])) for room_id in ("room-lead", "room-all")],
 }))
 """
 
@@ -83,7 +84,7 @@ print(json.dumps({
 def test_the_plugin_knows_a_leads_routing_turn_by_hermes_own_prompt(tmp_path: Path) -> None:
     env = dict(os.environ, HERMES_HOME=str(tmp_path / "hermes"))
     (tmp_path / "hermes").mkdir()
-    out = subprocess.run([sys.executable, "-c", CHILD, str(ROOT)], env=env, capture_output=True, text=True,
+    out = subprocess.run([sys.executable, "-c", CHILD, str(ROOT), str(tmp_path / "hermes")], env=env, capture_output=True, text=True,
                          timeout=120)
     assert out.returncode == 0, out.stderr
     seen = json.loads(out.stdout.strip().splitlines()[-1])
@@ -94,3 +95,5 @@ def test_the_plugin_knows_a_leads_routing_turn_by_hermes_own_prompt(tmp_path: Pa
     assert prompt and not routing, prompt
     reason, prompt, routing = seen["named"]
     assert reason != "lead_routing" and prompt and not routing, seen["named"]
+    # Whose replies a room that pushes only its lead's lets through (room_pushes.py).
+    assert seen["leads"] == ["default", ""], seen["leads"]
