@@ -246,8 +246,9 @@ _SHORT_DATES = frozenset((
     "may", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     "bir", "iki", "üç", "beş", "tri", "dva", "pet", "tři", "pět", "két", "hét", "tíz", "fem", "sju", "syv",
     "ett", "час", "два", "три", "дві", "две", "пет"))
-# "29.12", "3/4", "the 5th".
-_DAY_IN_NUMBERS = re.compile(r"\d[./-]\d|\d(?:st|nd|rd|th)\b")
+# "29.12", "3/4", "the 5th", "5 dec", "dec 5".
+_DAY_IN_NUMBERS = re.compile(rf"\d[./-]\d|\d(?:st|nd|rd|th)\b|\b\d{{1,2}}\.?\s+{_MONTH.pattern}"
+                             rf"|{_MONTH.pattern}\s+\d{{1,2}}\b(?!:)")
 # "the 5", never "the 5 pm": a day, among the words that gave a date.
 _THE_FIFTH = re.compile(r"\bthe \d{1,2}\b(?!:|\s*(?:[ap]\.?m\b|o'clock))")
 _CLOCK = re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?)?|\b(?:noon|midnight)\b|\d{1,2}\s*[点點時时]")
@@ -743,7 +744,7 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
 
     def in_order(places: list[list[tuple[int, int]]]) -> bool:
         return all(places) and not any(
-            not _may_name_a_day(time) and _names_a_day(day) and all(before(there, here) for there in times for here in days)
+            not _may_name_a_day(time) and _may_name_a_day(day) and all(before(there, here) for there in times for here in days)
             for time, times in zip(parts, places) for day, days in zip(parts, places))
 
     def numbered(said: str) -> bool:
@@ -792,7 +793,7 @@ def _says_little(part: str) -> bool:
 
 
 def _names_a_day(part: str) -> bool:
-    """Whether ``part`` gives a day ("tomorrow", "29.12", "the 5th"), not only
+    """Whether ``part`` gives a day ("tomorrow", "29.12", "5 dec"), not only
     a time of one ("at 5", "at four", "a las cinco", "下午3点")."""
     return _DAY_IN_NUMBERS.search(part) is not None or dated(_CLOCK.sub(" ", part))
 
