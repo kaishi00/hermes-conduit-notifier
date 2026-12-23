@@ -109,6 +109,7 @@ def test_every_capability_names_a_served_route_family():
         "conduit-settings": "/conduit-settings",
         "conduit-prefs": "/conduit-prefs",
         "dictation-vocabulary": "/dictation/vocabulary",
+        "voice-messages": "/voice-messages",
         "pulse": "/pulse",
         "pulse_feed": "/pulse/feed",
         "pulse_model": "/pulse",
