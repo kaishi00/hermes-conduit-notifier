@@ -35,6 +35,7 @@ def test_capabilities_report_the_manifest_version_and_route_features():
     body = response.json()
     body.pop("name", None)  # this machine's name: test_pairing.test_capabilities_name_this_hermes
     body.pop("hermes_id", None)  # the install's id, when Hermes has one: tested below
+    body.pop("update_channel", None)  # on a git checkout: test_plugin_channel.py
     if api.capabilities.DICTATION_VOCABULARY_EDITS in body["capabilities"]:
         assert "hermes_id" in response.json()
         body["capabilities"].remove(api.capabilities.DICTATION_VOCABULARY_EDITS)
@@ -109,6 +110,7 @@ def test_every_capability_names_a_served_route_family():
         "conduit-settings": "/conduit-settings",
         "conduit-prefs": "/conduit-prefs",
         "dictation-vocabulary": "/dictation/vocabulary",
+        "voice-messages": "/voice-messages",
         "pulse": "/pulse",
         "pulse_feed": "/pulse/feed",
         "pulse_model": "/pulse",

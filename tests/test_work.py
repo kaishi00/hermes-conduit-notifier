@@ -11570,3 +11570,28 @@ def test_handoff_idempotency_survives_the_tui_gateway_without_submission_ids(bot
     assert len([n for n in notes if n["chat"] == NAHIDA_CHAT]) == 1
     row = store_mod.Store(bots["hermes"]).handoff_get("H1")
     assert row["idem_key"] == "k:tui1" and row["status"] == "delivered"
+
+
+@pytest.mark.parametrize("how, control", [("add", "session_steer"), ("auto", "session_redirect")])
+def test_words_a_running_turn_didnt_take_go_in_the_form_of_their_own_turn(on, hermes, monkeypatch, how, control):
+    # A voice message (issue 5291): the words alone join a turn, its recording comes with them otherwise.
+    broker = sys.modules["conduit_push.work_broker"]
+    hermes.live(NAHIDA_CHAT, running=True)
+    refusal = {"status": "rejected"}
+    monkeypatch.setattr(hermes, control, lambda params: refusal)
+    submitted = lambda: [params["text"] for _, params, _ in hermes.named("prompt.submit")]  # noqa: E731
+
+    def send():
+        return broker.Broker(hermes.home).send(NAHIDA_CHAT, "", compose=lambda _runtime, running: ("words", how, "whole"))
+
+    assert send()[0] == "queued"
+    assert submitted() == ["whole"]
+    refusal.update(authority_epoch=3, delivered=False)
+    send()
+    assert submitted() == ["whole", "whole"]
+    # Refused after it may have been delivered: never sent a second time.
+    refusal.update(delivered=None)
+    with pytest.raises(broker.BrokerError) as error:
+        send()
+    assert error.value.uncertain and error.value.submitted
+    assert submitted() == ["whole", "whole"]

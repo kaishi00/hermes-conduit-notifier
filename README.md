@@ -1960,6 +1960,32 @@ most 60 characters; blanks and repeats (ignoring case) are dropped.
   (the GET has them only when `hermes_id` is available). Capability `dictation-vocabulary-edits` is advertised only on a
   host whose `hermes_id` is available.
 
+## Voice messages
+
+Conduit sends a voice message Hermes writes out as one upload. The recording
+goes into the chat's files, as any attachment does, and Conduit hands it over:
+
+- `POST /api/plugins/conduit_push/voice-messages` with `{id, session_id, path,
+  ref, seconds}`: Conduit's own id for the message (asked again with it, the
+  message goes once), the chat, the file on this host and its `@file:`
+  reference, and the recording's length. `busy` (`queue`, `steer` or
+  `interrupt`, the chat's During a response) says what a running reply does with
+  it. `turn_surface` is `POST /turn-surface`'s body without its `session_id` and
+  `text_sha256`, for the turn's line about where the message was sent from. It
+  answers at once with `{ok, id, state: "writing"}`.
+- `GET /api/plugins/conduit_push/voice-messages/{id}` answers `writing`, then
+  `sent` with the message's `text`, what Hermes did with it (`status`) and its
+  `admission_id`; `failed` when it didn't go, or `unsure` when Hermes couldn't
+  say, with an `error`. An outcome is kept for six hours, or until Hermes
+  restarts.
+
+Hermes' own speech to text writes the words, with your dictation words and
+corrections, and the message goes from the host: the phone may be locked by
+then. Two messages in one chat keep their order. A recording Hermes can't make
+out, or a host with no speech to text, sends the audio without words. A reply
+that is running takes the words alone with Steer or Interrupt, and with Queue
+the recording waits its turn. Capability: `voice-messages`.
+
 ## Bot workstreams
 
 A bot's Bot Chat can coordinate work sessions of its own: you ask Furina for
@@ -7942,6 +7968,24 @@ while it runs:
   copy waits on (see the managed paragraph near the top). `force=true`
   (0.192.0+) accepts a caution verdict of Hermes' install scan for this
   update: only Hermes' pull reads it, and it still refuses a dangerous one.
+  `version=0.340.0` goes up to that plugin version and no further; without it
+  the update brings the newest.
+- `POST /api/plugins/conduit_push/self/channel` keeps which versions this Hermes
+  installs, answering `{ok, update_channel}`: `{"channel": "stable", "version":
+  "0.340.0"}` stays on that version (Conduit names the one that came with the
+  person's app, under Settings > Conduit plugin > Update notices), and
+  `{"channel": "latest"}` follows every one. Hermes' update pulls whatever the
+  plugin's git branch follows, its nightly one too, so on stable the branch
+  follows that version's tag (`v0.340.0`) in place of `main`. It never goes back:
+  a tag older than what's installed changes nothing, and a stable version named
+  after a newer one is ignored. The choice is in
+  `plugin-data/conduit_push/update-channel.json` in the root Hermes home and
+  outlives a reinstall. 404 when the repository has no such version, 503 when it
+  can't be reached, 409 on an install Hermes moves another way: a managed host,
+  one pinned with `--ref` or installed from Hermes' catalog, a copy with no git
+  checkout, or one on a branch of your own. `/capabilities` has the choice as
+  `update_channel` (`{"channel": null}` before one is made), and leaves it out on
+  those installs.
 - `GET /api/plugins/conduit_push/self/update` answers `{ok, job, boot_id,
   loaded_version}`. `job.step` is `downloading`, `restarting_gateway`,
   `waiting_for_chats` (with `running_chats`), `restarting_dashboard`, `done`

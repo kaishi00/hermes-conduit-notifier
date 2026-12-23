@@ -67,6 +67,7 @@ MODULES = (
     "live_work",
     "boards",
     "capabilities",
+    "plugin_channel",
     "self_update",
     "bot_plugin",
     "bot_pictures",
@@ -84,6 +85,7 @@ MODULES = (
     "feeds",
     "event_routes",
     "dictation",
+    "voice_messages",
     "project_pins",
 )
 
