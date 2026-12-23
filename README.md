@@ -4561,7 +4561,14 @@ the schema's `board` section.
   while the reply streams: a part shows once its tag closes. The card goes
   through the same checks as `conduit_show`'s, nothing is kept, and what was
   left out is told to Hermes once, at the chat's next turn. A notification
-  shows the card's title.
+  shows the card's title. `<Image query="sesame bagel">` is a picture this
+  host finds (`card_pictures.py`): the card is drawn at once with its place,
+  and the picture fills it when it's there. The search is Hermes' own
+  `web_search`; the picture is the one a page it found names for itself
+  (`og:image`), saved under `cache/conduit-pictures` (the 300 lately asked
+  for), so no phone asks that site for it. Hermes hears of it only on a turn
+  from Conduits that wait for one (`card-pictures`) and with a web search set
+  up.
 - **Recipes.** The `conduit_push:drawing-boards` skill holds the plans for a
   trip, a comparison, a dashboard from the user's data and a tracker. On a
   turn from a Conduit that draws boards, Hermes gets a short rule on when to

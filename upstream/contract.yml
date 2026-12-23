@@ -1188,11 +1188,15 @@ imports:
     optional: ["*"]
   tools.transcription_tools:
     optional: ["transcribe_audio"]
+  tools.url_safety:
+    required: ["create_ssrf_safe_client", "is_safe_url"]
   tools.voice_live:
     optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
   tools.web_tools:
     required: ["web_search_tool"]
     optional: ["check_web_api_key"]
+  tools.website_policy:
+    required: ["check_website_access"]
   tools.xai_http:
     optional: ["resolve_xai_http_credentials"]
   toolsets:
@@ -1300,8 +1304,10 @@ module_paths:
   - tools/skill_manager_tool
   - tools/tool_backend_helpers
   - tools/transcription_tools
+  - tools/url_safety
   - tools/voice_live
   - tools/web_tools
+  - tools/website_policy
   - tools/xai_http
   - toolsets
   - tui_gateway
