@@ -259,8 +259,17 @@ test("a text field its user clears draws empty, not back at its start", () => {
   assert.equal(card.render().card.sections[0].items[0].value, "Ada");
   const out = card.dispatch({ path: "sections.0.items.0", value: "" });
   assert.equal(out.state.name, "");
-  assert.equal(out.card.sections[0].items[0].value, undefined);
+  assert.equal(out.card.sections[0].items[0].value, "");
   assert.deepEqual(out.errors, []);
+
+  // One whose state starts empty draws empty from the first answer.
+  const empty = runtime().createCard({
+    type: "composed",
+    state: [{ name: "name", text: "" }],
+    sections: [{ items: [{ kind: "field", id: "f", input: "text", label: "Name", value: "Ada", bind: [{ to: "value", expr: "name" }] }] }],
+  }).render();
+  assert.equal(empty.card.sections[0].items[0].value, "");
+  assert.deepEqual(empty.errors, []);
 });
 
 test("a tap's bound label is a message too, so one that isn't plain keeps its start", () => {
