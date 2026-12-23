@@ -1685,7 +1685,7 @@ the same tools with the Local Live key:
 Job outcomes reach such an engine on the relay as a user
 `conversation.item.create` plus `response.create`. `GET /local-live/status`
 adds `front_model: {configured, available, base_url, model, has_key,
-reason}`, and the capability is `local-live-agent`.
+reasoning_effort, reason}`, and the capability is `local-live-agent`.
 
 ### Local Live on the Apple Watch (plugin 0.48+)
 
