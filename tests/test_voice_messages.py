@@ -40,24 +40,35 @@ class FakeBroker:
     def __init__(self):
         self.sent = []
         self.running = False
+        self.turn_ended = False
+        self.status = "queued"
         self.error = None
         self.unavailable = ""
 
     def unavailable_reason(self):
         return self.unavailable
 
-    def Broker(self, home):  # noqa: N802 — the module's own class name
-        def send(session_id, text, compose=None, submission_id="", receipt=None):
-            text, how = compose("rt-1", self.running)
-            if self.error:
-                raise self.error
-            self.sent.append((session_id, text, how, submission_id))
-            if how == "after":
-                receipt.update(status="queued", admission_id="adm-1")
-                return "queued", session_id
-            return ("steered" if how == "add" else "redirected"), session_id
+    @property
+    def Broker(self):  # noqa: N802 — the module's own class name
+        fake = self
 
-        return types.SimpleNamespace(send=send)
+        class Broker:
+            def __init__(self, home):
+                pass
+
+            def send(self, session_id, text, compose=None, submission_id="", receipt=None):
+                text, how, alone = compose("rt-1", fake.running)
+                if fake.error:
+                    raise fake.error
+                if how != "after" and fake.turn_ended:
+                    text, how = alone, "after"
+                fake.sent.append((session_id, text, how, submission_id))
+                if how == "after":
+                    receipt.update(status=fake.status, admission_id="adm-1")
+                    return "queued", session_id
+                return ("steered" if how == "add" else "redirected"), session_id
+
+        return Broker
 
 
 @pytest.fixture()
@@ -138,6 +149,23 @@ def test_a_running_reply_takes_the_words_alone(client, broker, body, monkeypatch
     assert broker.sent[0][1:3] == ("Stop there", how)
 
 
+@pytest.mark.parametrize("busy", ["steer", "interrupt"])
+def test_a_reply_that_ends_first_leaves_the_whole_message_for_the_next_turn(client, broker, body, monkeypatch, busy):
+    monkeypatch.setattr(voice, "heard", lambda _path: "Stop there")
+    broker.running = broker.turn_ended = True
+    client.post(f"{BASE}/voice-messages", json={**body, "busy": busy})
+    answer = _settled(client)
+    assert answer["text"] == broker.sent[0][1] == voice.prompt_text(12.4, "Stop there", body["ref"])
+    assert answer["admission_id"] == "adm-1"
+
+
+def test_a_turn_hermes_cant_vouch_for_is_unsure(client, broker, body, monkeypatch):
+    monkeypatch.setattr(voice, "heard", lambda _path: "Hi")
+    broker.status = "unknown"
+    client.post(f"{BASE}/voice-messages", json=body)
+    assert _settled(client)["state"] == "unsure"
+
+
 def test_with_queue_the_recording_waits_its_turn(client, broker, body, monkeypatch):
     monkeypatch.setattr(voice, "heard", lambda _path: "Later")
     broker.running = True
@@ -165,6 +193,46 @@ def test_two_in_one_chat_keep_their_order(client, broker, body, monkeypatch, tmp
     _settled(client, "message-0002")
     assert [text.rsplit("\n", 1)[1] for _, text, _, _ in broker.sent] == ["one", "two"]
     assert not voice._last
+
+
+def test_one_that_fails_early_keeps_the_next_behind_the_first(client, broker, body, monkeypatch):
+    first_heard, third_heard = threading.Event(), threading.Event()
+
+    def heard(_path):
+        name = threading.current_thread().name
+        if not first.is_set():
+            first.set()
+            assert first_heard.wait(10)
+            return "one"
+        if not second.is_set():
+            second.set()
+            raise SystemExit(name)
+        third_heard.set()
+        return "three"
+
+    first, second = threading.Event(), threading.Event()
+    monkeypatch.setattr(voice, "heard", heard)
+    for number, reached in ((1, first), (2, second), (3, third_heard)):
+        client.post(f"{BASE}/voice-messages", json={**body, "id": f"message-000{number}"})
+        assert reached.wait(10)
+    time.sleep(0.05)
+    assert not broker.sent
+    first_heard.set()
+    _settled(client, "message-0003")
+    assert [text.rsplit("\n", 1)[1] for _, text, _, _ in broker.sent] == ["one", "three"]
+
+
+def test_a_live_id_and_its_stored_one_are_one_chat(client, broker, body, monkeypatch):
+    monkeypatch.setattr(api.watch_jobs, "_tui_session_api",
+                        lambda: types.SimpleNamespace(_sessions={"live-1": {"session_key": "chat-1"}}))
+    go = threading.Event()
+    monkeypatch.setattr(voice, "heard", lambda _path: go.wait(10) and "Hi")
+    client.post(f"{BASE}/voice-messages", json={**body, "session_id": "live-1"})
+    client.post(f"{BASE}/voice-messages", json={**body, "id": "message-0002"})
+    assert [chat for _, chat in voice._last] == ["chat-1"]
+    go.set()
+    _settled(client, "message-0002")
+    assert [sent[0] for sent in broker.sent] == ["chat-1", "chat-1"]
 
 
 @pytest.mark.parametrize("uncertain, state", [(True, "unsure"), (False, "failed")])
@@ -199,6 +267,14 @@ def test_a_host_that_cant_send_says_so_before_taking_it(client, broker, body):
     assert client.get(f"{BASE}/voice-messages/message-0001").status_code == 404
 
 
+def test_a_broker_from_before_the_update_isnt_handed_one(client, broker, body, monkeypatch):
+    old = type("Broker", (), {"send": lambda self, session_id, text, how="auto": None})
+    monkeypatch.setattr(type(broker), "Broker", old)
+    answer = client.post(f"{BASE}/voice-messages", json=body)
+    assert answer.status_code == 501 and "Restart" in answer.json()["detail"]
+    assert not voice._messages
+
+
 def test_past_the_most_at_once_the_recording_stays_with_conduit(client, broker, body, monkeypatch):
     go = threading.Event()
     monkeypatch.setattr(voice, "heard", lambda _path: go.wait(10) and "Hi")
@@ -231,6 +307,8 @@ def test_corrections_are_made_as_the_apps_make_them():
     pairs = [{"heard": "con", "written": "Con!"}, {"heard": "con duit", "written": "Conduit"},
              {"heard": "東京", "written": "Tokyo"}]
     assert corrected("Con duit, con, content 大東京都", pairs) == "Conduit, Con!, content 大Tokyo都"
+    accented = [{"heard": "cafe", "written": "Coffee"}, {"heard": "Zoe\u0308", "written": "Zoey"}]
+    assert corrected("cafe\u0301 cafe Zo\u00eb", accented) == "caf\u00e9 Coffee Zoey"
     assert corrected("", pairs) == "" and corrected("as it was", []) == "as it was"
 
 

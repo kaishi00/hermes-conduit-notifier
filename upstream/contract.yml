@@ -151,6 +151,10 @@ notes:
     guest_voice transcribes a guest's voice message the guest's device sent no words for, with
     speech.transcription.transcriber.transcribe_audio (an older Hermes: tools.transcription_tools); a result
     without success, or no transcriber, sends the message marked as not made out, with its audio attached.
+  voice messages: >-
+    POST /voice-messages writes a recording's words out with speech.voice.mode.transcribe_recording (what
+    Hermes' own voice upload uses; an older Hermes: guest_voice's transcriber above). Without it, or when it
+    makes nothing of the recording, the message still goes, marked as having no transcript, with its audio.
   bot picture revisions: >-
     bot_pictures stats each named profile's assets/avatar.png, .jpg, .webp (profiles.set_asset's files, in
     the order profiles.get_asset reads them; the home from hermes_cli.profiles.get_profile_dir) into GET

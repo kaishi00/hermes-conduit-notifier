@@ -167,9 +167,11 @@ def corrected(text: str, corrections: list[dict[str, str]]) -> str:
     """``text`` with every correction made, as Conduit makes them: the heard
     words found whole (ignoring case), the longest first, each part of the
     text changed at most once."""
+    # An accent written as a character of its own counts with its letter.
+    text = unicodedata.normalize("NFC", text)
     found: list[tuple[int, int, str]] = []
     for pair in sorted(corrections, key=lambda pair: len(pair["heard"]), reverse=True):
-        for match in re.finditer(re.escape(pair["heard"]), text, re.IGNORECASE):
+        for match in re.finditer(re.escape(unicodedata.normalize("NFC", pair["heard"])), text, re.IGNORECASE):
             start, end = match.span()
             if (start and _spaced(text[start]) and _spaced(text[start - 1])) \
                     or (end < len(text) and _spaced(text[end - 1]) and _spaced(text[end])) \

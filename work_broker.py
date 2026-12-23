@@ -560,7 +560,7 @@ class Broker:
              yolo: Optional[bool] = None,
              model_for: Optional[Callable[[dict], Optional[dict]]] = None,
              model_set: Optional[Callable[[dict], None]] = None,
-             compose: Optional[Callable[[str, bool], tuple[str, str]]] = None,
+             compose: Optional[Callable[[str, bool], tuple[str, str, str]]] = None,
              submission_id: str = "", receipt: Optional[dict] = None) -> tuple[str, str]:
         """Words into a session: ``auto`` (running: redirect, idle: a new
         turn), ``add`` (steered into the running turn) or ``after`` (queued
@@ -574,7 +574,8 @@ class Broker:
         hears that model once Hermes took it. A switch Hermes refuses leaves
         the session's own model: the words still go. ``compose``: hears the
         runtime id and whether a turn runs just before the words go, and
-        answers the (text, how) to send in place of the ones given.
+        answers the (text, how) to send in place of the ones given, and the
+        text for a turn of its own, when the running one doesn't take them.
         ``submission_id``: as ``wake_admission``'s. ``receipt``: filled with
         what Hermes answered the words' own turn (its ``admission_id``)."""
         runtime_id, tip, held, running, opened = self._open(session_id)
@@ -587,10 +588,11 @@ class Broker:
         if model_for is not None and not running:
             # Only for words that start a turn: a running one keeps the model it runs on.
             self._follow_model(call, runtime_id, opened, model_for, model_set)
+        alone = text
         if compose is not None:
-            text, how = compose(runtime_id, bool(running))
+            text, how, alone = compose(runtime_id, bool(running))
         try:
-            return self._send_words(call, runtime_id, tip, text, how, running, submission_id, receipt)
+            return self._send_words(call, runtime_id, tip, text, how, running, alone, submission_id, receipt)
         except BrokerError as error:
             # Only now did the words go out: a timeout from here on may
             # still have them queued, unlike one while reopening (issue 2522).
@@ -598,9 +600,10 @@ class Broker:
             raise
 
     def _send_words(self, call: Callable[..., dict], runtime_id: str, tip: str, text: str, how: str,
-                    running: bool, submission_id: str = "", receipt: Optional[dict] = None) -> tuple[str, str]:
+                    running: bool, alone: str, submission_id: str = "",
+                    receipt: Optional[dict] = None) -> tuple[str, str]:
         def own_turn() -> tuple[str, str]:
-            submit = {"session_id": runtime_id, "text": text, "queued": True}
+            submit = {"session_id": runtime_id, "text": alone, "queued": True}
             if submission_id and on_authority(self.api):
                 submit["submission_id"] = submission_id  # an authority-only key (wake_admission)
             answer = call("prompt.submit", submit)
@@ -612,9 +615,10 @@ class Broker:
             return own_turn()
         if running and how == "add":
             try:
-                status = call("session.steer", {"session_id": runtime_id, "text": text}).get("status")
-                if str(status or "").lower() != "rejected":
+                answer = call("session.steer", {"session_id": runtime_id, "text": text})
+                if str(answer.get("status") or "").lower() != "rejected":
                     return "steered", tip
+                self._check_undelivered(answer)
             except BrokerError as error:
                 if not error.unsupported:
                     raise
@@ -622,7 +626,10 @@ class Broker:
             return own_turn()
         if running:
             try:
-                status = str(call("session.redirect", {"session_id": runtime_id, "text": text}).get("status") or "")
+                answer = call("session.redirect", {"session_id": runtime_id, "text": text})
+                status = str(answer.get("status") or "")
+                if status == "rejected":
+                    self._check_undelivered(answer)
             except BrokerError as error:
                 if not error.unsupported:
                     raise
@@ -630,6 +637,17 @@ class Broker:
             if status in ("redirected", "queued"):
                 return status, tip
         return own_turn()
+
+    @staticmethod
+    def _check_undelivered(answer: dict) -> None:
+        """Raises unless a rejected steer or redirect is known not to have
+        reached the turn. The authority can refuse one after delivering it,
+        and only its ``delivered: false`` rules that out; the TUI gateway's
+        refusal, which carries none of the authority's fields, never did
+        (as watch_jobs reads them)."""
+        if answer.get("delivered") is not False and (
+                "execution_generation" in answer or "authority_epoch" in answer or answer.get("delivered") is True):
+            raise BrokerError("Hermes couldn't say whether the running turn took the words", reason=OWNER_UNCONFIRMED)
 
     def end_bypass(self, session_id: str) -> None:
         """Turns a session's own approval bypass off between turns (the

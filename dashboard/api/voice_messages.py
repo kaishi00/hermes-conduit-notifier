@@ -7,6 +7,7 @@ it may be locked, or in another chat, by the time the words are there.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import re
@@ -128,20 +129,20 @@ def _send(message: Dict[str, Any], words: str) -> Dict[str, Any]:
     message (hermes-conduit issue 5246); otherwise the recording waits its turn."""
     broker = core._plugin_package_module("work_broker")
     receipt: Dict[str, Any] = {}
-    text = ""
+    whole = prompt_text(message["seconds"], words, message["ref"])
 
     def compose(_runtime_id: str, running: bool) -> tuple:
-        nonlocal text
         if running and words and message["busy"] != "queue":
-            text = words
-            return text, "add" if message["busy"] == "steer" else "auto"
-        text = prompt_text(message["seconds"], words, message["ref"])
-        return text, "after"
+            # A turn that ends first doesn't take them: the whole message starts the next.
+            return words, "add" if message["busy"] == "steer" else "auto", whole
+        return whole, "after", whole
 
     try:
         outcome, tip = broker.Broker(core._calls_home()).send(
-            _stored_id(message["session_id"]), "", compose=compose, submission_id=message["id"], receipt=receipt)
+            message["session_id"], "", compose=compose, submission_id=message["id"], receipt=receipt)
         status = str(receipt.get("status") or "").lower()
+        if status == "unknown":  # the authority can't say whether it took the turn
+            return {"state": "unsure", "error": "Hermes couldn't say whether it took the message", "reason": None}
         if receipt and status not in broker.WAKE_SENT:
             raise broker.BrokerError(f"Hermes didn't take the message ({status})")
     except broker.BrokerError as error:
@@ -149,7 +150,8 @@ def _send(message: Dict[str, Any], words: str) -> Dict[str, Any]:
         logger.warning("Conduit: a voice message didn't go to chat %s: %s", message["session_id"], error)
         return {"state": "unsure" if uncertain else "failed", "error": str(error)[:300],
                 "reason": "not_owned" if error.not_owned else "owner_busy" if error.owner_busy else None}
-    return {"state": "sent", "status": outcome, "text": text, "stored_id": tip,
+    # Only a turn of the message's own leaves a receipt.
+    return {"state": "sent", "status": outcome, "text": whole if receipt else words, "stored_id": tip,
             "admission_id": str(receipt.get("admission_id") or "") or None}
 
 
@@ -165,6 +167,8 @@ def _write_out(message: Dict[str, Any], profile: Optional[str], before: Optional
         logger.warning("Conduit: a voice message didn't go", exc_info=True)
         outcome = {"state": "failed", "error": type(exc).__name__}
     finally:
+        if before is not None:
+            before.wait(ORDER_WAIT_S)  # one that failed early still keeps the next behind the one before it
         done.set()
     with _lock:
         message["outcome"] = outcome
@@ -181,9 +185,14 @@ def accept(body: Any, profile: Optional[str]) -> Dict[str, Any]:
     """Takes a voice message and answers at once; asked again with the same id,
     answers where that message stands."""
     message = parse(body)
-    unavailable = core._plugin_package_module("work_broker").unavailable_reason()
-    if unavailable:  # said before it is taken, so Conduit sends the message itself
+    broker = core._plugin_package_module("work_broker")
+    # Said before it is taken, so Conduit sends the message itself.
+    if broker.unavailable_reason():
         raise core.TokenError(501, "This Hermes process has no session API to send a voice message from")
+    if "compose" not in inspect.signature(broker.Broker.send).parameters:
+        # Hermes loaded these routes after an update; the broker stays the old one until a restart.
+        raise core.TokenError(501, "Restart the Hermes dashboard to finish the plugin's update")
+    message["session_id"] = _stored_id(message["session_id"])  # one chat, one order, whichever id named it
     key = f"{core._limiter_key(profile)}:{message['id']}"
     done = threading.Event()
     with _lock:
