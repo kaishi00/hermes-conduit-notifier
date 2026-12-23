@@ -20,13 +20,15 @@ import threading
 import time
 from typing import Any, Callable
 
-from . import call_watches, calls, client, cron_runs
+from . import call_watches, calls, client, cron_runs, plugin_skills
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
 TOOL_NAME = "conduit_call_user"
 TOOLSET = "conduit"
 SKILL_NAME = "calling-the-user"
+# Its line in Hermes' skill index (plugin_skills).
+SKILL_LINE = "Use when calling the user's phone or setting a call watch."
 # Opens Calls from Hermes in Conduit's Settings, from a text reply.
 SETTINGS_LINK = "[Calls from Hermes](conduit://settings/calls)"
 
@@ -92,11 +94,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], skill_path: Any) -> N
                 ctx.register_tool(**tool)
         except Exception:  # noqa: BLE001
             logger.warning("conduit_push: could not register %s", TOOL_NAME, exc_info=True)
-    if hasattr(ctx, "register_skill"):
-        try:
-            ctx.register_skill(SKILL_NAME, skill_path)
-        except Exception:  # noqa: BLE001
-            logger.warning("conduit_push: could not register the %s skill", SKILL_NAME, exc_info=True)
+    plugin_skills.register(ctx, SKILL_NAME, skill_path, SKILL_LINE)
 
 
 def available() -> bool:

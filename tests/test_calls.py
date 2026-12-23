@@ -852,6 +852,7 @@ def test_a_plugin_unloaded_as_the_call_starts_does_not_wait(home, monkeypatch):
 # --- Calls Hermes asks for, and alert calls ----------------------------------
 
 call_tool = sys.modules["conduit_push.call_tool"]
+plugin_skills = sys.modules["conduit_push.plugin_skills"]
 
 
 @pytest.fixture
@@ -1001,7 +1002,8 @@ def test_register_adds_the_tool_and_its_skill():
     ctx = types.SimpleNamespace(profile_name="default", register_hook=lambda name, fn: None,
                                 register_cli_command=lambda **kwargs: None,
                                 register_tool=lambda **kwargs: tools.append(kwargs),
-                                register_skill=lambda name, path: skills.append((name, path)))
+                                register_skill=lambda name, path, description="": skills.append(
+                                    (name, path, description)))
     plugin.register(ctx)
     assert [tool["name"] for tool in tools] == ["conduit_call_user", "conduit_call_watch", "conduit_watch_report",
                                                   "conduit_settings", "conduit_present", "conduit_show", "conduit_notify", "conduit_health",
@@ -1018,8 +1020,10 @@ def test_register_adds_the_tool_and_its_skill():
     rooms = ("conduit_ask_owner", "conduit_free_busy", "conduit_room_work")
     assert all(other["toolset"] == ("conduit_rooms" if other["name"] in rooms else "conduit")
                and other["schema"]["name"] == other["name"] for other in tools)
+    # Hermes' skill index shows each one's line, cut at 60 characters (issue 1868).
+    assert all(line.startswith("Use ") and len(line) <= plugin_skills.INDEX_LIMIT for _, _, line in skills)
     [(name, path), (boards_name, boards_path), (health_name, health_path), (location_name, location_path),
-     (calendar_name, calendar_path)] = skills
+     (calendar_name, calendar_path)] = [skill[:2] for skill in skills]
     assert boards_name == "drawing-boards" and boards_path.read_text().startswith("---\nname: drawing-boards\n")
     assert location_name == "using-location" and location_path.is_file()
     assert name == "calling-the-user" and path.is_file()
@@ -1080,6 +1084,14 @@ def test_a_hermes_without_helper_model_slots_still_loads(home, paired):
                                 register_auxiliary_task=refuse)
     plugin.register(ctx)
     assert "post_llm_call" in hooks
+
+
+def test_a_hermes_whose_skills_take_no_description_still_gets_them(caplog):
+    skills = []
+    plugin_skills.register(types.SimpleNamespace(register_skill=lambda name, path: skills.append(name)),
+                           "calling-the-user", "SKILL.md", "Use when calling.")
+    plugin_skills.register(types.SimpleNamespace(), "calling-the-user", "SKILL.md", "Use when calling.")
+    assert skills == ["calling-the-user"] and not caplog.records
 
 
 def test_a_hermes_that_refuses_the_tool_keeps_the_hooks():

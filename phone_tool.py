@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
-from . import client, session_titles
+from . import client, plugin_skills, session_titles
 from .conduit_first import CALENDAR_FIRST, CONTACTS_FIRST, PHONE_FIRST
 from .events import push_event
 from .phone_store import (ALARM_CHANGE_KINDS, CALENDAR_CHANGE_KINDS, MAX_CLOCK_SKEW_S, MAX_PHOTO_RESULTS,
@@ -47,6 +47,8 @@ CONTACTS_TOOL = "conduit_contacts"
 PHOTOS_TOOL = "conduit_photos"
 TOOLSET = "conduit"
 SKILL_NAME = "using-calendar"
+# Its line in Hermes' skill index (plugin_skills).
+SKILL_LINE = "Use for the user's calendar, reminders, contacts and photos."
 SETTINGS_LINK = "[Calendar & phone settings](conduit://settings/phone)"
 MAX_DAYS = 92
 MAX_EVENTS = 200
@@ -349,11 +351,7 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
                     ctx.register_tool(**tool)
             except Exception:  # noqa: BLE001
                 logger.warning("conduit_push: could not register %s", schema["name"], exc_info=True)
-    if hasattr(ctx, "register_skill"):
-        try:
-            ctx.register_skill(SKILL_NAME, skill_path)
-        except Exception:  # noqa: BLE001
-            logger.warning("conduit_push: could not register the %s skill", SKILL_NAME, exc_info=True)
+    plugin_skills.register(ctx, SKILL_NAME, skill_path, SKILL_LINE)
     # Sent pictures go after a week even when the phone stops syncing:
     # each load sweeps them too (status checks and photo reads do as well).
     try:
