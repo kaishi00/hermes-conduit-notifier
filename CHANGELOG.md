@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.332.1 (2026-12-23)
+
+### Fixes
+
+- A card written in a reply shows a line worked out from its values with those
+  values from the start, instead of "…", and keeps a tap button that was
+  written with a target.
+
 ## 0.332.0 (2026-12-23)
 
 ### New and improved
