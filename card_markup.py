@@ -851,7 +851,7 @@ class _Compiler:
                 self.follow(out, node, "label", given.get("label", words), None if "label" in given else parts)
         elif tag in ("chart", "table"):
             out = self._chart(node, given) if tag == "chart" else self._table(node, given)
-            if "label" in given or "title" in given:
+            if out is not None and ("label" in given or "title" in given):
                 self.follow(out, node, "label", given.get("label", given.get("title")))
             return out
         elif tag in ("divider", "hr"):
@@ -904,7 +904,7 @@ class _Compiler:
                 # What's written out stays, and sets how many points the rest starts with.
                 fixed = [not isinstance(each, Expr) for each in (labels, *(values for _, values in lines))]
                 count = next((len(each) for each, stays in zip(known, fixed) if stays and each), 1)
-                known = [each if stays and each and len(each) == count else [UNKNOWN if place == 0 else 0] * count
+                known = [each if stays and each else [UNKNOWN if place == 0 else 0] * count
                          for place, (each, stays) in enumerate(zip(known, fixed))]
         chart: dict[str, Any] = {"kind": str(given.get("kind", given.get("type", "line"))).lower(), "labels": known[0] or [],
                                  "series": [{**({"name": name} if isinstance(name, str) and name else {}), "values": values or []}
@@ -921,11 +921,14 @@ class _Compiler:
             out.setdefault("bind", []).append({"to": "values", "expr": each[0] if len(each) == 1 else f"[{', '.join(each)}]"})
         return out
 
-    def _table(self, node: Node, given: dict[str, Any]) -> dict[str, Any]:
+    def _table(self, node: Node, given: dict[str, Any]) -> dict[str, Any] | None:
         columns, rows = given.get("columns", given.get("headers")), given.get("rows", given.get("data"))
         if isinstance(columns, str):
             columns = [part.strip() for part in columns.split(",")]
         columns = _texts(_data(columns.source) if isinstance(columns, Expr) else columns) or []
+        if not columns and isinstance(given.get("columns", given.get("headers")), Expr):
+            self.note(node, "a table's columns are written out, dropped")
+            return None
         out: dict[str, Any] = {"kind": "table"}
         if isinstance(rows, Expr):
             written = _data(rows.source)

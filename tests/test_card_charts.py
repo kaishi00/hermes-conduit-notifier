@@ -140,6 +140,16 @@ def test_the_runtime_draws_them_from_the_state():
     assert _norm(answer["card"])[0] == answer["card"], "what it answers passes the host's rules whole"
 
 
+def test_hermes_hears_what_a_chart_or_a_table_cant_take():
+    problems = []
+    card = card_markup.compile_card(
+        '<Card title="A"><Script>function derive() { return { months: ["a", "b"] } }</Script>'
+        '<Chart labels={months}><Series values={[1, 2]} /><Series values={[1, 2, 3]} /></Chart>'
+        '<Table columns={months} rows={[["x", "y"]]} /></Card>', True, problems)
+    assert [each["values"] for each in _elements(card)[0]["chart"]["series"]] == [[1, 2]] and len(_elements(card)) == 1
+    assert any("one value per label" in note for note in problems) and any("columns are written out" in note for note in problems)
+
+
 @pytest.mark.parametrize("bind, why", [
     ({"to": "values", "expr": "[1, 2, 3]"}, "one value for each label"),
     ({"to": "values", "expr": "['a', 'b']"}, "must be numbers"),
