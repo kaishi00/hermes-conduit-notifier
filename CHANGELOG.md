@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.339.1 (2026-12-23)
+
+### Fixes
+
+- Over Direct Connection, a failed scheduled job with a long name read as an ordinary report in Conduit for Android: the word "failed" was cut off with the name.
+
 ## 0.339.0 (2026-12-23)
 
 ### Fixes
