@@ -29,7 +29,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from conftest import COPY_IGNORE, PLUGIN, ROOT, TOKEN, _free_port, _hermes_bin, own_host
+from conftest import COPY_IGNORE, PLUGIN, ROOT, TOKEN, _free_port, _hermes_bin, once_the_gateway_is_up, own_host
 from test_bot_work import _fake_llm, _text_of, _write_profile
 
 HEADER = 'report: shown in the chat, no reply asked for]'
@@ -64,21 +64,8 @@ def _http(port: int, method: str, path: str, body: Any = None) -> Any:
 
 async def _socket(port: int, text: str = "", stored: str = "") -> str:
     """The Bot Chat on the app's socket, as the app opens it: a socket the
-    dashboard closes while its gateway is still starting (4513
-    gateway_starting, from the 2026-12-20 canary: a client's dial waits 10 s
-    and a cold gateway takes longer) is opened again, as the app reconnects."""
-    from websockets.exceptions import ConnectionClosedError
-
-    deadline = time.monotonic() + WAIT_S
-    while True:
-        try:
-            return await _socket_once(port, text, stored)
-        except ConnectionClosedError as error:
-            close = error.rcvd
-            if (close is None or close.code != 4513 or "gateway_starting" not in close.reason
-                    or time.monotonic() > deadline):
-                raise
-            await asyncio.sleep(1)
+    dashboard closes while its gateway is still starting is opened again."""
+    return await once_the_gateway_is_up(lambda: _socket_once(port, text, stored))
 
 
 async def _socket_once(port: int, text: str = "", stored: str = "") -> str:

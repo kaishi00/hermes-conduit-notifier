@@ -51,7 +51,8 @@ from typing import Any, Dict, List, Optional
 import pytest
 import yaml
 
-from conftest import COPY_IGNORE, PLUGIN, PROFILE_CREATE_TIMEOUT_S, ROOT, TOKEN, _free_port, _hermes_bin, own_host
+from conftest import (COPY_IGNORE, PLUGIN, PROFILE_CREATE_TIMEOUT_S, ROOT, TOKEN, _free_port, _hermes_bin,
+                      once_the_gateway_is_up, own_host)
 
 PROFILES = ("launch", "second")
 # How many steps a turn tries in a Bot Chat: one past the quick budget
@@ -224,17 +225,24 @@ class Run:
 
 async def _drive(port: int, run: Run, script: List[tuple]) -> None:
     from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosedError
 
     async with connect(f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}", open_timeout=30, max_size=None) as ws:
         pending: Dict[str, asyncio.Future] = {}
         counter = 0
 
         async def reader() -> None:
-            async for raw in ws:
-                frame = json.loads(raw)
-                run.frames.append(frame)
-                if "id" in frame and "method" not in frame and frame["id"] in pending:
-                    pending.pop(frame["id"]).set_result(frame)
+            try:
+                async for raw in ws:
+                    frame = json.loads(raw)
+                    run.frames.append(frame)
+                    if "id" in frame and "method" not in frame and frame["id"] in pending:
+                        pending.pop(frame["id"]).set_result(frame)
+            except ConnectionClosedError as error:
+                # A call waiting on a closed socket fails with why it closed, not a timeout.
+                for future in pending.values():
+                    if not future.done():
+                        future.set_exception(error)
 
         async def call(method: str, params: Dict[str, Any]) -> Dict[str, Any]:
             nonlocal counter
@@ -442,7 +450,7 @@ def _run_dashboard(tmp: Path, isolation: str, script: List[tuple],
                 except OSError:
                     pass
                 time.sleep(0.5)
-            asyncio.run(_drive(port, run, script))
+            asyncio.run(once_the_gateway_is_up(lambda: _drive(port, run, script)))
             time.sleep(1)
         except Exception as error:
             # report.py keeps the last 3000 characters of the pytest failure detail,
@@ -1110,3 +1118,27 @@ def test_the_driver_stops_at_the_first_failure(tmp_path: Path, monkeypatch: pyte
         asyncio.run(drive())
     assert submitted == submitted_prompts
 
+
+
+def test_the_driver_waits_out_a_gateway_still_starting(tmp_path: Path) -> None:
+    from websockets.asyncio.server import serve
+
+    dials: List[int] = []
+
+    async def reply(ws: Any) -> None:
+        dials.append(1)
+        async for raw in ws:
+            if len(dials) == 1:
+                await ws.close(4513, "gateway_unavailable: gateway_starting:deadline")
+                return
+            key = json.loads(raw)["id"]
+            await ws.send(json.dumps({"id": key, "result": {"session_id": key}}))
+
+    async def drive() -> Run:
+        run = Run(tmp_path, {})
+        async with serve(reply, "127.0.0.1", 0) as server:
+            await once_the_gateway_is_up(lambda: _drive(server.sockets[0].getsockname()[1], run, []))
+        return run
+
+    run = asyncio.run(asyncio.wait_for(drive(), 30))
+    assert len(dials) == 2 and set(run.chats) == set(PROFILES)
