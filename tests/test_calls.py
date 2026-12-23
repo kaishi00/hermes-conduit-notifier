@@ -3262,3 +3262,69 @@ def test_a_hung_lookup_leaves_no_thread_the_exit_waits_for(monkeypatch):
         assert stuck and all(thread.daemon for thread in stuck)
     finally:
         release.set()
+
+
+# --- ring_near_expiry (notifier #1883) -------------------------------------
+
+EXPIRY_LEAD = 300
+
+
+@pytest.mark.parametrize("timeout, due", [
+    (3600.0, 3600 - EXPIRY_LEAD),
+    (900.0, 600),
+    (360.0, 60),   # less than a minute before the lead: as without the setting
+    (300.0, 60),   # Hermes' default: as without the setting
+    (0.0, 60),
+])
+def test_an_approval_rings_five_minutes_before_it_expires(home, fake, clock, monkeypatch, timeout, due):
+    _settings(home, alerts=True, ring_near_expiry=True)
+    _from(monkeypatch)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: timeout)
+    assert _approval_due(home, monkeypatch, clock) == due
+
+
+def test_the_setting_is_off_unless_turned_on(home, fake, clock, monkeypatch):
+    _settings(home, alerts=True)
+    _from(monkeypatch)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 3600.0)
+    assert calls.settings()["ring_near_expiry"] is False
+    assert _approval_due(home, monkeypatch, clock) == 60
+
+
+def test_it_waits_past_the_ten_minutes_of_a_screen(home, fake, clock, monkeypatch):
+    _settings(home, alerts=True, ring_near_expiry=True)
+    _from(monkeypatch, "cli")
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 3600.0)
+    assert _approval_due(home, monkeypatch, clock) == 3600 - EXPIRY_LEAD
+
+
+def test_a_screen_turn_with_a_short_timeout_keeps_the_screen_wait(home, fake, clock, monkeypatch):
+    _settings(home, alerts=True, ring_near_expiry=True)
+    _from(monkeypatch, "cli")
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 600.0)
+    assert _approval_due(home, monkeypatch, clock) == 510
+
+
+def test_a_very_long_timeout_still_rings_before_the_watch_expires(home, fake, clock, monkeypatch):
+    _settings(home, alerts=True, ring_near_expiry=True)
+    _from(monkeypatch)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 10 * 24 * 3600.0)
+    assert _approval_due(home, monkeypatch, clock) == 24 * 3600 - 600
+
+
+def test_an_approval_listed_again_counts_from_when_it_was_raised(home, fake, clock, monkeypatch):
+    _settings(home, alerts=True, ring_near_expiry=True)
+    _from(monkeypatch)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 3600.0)
+    monkeypatch.setattr(calls, "_wait_for_holds", lambda home, profile: None)
+    calls.alert("sk-1", "approval", "Run the migration", profile="default", age_s=1000.0)
+    assert calls._store(home).next_due() - clock[0] == 3600 - EXPIRY_LEAD - 1000
+
+
+def test_a_question_is_unchanged(home, fake, clock, monkeypatch):
+    _settings(home, alerts=True, ring_near_expiry=True)
+    _from(monkeypatch)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 3600.0)
+    monkeypatch.setattr(calls, "_wait_for_holds", lambda home, profile: None)
+    calls.alert("sk-1", "question", "Which branch?", profile="default")
+    assert calls._store(home).next_due() - clock[0] == 60

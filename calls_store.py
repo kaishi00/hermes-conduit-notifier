@@ -80,6 +80,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # dashboard, a terminal, or its chat open in Conduit) waits longer, and a
     # failed one there sends its notification (calls.py, notifier #474).
     "quiet_at_screen": True,
+    # An approval's call rings shortly before Hermes gives the approval up
+    # (approvals.timeout) instead of a minute after it's raised (notifier #1883).
+    "ring_near_expiry": False,
     "min_gap_s": 120,
     "per_hour": 6,
     "per_day": 20,
@@ -94,7 +97,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "avoid_places": [],
     "avoid_unknown_place": False,
 }
-BOOL_SETTINGS = ("enabled", "when_asked", "decides", "alerts", "quiet_at_screen", "avoid_unknown_place")
+BOOL_SETTINGS = ("enabled", "when_asked", "decides", "alerts", "quiet_at_screen", "ring_near_expiry",
+                 "avoid_unknown_place")
 MAX_AVOID_PLACES = 20
 _PLACE_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}\Z")
 MAX_RULES_CHARS = 500
@@ -121,6 +125,9 @@ MAX_WATCH_SESSIONS = 4
 MAX_TITLE_CHARS = 120
 # A hold covers a running call between Conduit's renewals.
 MAX_HOLD_S = 600
+# The longest an unanswered approval's alert waits (ring_near_expiry): it has
+# to run out before its watch expires (WATCH_TTL_S).
+MAX_ALERT_DELAY_S = WATCH_TTL_S - MAX_HOLD_S
 # Turn ends remembered so a watch that arrives just after its job ended still
 # calls (the user hung up as the job finished). Only kept while calls are on.
 RECENT_END_TTL_S = 30 * 60
@@ -499,7 +506,7 @@ class CallStore:
             raise ValueError(f"unknown alert {kind}")
         named = session_id if isinstance(session_id, list) else [session_id]
         ids = _session_ids([value for value in named if isinstance(value, str) and _session_key(value.strip())])
-        delay = _seconds(delay_s, "delay_s", MAX_HOLD_S)
+        delay = _seconds(delay_s, "delay_s", MAX_ALERT_DELAY_S)
         settings = self.settings()
         if not settings["enabled"] or not settings["alerts"]:
             return None

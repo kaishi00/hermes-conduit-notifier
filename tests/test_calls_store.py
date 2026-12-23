@@ -44,6 +44,7 @@ def test_calls_start_off_with_the_agreed_defaults(tmp_path):
         "decides": False,
         "alerts": False,
         "quiet_at_screen": True,
+        "ring_near_expiry": False,
         "min_gap_s": 120,
         "per_hour": 6,
         "per_day": 20,

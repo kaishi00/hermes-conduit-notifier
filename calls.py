@@ -47,7 +47,7 @@ from . import chat_on_screen, client, cron_runs, location_profiles, reply_source
 # Bound at import, so a test that stands in for client still leaves the exit
 # order on the real one.
 from .client import run_before_exit_drain, stop_running_before_exit_drain
-from .calls_store import ALERT_DELAY_S, MAX_HOLD_S, RING_ANSWER_WINDOW_S, CallStore, _settled_signature
+from .calls_store import ALERT_DELAY_S, MAX_ALERT_DELAY_S, MAX_HOLD_S, RING_ANSWER_WINDOW_S, CallStore, _settled_signature
 from .location_store import LocationStore
 from .events import push_event
 
@@ -119,6 +119,8 @@ APPROVAL_TIMEOUT_S = 300.0
 CLARIFY_TIMEOUT_S = 3600.0
 # How long before Hermes gives up the call rings.
 ANSWER_MARGIN_S = 90.0
+# With ring_near_expiry, how long before then an approval's call rings.
+EXPIRY_LEAD_S = 300.0
 
 
 def _spawn(work: Callable[[], None]) -> bool:
@@ -522,11 +524,13 @@ def in_call() -> bool:
         return False
 
 
-def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session_id: str = "") -> None:
+def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session_id: str = "",
+          age_s: float = 0.0) -> None:
     """Hermes waits on the user's approval or answer: call if it stays
     unanswered (alert calls on). ``turn_session_id``: the id the turn hooks
     know the session by when ``session_id`` is the gateway's key, so the
-    turn's end drops the alert and its outcome reaches the next turn. Never
+    turn's end drops the alert and its outcome reaches the next turn.
+    ``age_s``: how long ago Hermes raised it, for one listed again. Never
     raises: a hook calls this."""
     ids = list(dict.fromkeys(value for value in (session_id, turn_session_id) if value))
     if not ids:
@@ -535,6 +539,9 @@ def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session
         home = get_hermes_home()
         store = _store(home)
         delay = _screen_delay(kind) if _quiet_at_screen(store, home, ids) else ALERT_DELAY_S
+        if kind == "approval" and store.settings()["ring_near_expiry"]:
+            # Never sooner than without the setting; a timeout too short to wait for leaves that.
+            delay = max(delay, round(min(approval_timeout() - EXPIRY_LEAD_S - age_s, MAX_ALERT_DELAY_S)))
         if store.add_alert(ids, kind, reason, delay_s=delay) is not None:
             _wait_for_holds(home, profile)
     except Exception:  # noqa: BLE001
