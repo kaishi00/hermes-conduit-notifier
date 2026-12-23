@@ -237,9 +237,11 @@ _LITTLE = re.compile(r"[a-z\u00df-\u024f\u0400-\u04ff]{1,3}")
 _SHORT_DATES = frozenset((
     "one", "two", "six", "ten", "mon", "tue", "wed", "thu", "fri", "sat", "sun", "hoy",
     "elf", "uno", "una", "dos", "une", "dix", "tre", "sei", "uma", "dez", "een", "zes", "dua", "dwa",
+    "may", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     "bir", "iki", "üç", "beş", "tri", "dva", "pet", "tři", "pět", "két", "hét", "tíz", "fem", "sju", "syv",
     "ett", "час", "два", "три", "дві", "две", "пет"))
-_NUMBER_WORD = re.compile(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight)\b")
+# "29.12", "3/4", "the 5th", and a month without its day.
+_DAY_IN_NUMBERS = re.compile(rf"\d[./-]\d|\d(?:st|nd|rd|th)\b|\b(?:{_MONTH.pattern})")
 _CLOCK = re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\b\.?)?|\b(?:noon|midnight)\b|\d{1,2}\s*[点點時时]")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
@@ -718,7 +720,7 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any, when: Optional[dateti
     near = [_norm(_text(other["content"])) for other in chunk[max(0, at - 1):at + 2]]
     places = [[(n, sentence) for n, line in enumerate(near) for sentence in _places(part, line)] for part in parts]
     if all(places):
-        return not any(_only_a_time(time) and not _only_a_time(day)
+        return not any(not _names_a_day(time) and _names_a_day(day)
                        and all(there[0] == here[0] and there[1] < here[1] for there in times for here in days)
                        for time, times in zip(parts, places) for day, days in zip(parts, places))
     own = _norm(_text(row["content"]))
@@ -760,17 +762,16 @@ def _whole_parts(parts: Sequence[str]) -> list[str]:
 
 def _says_little(part: str) -> bool:
     """Whether every word of ``part`` is a short one that names no day or
-    time by itself ("at", "on the", "u")."""
-    return all(_LITTLE.fullmatch(word) and word not in _SHORT_DATES for _, word in _WORDS.findall(part))
+    time by itself ("at", "on the", "u"), nor all of them together ("end of
+    day")."""
+    return not dated(part) and all(_LITTLE.fullmatch(word) and word not in _SHORT_DATES
+                                   for _, word in _WORDS.findall(part))
 
 
-def _only_a_time(part: str) -> bool:
-    """Whether ``part`` gives a time of day and no day ("at 5", "at four", "下午3点")."""
-    if re.search(r"\d[./-]\d", part):
-        return False  # a date in numbers
-    rest = _CLOCK.sub(" ", part)
-    return not dated(rest) and (rest != part or _NUMBER_WORD.search(part) is not None
-                                or re.search(r"[点點時时]", part) is not None)
+def _names_a_day(part: str) -> bool:
+    """Whether ``part`` gives a day ("tomorrow", "29.12", "the 5th", "in may"),
+    not only a time of one ("at 5", "at four", "a las cinco", "下午3点")."""
+    return _DAY_IN_NUMBERS.search(part) is not None or dated(_CLOCK.sub(" ", part))
 
 
 def _find(part: str, line: str) -> Optional[re.Match]:
@@ -800,20 +801,19 @@ def _sentences(line: str) -> list[tuple[int, int]]:
 
 def _places(part: str, line: str) -> list[int]:
     """Which of ``line``'s sentences have ``part``'s words, both
-    normalized: together, or in their order with others between them
-    (``_says``). A sentence that says nothing else goes with the one before
-    it ("Tomorrow we have the dentist. At four." says "tomorrow at four")."""
+    normalized: together (word for word, even over a stop), or in their
+    order with others between them (``_says``). A sentence that says nothing
+    else goes with the one before it ("Tomorrow we have the dentist. At
+    four." says "tomorrow at four")."""
     sentences = _sentences(line)
     together = list(_finder(part).finditer(line))
-    if together:  # word for word, even over a stop, each time it's said
-        return [n for n, (start, end) in enumerate(sentences) if any(start < found.end() <= end for found in together)]
     said = {word for _, word in _WORDS.findall(part)}
     found = []
     for n, (start, end) in enumerate(sentences):
-        after = sentences[n + 1] if n + 1 < len(sentences) else None
+        last, after = end, sentences[n + 1] if n + 1 < len(sentences) else None
         if after and all(run in part if run else word in said for run, word in _WORDS.findall(line[slice(*after)])):
             end = after[1]
-        if _says(part, line[start:end]):
+        if any(start < whole.end() <= last for whole in together) or _says(part, line[start:end]):
             found.append(n)
     return found
 
