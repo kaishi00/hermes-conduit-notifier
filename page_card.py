@@ -11,6 +11,7 @@ the card's words as a plain HTML page.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import logging
 import re
@@ -26,7 +27,7 @@ FEATURE = "card-pages"
 # What the user sets in the card, in the page's data: a list as POST /boards/card-state takes.
 STATE_KEY = "card-state"
 MAX_PROBLEMS = card_markup.MAX_PROBLEMS
-_MCP = re.compile(r"<data\b[^>]*\bmcp_", re.IGNORECASE)
+_MCP = re.compile(r"<data\b[^>]*\btool\s*=\s*\W{0,2}mcp_", re.IGNORECASE)
 
 
 def checked(markup: Any) -> tuple[dict[str, Any], list[str]]:
@@ -50,7 +51,10 @@ def keep(store: PageStore, markup: Any, sessions: list[str]) -> dict[str, Any]:
     markup = unfenced(markup)
     card, _ = checked(markup)
     key = card_state_store.card_key(card)
-    kept, is_new = store.keep(card.get("title") or "Card", markup, sessions, key,
+    # A chat's cards with no name share their state's key, but each is its own page.
+    named = any(card.get(field) for field in ("live", "title"))
+    known = key if named else hashlib.sha256(card_markup.unanswered(markup).encode()).hexdigest()
+    kept, is_new = store.keep(card.get("title") or "Card", markup, sessions, known,
                               lambda before: card_markup.unanswered(before) == card_markup.unanswered(markup))
     if is_new:
         _bring_state(store, kept["id"], sessions, key)

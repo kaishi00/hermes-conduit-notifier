@@ -57,6 +57,12 @@ def test_a_kept_card_is_known_by_every_id_its_chat_has_had(http, asked):
     assert len(http.get(f"{BASE}/pages").json()["pages"]) == 1
 
 
+def test_two_cards_with_no_name_are_two_pages(http, asked):
+    first, second = ('<Card><Text>One</Text></Card>', '<Card><Text>Two</Text></Card>')
+    page = _keep(http, first)
+    assert _keep(http, second)["id"] != page["id"] and _keep(http, first)["id"] == page["id"]
+
+
 def test_two_keeps_of_one_card_at_once_make_one_page(tmp_path):
     cards, store = _module("page_card"), _module("page_store").PageStore(tmp_path)
     with ThreadPoolExecutor(8) as pool:
@@ -109,6 +115,7 @@ def test_an_older_conduit_opens_a_card_page_as_its_words(http, asked):
 
 
 def test_what_isnt_a_card_is_refused(http, asked):
+    assert http.post(f"{BASE}/pages", json={"markup": MARKUP, "sessions": []}).status_code == 400, "whose card?"
     assert http.post(f"{BASE}/pages", json={"markup": "<Nope />", "sessions": ["s"]}).status_code == 400
     assert http.post(f"{BASE}/pages", json={"sessions": ["s"]}).status_code == 400
     assert http.post(f"{BASE}/pages", json={"markup": MARKUP, "sessions": "s"}).status_code == 400

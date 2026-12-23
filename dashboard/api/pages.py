@@ -88,7 +88,7 @@ def keep_card(body: Any) -> Dict[str, Any]:
     sessions: List[str] = body.get("sessions", []) if isinstance(body, dict) else []
     if not isinstance(markup, str):
         raise core.TokenError(400, "Expected a JSON object with the card's markup")
-    if not isinstance(sessions, list) or not all(isinstance(each, str) and each.strip() for each in sessions):
+    if not isinstance(sessions, list) or not sessions or not all(isinstance(each, str) and each.strip() for each in sessions):
         raise core.TokenError(400, "sessions is a list of the chat's ids")
     page = _run(lambda store: _cards().keep(store, markup, sessions[:MAX_SESSIONS]))
     return {"page": {key: value for key, value in page.items() if key != "kept"}}

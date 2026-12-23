@@ -3815,7 +3815,7 @@ one (`subagent`): it hands the HTML back to the conversation that asked.
 | Method | Route | Body | Returns |
 | --- | --- | --- | --- |
 | GET | `/api/plugins/conduit_push/pages?profile=` | | `{pages: [{id, title, description, created_at, updated_at, current, version_count}]}`, updated last first |
-| GET | `/api/plugins/conduit_push/pages/{id}?profile=` | | `{page: {id, title, description, created_at, updated_at, current, versions: [{n, created_at, size, session_id, note}]}}` |
+| GET | `/api/plugins/conduit_push/pages/{id}?profile=` | | `{page: {id, title, description, created_at, updated_at, current, versions: [{n, created_at, size, session_id, note, refreshed_at?}]}}` |
 | GET | `/api/plugins/conduit_push/pages/{id}/html?v=&profile=` | | The version's HTML (the current one without `v`), `text/html` |
 | POST | `/api/plugins/conduit_push/pages?profile=` | `{markup, sessions: [<the chat's ids>]}` | `{page}`: a card of that chat kept as a page. The same card kept again is the same page, with a new version if it changed |
 | GET | `/api/plugins/conduit_push/pages/{id}/card?v=&profile=` | | `{page: {id, title, version, current, card, markdown, markup, filled, refreshed_at}}`, as `POST /boards/ui` compiles it; 404 for an HTML page |

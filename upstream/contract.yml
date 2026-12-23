@@ -255,7 +255,9 @@ notes:
     transform_llm_output writes them into the reply, which Hermes then stores and sends as the final text. An MCP tool runs only when
     its own server marks it read-only, read from tools.mcp_tool's _mcp_tool_server_names and
     _tool_read_only_hints (what Hermes' trust gate reads). Where those are gone, no MCP tool runs and the
-    card keeps the values it starts with.
+    card keeps the values it starts with. A card kept as a page asks again with no chat running
+    (page_card.refresh, POST /pages/{id}/refresh), so its MCP servers are found first through
+    hermes_cli.mcp_startup's ensure_mcp_discovery_before_agent_build; without it they keep their last values.
   hermes tools the plugin runs: >-
     tool_dispatch.py runs each Hermes tool the plugin uses on someone's behalf as a tool call, through
     handle_function_call (tools.calls since v0.23.6, model_tools before), so every plugin's pre_tool_call
