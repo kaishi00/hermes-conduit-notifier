@@ -1185,7 +1185,8 @@ def without_code(card: dict[str, Any], keep_layout: bool = False) -> dict[str, A
     card = {key: value for key, value in card.items() if key not in ("state", "code")}
 
     def plain(element: dict[str, Any]) -> dict[str, Any] | None:
-        if element.get("action") == "run":
+        # A table with no rows stood only for the ones its bind would bring.
+        if element.get("action") == "run" or (element.get("kind") == "table" and not element["table"]["rows"]):
             return None
         element = {key: value for key, value in element.items() if key not in ("bind", "on")}
         if element.get("input") in CODE_INPUTS:
