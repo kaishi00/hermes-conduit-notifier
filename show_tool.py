@@ -217,6 +217,8 @@ OLD_ACTIONS_NOTE = ("cards: this version of Conduit draws no buttons or fields, 
 OLD_CODE_NOTE = ("cards: this version of Conduit runs no card code, so state, code, bind, on and run buttons were left "
                  "out, sliders and steppers became number fields, segmented a choice, and nested sections were put at "
                  "the top: the card shows the values written in it")
+OLD_CHARTS_NOTE = ("cards: this version of Conduit draws no charts or tables inside a composed card and fewer chart kinds, so "
+                   "those became text, and a chart card its nearest kind with up to 24 labels")
 ROOM_ACTIONS_NOTE = ("cards: a tap in a room would speak for the user to everyone in it, so fields and send and tap "
                      "buttons were left out; open and copy buttons stay")
 SAVED_NOTE = "Saved. Show a template with a card of type template, its name and the values for its slots."
@@ -323,6 +325,14 @@ DATA_RULE = ("[In a ui block, <Data name=\"temp\" tool=\"mcp__weather__now\" arg
              f"{card_markup.MAX_DATA} values from {card_markup.MAX_CALLS} calls a card, {card_data.MAX_CALLS} calls a reply.]")
 
 
+# With a Conduit that draws charts and tables inside a card.
+CHARTS_RULE = ("[In a ui block, <Chart kind=\"area\" label=\"Balance\" labels={years} values={balance} /> and <Table "
+               "columns={[\"Year\",\"Balance\"]} rows={rows} /> draw data that follows the state. Name a chart's lines with "
+               "<Series name=\"Interest\" values={interest} /> inside it. kind: line, area, bar, stacked, pie, donut, scatter "
+               "(the first series is x), range (low, then high), waterfall, histogram, combo (bars, then lines) or heatmap "
+               "(a row per series). At most 60 labels, 4 series and 50 rows of 6 columns.]")
+
+
 def _finds_pictures() -> bool:
     try:
         from tools.web_tools import check_web_api_key
@@ -367,6 +377,7 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
         html = store.has_feature_everywhere(REPLY_HTML_FEATURE)
         written = store.has_feature_everywhere(card_markup.FEATURE)
         pictures = written and store.has_feature_everywhere(card_pictures.FEATURE) and _finds_pictures()
+        charts = written and store.has_feature_everywhere(card_schema.CHARTS_FEATURE)
         data = written and store.has_feature_everywhere(card_data.FEATURE)
     except Exception:  # noqa: BLE001
         return None
@@ -376,6 +387,8 @@ def board_rule(turn_source: str | None, desktop_half: Callable[[], bool] = lambd
         rule = REPLY_HTML_BOARD_RULE if html else BOARD_RULE
     if written:
         rule = f"{rule}\n{UI_RULE}"
+    if charts:
+        rule = f"{rule}\n{CHARTS_RULE}"
     if pictures:
         rule = f"{rule}\n{PICTURES_RULE}"
     return _with_templates(f"{rule}\n{DATA_RULE}" if data else rule)
@@ -1229,6 +1242,11 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
             cards = [kept for kept in (card_schema.without_code(card) for card in cards) if kept is not None]
             if not cards:
                 return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
+        if any(card_schema.has_charts(card) for card in cards) and \
+                store.has_feature_everywhere(ROOM_BOARDS_FEATURE) and \
+                not store.has_feature_everywhere(card_schema.CHARTS_FEATURE):
+            problems.insert(0, OLD_CHARTS_NOTE)
+            cards = [card_schema.without_charts(card) for card in cards]
         if any(card_schema.has_local_media(card) for card in cards) and \
                 store.has_feature_everywhere(ROOM_BOARDS_FEATURE) and \
                 not store.has_feature_everywhere(card_schema.LOCAL_MEDIA_FEATURE):
@@ -1256,6 +1274,8 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
         # "desktop" too) draws a board through the plugin's Desktop half,
         # where the reply holds the board's line (Eric, 2026-11-04); without
         # the half the board goes in the reply as Markdown.
+        # The Desktop half draws the first four chart kinds, on cards of their own.
+        cards = [card_schema.without_charts(card) for card in cards]
         board_id = desktop_board(_kept_board(cards, layout, follow_ups))
         if board_id:
             line = f'::conduit-board{{id="{board_id}"}}'
@@ -1304,6 +1324,10 @@ def _handle_cards(args: dict[str, Any], session: str, cards: list[dict[str, Any]
         cards = [kept for kept in (card_schema.without_code(card) for card in cards) if kept is not None]
         if not cards and not given_markdown:
             return {"ok": False, "error": "unsupported_cards", "note": problems.pop(0), "problems": problems[:20]}
+    if any(card_schema.has_charts(card) for card in cards) and \
+            not store.has_feature_everywhere(card_schema.CHARTS_FEATURE):
+        problems.insert(0, OLD_CHARTS_NOTE)
+        cards = [card_schema.without_charts(card) for card in cards]
     if any(card_schema.has_local_media(card) for card in cards) and \
             not store.has_feature_everywhere(card_schema.LOCAL_MEDIA_FEATURE):
         # An older Conduit only loads https URLs in cards and would drop local

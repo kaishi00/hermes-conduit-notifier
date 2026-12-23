@@ -240,3 +240,16 @@ def test_a_section_left_with_only_a_run_button_goes_when_there_is_no_code():
     assert len(kept["sections"]) == 1
     assert _norm({"type": "composed", "sections": [
         {"items": [{"kind": "button", "label": "Go", "action": "run", "on": "go"}]}]})[0] is None
+
+
+def test_a_chart_in_a_card_goes_as_text_to_a_conduit_that_draws_none(tool_home):
+    chart = {"kind": "bar", "labels": ["Mon"], "series": [{"values": [3]}]}
+    card = {"type": "composed", "sections": [{"items": [{"kind": "chart", "label": "Runs", "chart": chart}]}]}
+    _exchange(tool_home)
+    answer = _call({"title": "Runs", "cards": [card]})
+    assert answer["cards"][0]["sections"][0]["items"] == [{"kind": "text", "text": "Runs: Mon: 3"}]
+    assert tool.OLD_CHARTS_NOTE in answer["problems"]
+    _exchange(tool_home, features=(*FEATURES, "card-charts"))
+    answer = _call({"title": "Runs", "cards": [card]})
+    assert answer["cards"][0]["sections"][0]["items"][0]["kind"] == "chart"
+    assert tool.OLD_CHARTS_NOTE not in answer.get("problems", [])

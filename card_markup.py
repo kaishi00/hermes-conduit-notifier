@@ -134,7 +134,7 @@ _BARE = re.compile(r"[^\s/>\"'={}<`]+")
 _RAW_TAGS = frozenset(("script", "code"))
 # Tags that hold nothing: one written without its "/" doesn't take in the rest of the card.
 _EMPTY = frozenset(("state", "data", "image", "img", "divider", "hr", "br", "input", "slider", "stepper", "toggle", "switch",
-                    "checkbox", "date", "number"))
+                    "checkbox", "date", "number", "series", "table"))
 
 
 def _key(name: str) -> str:
@@ -459,6 +459,27 @@ def _object(source: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) and _skip(source, end) == len(source) else None
 
 
+def _data(source: str) -> list[Any] | None:
+    """A list written out with lists or objects in it, or None when it holds an expression."""
+    text = source.strip()
+    if text[:1] != "[":
+        return None
+    try:
+        value, end = _json(text, 0, 0)
+    except (_Cut, ValueError):
+        return None
+    return value if isinstance(value, list) and not text[end:].strip() else None
+
+
+def _texts(value: Any) -> list[str] | None:
+    texts = [as_text(item) for item in value] if isinstance(value, list) else [None]
+    return [text for text in texts if text is not None] if None not in texts else None
+
+
+def _numbers(value: Any) -> list[Any] | None:
+    return value if isinstance(value, list) and _kind(value) == "numbers" else None
+
+
 def _skip(text: str, at: int) -> int:
     return _SPACE.match(text, at).end()  # type: ignore[union-attr]
 
@@ -518,10 +539,10 @@ _INPUTS = {"input": "text", "field": "text", "textfield": "text", "textarea": "t
 _BOXES = {"column": "column", "section": "column", "stack": "column", "div": "column", "tab": "column", "row": "row",
           "grid": "grid", "tabs": "tabs"}
 _LEAVES = {*_TEXT_ROLES, *_INPUTS, "metric", "badge", "icon", "image", "img", "progress", "divider", "hr", "button",
-           "link"}
+           "link", "chart", "table"}
 _SETUP = {"state", "data", "script", "code"}
 _TAGS_SAID = ("Column, Row, Grid, Tabs, Tab, Text, Metric, Badge, Icon, Image, Progress, Divider, Input, Select, "
-              "Toggle, Date, Number, Slider, Stepper, Segmented, Button, State, Data and Script")
+              "Toggle, Date, Number, Slider, Stepper, Segmented, Button, Chart, Series, Table, State, Data and Script")
 # Other names models give an attribute.
 _SAME = {"src": "url", "href": "target", "alt": "label", "onclick": "on", "ontap": "on", "onpress": "on",
          "onchange": "on", "name": "id", "variant": "style"}
@@ -828,6 +849,11 @@ class _Compiler:
             self.follow(out, node, "progress", given.get("progress", given.get("value", 0)), number=True)
             if "label" in given or has_words:
                 self.follow(out, node, "label", given.get("label", words), None if "label" in given else parts)
+        elif tag in ("chart", "table"):
+            out = self._chart(node, given) if tag == "chart" else self._table(node, given)
+            if "label" in given or "title" in given:
+                self.follow(out, node, "label", given.get("label", given.get("title")))
+            return out
         elif tag in ("divider", "hr"):
             return {"kind": "divider"}
         elif tag in _INPUTS:
@@ -839,6 +865,73 @@ class _Compiler:
             self.follow(out, node, "tone", tone)
         elif isinstance(tone, str):
             out["tone"] = _TONES.get(tone.lower(), tone)
+        return out
+
+    def _list(self, value: Any) -> Any:
+        """A list as it starts: written out, or a state value's."""
+        value = self.starts.get(value.source) if isinstance(value, Expr) else value
+        return value if isinstance(value, list) else None
+
+    def _chart(self, node: Node, given: dict[str, Any]) -> dict[str, Any]:
+        """A chart, its series written as ``values``, as ``series`` or as
+        <Series> tags inside it. What isn't known until the code runs starts
+        as one empty point, or as ``start`` says the first series does."""
+        lines: list[tuple[Any, Any]] = [(each.attrs.get("name", (None, None))[1], each.attrs.get("values", (None, None))[1])
+                                        for each in node.children if isinstance(each, Node) and each.tag == "series"]
+        series, whole = given.get("series"), None
+        if not lines and isinstance(series, Expr):
+            written = _data(series.source)
+            if written is not None:
+                series = written
+            else:
+                # [{name: "Interest", values: interest}]: its names as written, its values once the code runs.
+                whole = series
+                lines = [(name, series) for name in re.findall(r"""\bname\s*:\s*["']([^"'\n]{1,40})["']""", series.source)]
+        if not lines and isinstance(series, list):
+            lines = [(line.get("name"), line.get("values")) if isinstance(line, dict) else (None, line) for line in series]
+        if not lines:
+            lines = [(given.get("id"), whole or given.get("values", given.get("data")))]
+        labels = given.get("labels")
+        if isinstance(labels, Expr) and _data(labels.source) is not None:
+            labels = _data(labels.source)
+        known = [_texts(self._list(labels)), *(_numbers(self._list(values)) for _, values in lines)]
+        start = given.get("start")
+        if known[1] is None and isinstance(start, list):
+            known[1] = _numbers(start)
+        if not all(known) or len({len(each or []) for each in known}) != 1:
+            follows = isinstance(labels, Expr) or any(isinstance(values, Expr) for _, values in lines)
+            if follows:
+                known = [[UNKNOWN], *([0] for _ in lines)]
+        chart: dict[str, Any] = {"kind": str(given.get("kind", given.get("type", "line"))).lower(), "labels": known[0] or [],
+                                 "series": [{**({"name": name} if isinstance(name, str) and name else {}), "values": values or []}
+                                            for (name, _), values in zip(lines, known[1:])]}
+        if isinstance(given.get("unit"), str):
+            chart["unit"] = given["unit"]
+        out: dict[str, Any] = {"kind": "chart", "chart": chart}
+        if isinstance(labels, Expr):
+            out["bind"] = [{"to": "labels", "expr": labels.source}]
+        if whole is not None:
+            out.setdefault("bind", []).append({"to": "values", "expr": whole.source})
+        elif any(isinstance(values, Expr) for _, values in lines):
+            each = [values.source if isinstance(values, Expr) else json.dumps(values) for _, values in lines]
+            out.setdefault("bind", []).append({"to": "values", "expr": each[0] if len(each) == 1 else f"[{', '.join(each)}]"})
+        return out
+
+    def _table(self, node: Node, given: dict[str, Any]) -> dict[str, Any]:
+        columns, rows = given.get("columns", given.get("headers")), given.get("rows", given.get("data"))
+        if isinstance(columns, str):
+            columns = [part.strip() for part in columns.split(",")]
+        columns = _texts(_data(columns.source) if isinstance(columns, Expr) else columns) or []
+        out: dict[str, Any] = {"kind": "table"}
+        if isinstance(rows, Expr):
+            written = _data(rows.source)
+            if written is None:
+                out["bind"] = [{"to": "rows", "expr": rows.source}]
+                start = given.get("start")
+                rows = start if isinstance(start, list) and start else [[UNKNOWN] * len(columns)]
+            else:
+                rows = written
+        out["table"] = {"columns": columns, "rows": rows if isinstance(rows, list) else []}
         return out
 
     def _handler(self, node: Node, value: Any) -> str | None:

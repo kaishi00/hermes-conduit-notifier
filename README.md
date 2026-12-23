@@ -4466,7 +4466,8 @@ in the exchange (0.45.1+), so a phone that draws the cards leaves it out.
 ### Information cards (plugin 0.46+)
 
 Cards can also be `stats` (big numbers with a change and a small line),
-`chart` (line, area, bar or pie, drawn with Swift Charts), `weather` (now,
+`chart` (line, area, bar, stacked, pie, donut, scatter, range, waterfall,
+histogram, combo or heatmap, drawn natively), `weather` (now,
 the next hours and days), `comparison` (two to four options, one
 recommended at most) and `steps` (what you need, then steps the user can
 tick off, with timers). Each type has its own field, and the schema's rules
@@ -4595,6 +4596,14 @@ the schema's `board` section.
   calendar's, contacts', Maps' and health's reads, `web_search`, and MCP tools
   their own server marks read-only. Hermes hears of it on a turn from Conduits
   that say `card-data`.
+- **Charts and tables in a card.** A composed card's elements include `chart`
+  and `table`, with the data a chart card and a table card hold, and `bind`
+  sets their `labels`, `values` and `rows` from the card's state, so a loan's
+  curve or a filtered list follows a slider on the device. In a `ui` block
+  they are `<Chart kind="area" labels={years} values={balance} />`, with
+  `<Series name values />` inside it for several lines, and `<Table columns
+  rows />`. A Conduit without `card-charts` in its exchange gets such an
+  element as text, and a chart card of a newer kind as its nearest one.
 - **Recipes.** The `conduit_push:drawing-boards` skill holds the plans for a
   trip, a comparison, a dashboard from the user's data and a tracker. On a
   turn from a Conduit that draws boards, Hermes gets a short rule on when to
@@ -4624,7 +4633,8 @@ agenda, an idea to act on), a `composed` card is built from `sections`: up
 to 8, each a `column` or a `row` of up to six elements, a section marked
 `more` folded until the card is opened. Elements: `text` (role heading,
 body, caption or mono), `metric`, `badge`, `icon` (an SF Symbol name),
-`image` (https), `progress` (0 to 1), `divider`, `field` and `button`, each
+`image` (https), `progress` (0 to 1), `divider`, `field`, `button`, `chart`
+  and `table`, each
 with a `tone` where it has one (neutral, accent, good, warning, bad).
 Conduit owns the fonts, colors and spacing. There is no HTML; script runs
 only in an interactive card, below.
