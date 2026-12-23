@@ -2620,21 +2620,22 @@ def test_a_due_date_said_in_pieces_or_earlier_in_the_chat_is_kept(caplog):
              _row(3, "user", "Yes", DAY + 80)]
     assert due(chunk, ("I'll see the dentist", "2026-10-23T09:00", "on Friday … at nine")) == ["2026-10-23T09:00"]
     # A date with its number the user gave a few lines before; Hermes's own, a short one or a bare weekday isn't enough.
+    # Its own line names a day too, so it's the same thing's.
     chunk = [_row(1, "user", "No, it's 29.10 u pola 9 ujutro. Gym at 7 on Monday", DAY + 60),
              _row(2, "assistant", "Fixed: 29.10. at 8:30.", DAY + 70), _row(3, "user", "Thanks", DAY + 80),
-             _row(4, "assistant", "Anything else?", DAY + 90), _row(5, "user", "Idem sam zubaru", DAY + 100)]
+             _row(4, "assistant", "Anything else?", DAY + 90), _row(5, "user", "Idem sam u četvrtak", DAY + 100)]
     with caplog.at_level("DEBUG", logger=memory.logger.name):
-        assert due(chunk, ("Idem sam zubaru", "2026-10-29T08:30", "29.10 u pola 9 ujutro"),
-                   ("Idem sam zubaru", "2026-10-29T08:30", "29.10. at 8:30"),
-                   ("Idem sam zubaru", "2026-10-26T07:00", "at 7"),
-                   ("Idem sam zubaru", "2026-10-26", "on Monday")) == ["2026-10-29T08:30", "", "", ""]
+        assert due(chunk, ("Idem sam u četvrtak", "2026-10-29T08:30", "29.10 u pola 9 ujutro"),
+                   ("Idem sam u četvrtak", "2026-10-29T08:30", "29.10. at 8:30"),
+                   ("Idem sam u četvrtak", "2026-10-26T07:00", "at 7"),
+                   ("Idem sam u četvrtak", "2026-10-26", "on Monday")) == ["2026-10-29T08:30", "", "", ""]
     # A date and its time the user gave in two messages, each with its number; a plain day from further off isn't one.
     split = [_row(1, "user", "The appointment is 29.10", DAY + 60), _row(2, "assistant", "What time?", DAY + 70),
              _row(3, "user", "At 8:30, gym is on Thursday", DAY + 80), _row(4, "assistant", "Noted.", DAY + 90),
-             _row(5, "assistant", "Who is it with?", DAY + 95), _row(6, "user", "I will see the dentist", DAY + 100)]
-    assert due(split, ("I will see the dentist", "2026-10-29T08:30", "29.10 … at 8:30"),
-               ("I will see the dentist", "2026-10-29", "on Thursday"),
-               ("I will see the dentist", "2026-10-29T08:30", "on Friday … at 8:30")) == ["2026-10-29T08:30", "", ""]
+             _row(5, "assistant", "Who is it with?", DAY + 95), _row(6, "user", "I will see the dentist that Thursday", DAY + 100)]
+    assert due(split, ("I will see the dentist that Thursday", "2026-10-29T08:30", "29.10 … at 8:30"),
+               ("I will see the dentist that Thursday", "2026-10-29", "on Thursday"),
+               ("I will see the dentist that Thursday", "2026-10-29T08:30", "on Friday … at 8:30")) == ["2026-10-29T08:30", "", ""]
     # Chinese has no spaces to split at.
     chunk = [_row(1, "user", "明天我们有牙医，下午四点去", DAY + 60)]
     assert due(chunk, ("明天我们有牙医，下午四点去", "2026-10-21T16:00", "明天 下午四点"),
@@ -2644,11 +2645,11 @@ def test_a_due_date_said_in_pieces_or_earlier_in_the_chat_is_kept(caplog):
     assert due(chunk, ("今天真的很忙没有时间", "2026-10-21", "明天")) == [""]
     # Its numerals are numbers too.
     chunk = [_row(1, "user", "明天下午四点去牙医，星期三一起健身", DAY + 60), _row(2, "assistant", "好的", DAY + 70),
-             _row(3, "assistant", "还有吗？", DAY + 80), _row(4, "user", "我要去看牙医然后回家休息", DAY + 90)]
-    assert due(chunk, ("我要去看牙医然后回家休息", "2026-10-21T16:00", "明天下午四点"),
-               ("我要去看牙医然后回家休息", "2026-10-21", "明天"),
-               ("我要去看牙医然后回家休息", "2026-10-21", "星期三"),
-               ("我要去看牙医然后回家休息", "2026-10-21", "星期三一起")) == ["2026-10-21T16:00", "", "", ""]
+             _row(3, "assistant", "还有吗？", DAY + 80), _row(4, "user", "我那个星期要去看牙医然后回家休息", DAY + 90)]
+    assert due(chunk, ("我那个星期要去看牙医然后回家休息", "2026-10-21T16:00", "明天下午四点"),
+               ("我那个星期要去看牙医然后回家休息", "2026-10-21", "明天"),
+               ("我那个星期要去看牙医然后回家休息", "2026-10-21", "星期三"),
+               ("我那个星期要去看牙医然后回家休息", "2026-10-21", "星期三一起")) == ["2026-10-21T16:00", "", "", ""]
     # A passage isn't a date's words, whatever it ends in.
     passage = "tomorrow " + "we talk about it " * 20
     chunk = [_row(1, "user", passage, DAY + 60)]
@@ -2656,13 +2657,81 @@ def test_a_due_date_said_in_pieces_or_earlier_in_the_chat_is_kept(caplog):
                (passage[:100], "2026-10-21T16:00", passage + "at four")) == ["", "2026-10-21", ""]
     far = ("十二月三日我想早一点去，今晚一点睡，星期三时间不够，吃一点点，一点一点来，有一点累，买一点儿菜，吃一点东西，喝一点水，买一点菜", "下午四点见")
     chunk = [*(_row(n, "user", text, DAY + 60 + n) for n, text in enumerate(far, 1)), _row(3, "assistant", "好的", DAY + 70),
-             _row(4, "assistant", "还有吗？", DAY + 80), _row(5, "user", "我要去看牙医然后回家休息", DAY + 90)]
-    assert due(chunk, *(("我要去看牙医然后回家休息", "2026-12-03", words) for words in
+             _row(4, "assistant", "还有吗？", DAY + 80), _row(5, "user", "我那个星期要去看牙医然后回家休息", DAY + 90)]
+    assert due(chunk, *(("我那个星期要去看牙医然后回家休息", "2026-12-03", words) for words in
                         ("十二月三日", "下午四点", "今晚一点", "早一点", "星期三时间", "一点点"))) == ["2026-12-03"] * 3 + [""] * 3
-    assert due(chunk, *(("我要去看牙医然后回家休息", "2026-12-03", words) for words in
+    assert due(chunk, *(("我那个星期要去看牙医然后回家休息", "2026-12-03", words) for words in
                         ("一点一点", "有一点", "一点儿", "吃一点", "喝一点", "买一点"))) == [""] * 6
     assert sum("left out a due date" in record.getMessage() for record in caplog.records) == 3
-    assert "zubaru" not in caplog.text
+    assert "četvrtak" not in caplog.text
+
+
+def test_a_due_date_the_user_never_gave_is_left_out():
+    """Issue 1915: words found apart, or said for another thing, make no date."""
+    def due(said, value, words, evidence=None):
+        lines = [said] if isinstance(said, str) else said
+        chunk = [_row(n, "user", text, DAY + 60 + n) for n, text in enumerate(lines, 1)]
+        return memory.extract(FakeModel({"items": [{"kind": "commitment", "text": "x", "due": value, "due_words": words,
+                                                    "evidence": evidence or lines[-1]}]}), chunk, UTC)[0][0]["due"]
+    # DAY is Tuesday 2026-10-20, so tomorrow is the 21st.
+    between = ["The weather was nice", "I had some soup", "Nothing else is new"]
+    for said, value, words in (
+            ("I was at the office for four hours", "2026-10-20T16:00", "at ... four"),
+            ("I was at the office for four hours", "2026-10-20T16:00", "at four"),
+            ("Look at this. We sold five.", "2026-10-20T17:00", "at five"),
+            ("The plumber comes at 5. Tomorrow the dentist.", "2026-10-21T05:00", "at 5 ... tomorrow"),
+            ("The plumber comes at four! Tomorrow the dentist.", "2026-10-21T16:00", "at four … tomorrow"),
+            ("El fontanero viene a las cinco. Mañana el dentista.", "2026-10-21T17:00", "a las cinco … mañana"),
+            (["The plumber comes at 5.", "Tomorrow the dentist."], "2026-10-21T17:00", "at 5 … tomorrow"),
+            (["The plumber comes at 5.", "I had some soup", "Tomorrow the dentist."], "2026-10-21T17:00", "at 5 … tomorrow"),
+            (["The plumber comes at 5:30.", *between, "Tomorrow the dentist."], "2026-10-21T17:30", "at 5:30 … tomorrow"),
+            ("Mind the 5. Mark is here at 5. Tomorrow the dentist.", "2026-10-21T17:00", "at 5 … tomorrow"),
+            (["Dentist is 29.12", *between, "Also call the plumber at 9:00"], "2026-12-29", "29.12"),
+            (["Dentist is 29.12", *between, "I may call the plumber"], "2026-12-29", "29.12"),
+            ("明天不行。下午3点见", "2026-10-21T15:00", "明天 3点"),
+            ("明天不行，我13点见他", "2026-10-21T03:00", "3点"),
+            ("I need about 100 photos from Sam", "2026-10-21T10:00", "10"),
+            (["Look at 100 photos", *between, "Also call the plumber"], "2026-10-21T10:00", "at 10"),
+            (["Look at 100 photos", *between, "Also call the plumber tomorrow"], "2026-10-21T10:00", "at 10"),
+            (["Dentist is 29.12", *between, "Also call the plumber"], "2026-12-29", "29.12"),
+            (["Dentist is 29.12", *between, "Also call the plumber on Monday"], "2026-12-29", "29.12"),
+            ("Call the dentist at some point", "2026-10-21", "at"), ("Call the dentist", "2026-02-31", "tomorrow")):
+        assert due(said, value, words) == "", (said, words)
+    # Hermes naming the day doesn't make the user's earlier time the item's.
+    chunk = [_row(1, "user", "The plumber comes at 5.", DAY + 60), _row(2, "user", "The dentist?", DAY + 70),
+             _row(3, "assistant", "Tomorrow.", DAY + 80)]
+    item = {"kind": "commitment", "text": "x", "evidence": "The dentist?", "due": "2026-10-21T17:00", "due_words": "at 5 … tomorrow"}
+    assert memory.extract(FakeModel({"items": [item]}), chunk, UTC)[0][0]["due"] == ""
+    # What was said for it stays.
+    for said, value, words in (
+            ("Tomorrow we have the dentist at four.", "2026-10-21T16:00", "tomorrow at four"),
+            ("Tomorrow we have the dentist at about four.", "2026-10-21T16:00", "tomorrow at four"),
+            ("Tomorrow we have the dentist. At four.", "2026-10-21T16:00", "tomorrow at four"),
+            ("Tomorrow we see Dr. Smith at four.", "2026-10-21T16:00", "tomorrow at four"),
+            ("The dentist is at 4 p.m. on Wednesday.", "2026-10-21T16:00", "at 4 p.m. … Wednesday"),
+            ("The dentist is tomorrow. It starts at 5.", "2026-10-21T17:00", "tomorrow … at 5"),
+            ("Am 5. Dezember haben wir um 8 den Zahnarzt", "2026-12-05T08:00", "am 5. Dezember um 8"),
+            ("Mañana tenemos dentista a las cuatro", "2026-10-21T16:00", "mañana a las cuatro"),
+            ("Sutra imamo zubara u četiri", "2026-10-21T16:00", "sutra u četiri"),
+            ("Hoy tengo dentista a las dos", "2026-10-20T14:00", "a las dos"),
+            ("Heute um elf zum Zahnarzt", "2026-10-20T11:00", "um elf"),
+            ("Sutra idem u pet", "2026-10-21T17:00", "sutra … u pet"),
+            ("At four I went shopping. Tomorrow we have the dentist at four.", "2026-10-21T16:00", "tomorrow … at four"),
+            ("At four I went shopping. Tomorrow we have the dentist at about four.", "2026-10-21T16:00", "tomorrow … at four"),
+            ("Send the report by the end of day", "2026-10-20", "end of day"),
+            ("We fly to Rome in May", "2027-05-01", "in May"),
+            ("The party is on the 23rd. That's Friday.", "2026-10-23", "the 23rd … Friday"),
+            ("Il dentista è il 5. febbraio alle 8", "2027-02-05T08:00", "5. febbraio … alle 8"),
+            ("Tannlegen er 5. des klokka 8", "2026-12-05T08:00", "5. des … klokka 8"),
+            ("The party is on the 23. That's Friday.", "2026-10-23", "the 23 … Friday"),
+            ("Mañana tenemos dentista a las tres", "2026-10-21T15:00", "mañana … a las tres"),
+            ("明天看牙医。下午3点。", "2026-10-21T15:00", "明天下午3点"),
+            ("내일은 치과에 가야 해요", "2026-10-21", "내일"),
+            (["No, it's 29.12 u pola 9 ujutro", *between, "Idem sam u utorak"], "2026-12-29T08:30",
+             "29.12 u pola 9 ujutro"),
+            (["The dentist is 29.12 at 8:30", *between, "I'm going alone on Tuesday"], "2026-12-29T08:30",
+             "29.12 at 8:30")):
+        assert due(said, value, words) == value, (said, words)
 
 
 def test_a_day_named_in_another_language_is_heard_too():
