@@ -2,51 +2,43 @@
 name="temp" tool="mcp__weather__now" args={{city: "Boston"}} path="current.temp"
 start={72} />`` in a ``ui`` block (card_markup).
 
-The card draws at once with ``start``; the host runs the tool meanwhile and
-Conduit, told the card is ``waiting``, asks for it again until it's filled. The
-card itself never reaches a tool or the network: a call is written out whole by
-the model, never made from what the user typed or the card's state, and only
-tools that change nothing run (``refusal``), as tool calls every guard sees
-(tool_dispatch).
+The card draws with ``start`` while the reply streams. As the reply ends, before
+Hermes keeps it, each call runs as a call of that chat's turn (tool_dispatch), so
+every guard and the chat's own rules see it (the coordinator's policy, a guest's,
+Pulse's), and what came back is written into the tag as ``got``: the reply itself
+holds what the card showed, in every Conduit, for as long as the chat does, and
+Hermes reads it there at the next turn. A call that takes longer than ``WAIT_S``
+leaves the card as it starts.
 
-An answer is kept, so a chat opened again shows what it showed. One of the
-phone's own data (the calendar, contacts, health) stays in memory for a while
-and is read again after that, so no second copy of it outlives what the user
-shares. The least lately kept go past ``MAX_KEPT``.
+The card itself never reaches a tool or the network: a call is written out whole
+by the model, never made from what the user typed or the card's state, and only
+tools that change nothing run (``refusal``).
 """
 
 from __future__ import annotations
 
 import contextvars
-import hashlib
 import json
 import logging
-import os
 import re
-import tempfile
 import threading
 import time
-from pathlib import Path
 from typing import Any, NamedTuple
-
-from hermes_constants import get_hermes_home
 
 from . import pulse_tools, tool_dispatch
 
 logger = logging.getLogger(__name__)
 
-# A Conduit that asks again for a card still being filled says this.
+# A Conduit that never sets a filled value back to one saved before says this.
 FEATURE = "card-data"
-FOLDER = "conduit-card-data"
 MAX_ARGS = 4000
 MAX_PATH = 200
 MAX_ANSWER = 256 * 1024
-MAX_KEPT = 300
-AT_ONCE = 4
-# A call that failed isn't run again for this long.
-FAILED_S = 600.0
-# How long an answer with the phone's own data is good for.
-PRIVATE_S = 600.0
+# How many calls one reply's cards make, and how long its end waits for them.
+MAX_CALLS = 8
+WAIT_S = 8.0
+# The runtime's caps on state values (cards/runtime.js).
+MAX_TEXT, MAX_TEXTS, MAX_TEXTS_ITEM, MAX_NUMBERS = 500, 100, 200, 200
 
 # What each of the plugin's and Hermes' own tools may be asked, none of which
 # changes anything (pulse_tools.ALLOWED says why for the ones it lists). Where
@@ -56,21 +48,13 @@ READS: dict[str, frozenset] = {
                                                             "web_search")},
     "conduit_health": frozenset({"overview", "daily", "hourly", "sleep", "workouts"}),
 }
-_PRIVATE = frozenset({"conduit_calendar", "conduit_contacts", "conduit_health"})
 _PART = re.compile(r"([^.\[\]]+)|\[(\d*)\]")
-
-_lock = threading.Lock()
-_running: set[str] = set()
-_memory: dict[str, dict[str, Any]] = {}
 
 
 class Answer(NamedTuple):
-    """What there is of a call's answer: ``value`` when it's here, else
-    ``error`` when it failed, else ``waiting`` while it's on its way."""
+    """What a call came back with: ``value``, or ``error`` when it failed."""
     value: Any = None
     error: str = ""
-    waiting: bool = False
-
 
 
 def refusal(tool: Any, args: Any) -> str | None:
@@ -114,109 +98,47 @@ def _reads_only(tool: str) -> bool:
         return False
 
 
-def _key(tool: str, args: dict[str, Any]) -> str:
-    asked = json.dumps([tool, args], sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(asked.encode("utf-8", "replace")).hexdigest()[:32]
-
-
-def _path(key: str) -> Path:
-    return Path(get_hermes_home()) / FOLDER / f"{key}.json"
-
-
-def kept(tool: str, args: dict[str, Any]) -> Answer:
-    """What's known of a call's answer, without running anything."""
-    path = _path(_key(tool, args))
-    now = time.time()
-    with _lock:
-        entry = _memory.get(str(path))
-    if entry is None:
+def run(calls: list[tuple[str, dict[str, Any]]], session_id: Any = None, turn_id: Any = None) -> list[Answer]:
+    """What each call answered, side by side, as calls of this chat's turn:
+    one still running after ``WAIT_S`` is given up on."""
+    answers = [Answer(error=f"a reply's cards make at most {MAX_CALLS} calls")] * len(calls)
+    threads = []
+    for index, (tool, args) in enumerate(calls[:MAX_CALLS]):
+        answers[index] = Answer(error="it took too long")
+        thread = threading.Thread(target=contextvars.copy_context().run, name="conduit-card-data", daemon=True,
+                                  args=(_run, tool, args, session_id, turn_id, answers, index))
         try:
-            entry = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            entry = None
-    if not isinstance(entry, dict) or not isinstance(entry.get("at"), (int, float)):
-        return Answer(waiting=True)
-    age = now - entry["at"]
-    if "value" not in entry:
-        return Answer(error=str(entry.get("error") or "it failed")) if 0 <= age < FAILED_S else Answer(waiting=True)
-    if tool in _PRIVATE and not 0 <= age < PRIVATE_S:
-        return Answer(waiting=True)
-    return Answer(entry["value"])
+            thread.start()
+        except RuntimeError:  # no thread to be had just now
+            answers[index] = Answer(error="it failed")
+            continue
+        threads.append(thread)
+    until = time.monotonic() + WAIT_S
+    for thread in threads:
+        thread.join(max(0.0, until - time.monotonic()))
+    return list(answers)
 
 
-def wanted(tool: str, args: dict[str, Any]) -> Answer:
-    """``kept``, and starts the call when there's nothing yet. Past
-    ``AT_ONCE`` running, one waits for the next time its card is asked for."""
-    answer = kept(tool, args)
-    if not answer.waiting:
-        return answer
-    path = _path(_key(tool, args))
-    with _lock:
-        if str(path) in _running or len(_running) >= AT_ONCE:
-            return answer
-        _running.add(str(path))
-        # Run in the profile this request is for.
-        context = contextvars.copy_context()
-        try:
-            threading.Thread(target=context.run, args=(_run, tool, dict(args), path), name="conduit-card-data",
-                             daemon=True).start()
-        except RuntimeError:  # no thread to be had just now: the next ask tries again
-            _running.discard(str(path))
-    return answer
-
-
-def _run(tool: str, args: dict[str, Any], path: Path) -> None:
-    entry: dict[str, Any] = {"error": "it failed"}
+def _run(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any, answers: list[Answer], index: int) -> None:
     try:
-        entry = _asked(tool, args)
+        answers[index] = _asked(tool, args, session_id, turn_id)
     except Exception:  # noqa: BLE001 — the card keeps the value it starts with
         logger.info("conduit_push: a card's %s call failed", tool, exc_info=True)
-    finally:
-        try:
-            _keep(tool, path, {**entry, "at": time.time()})
-        finally:
-            with _lock:
-                _running.discard(str(path))
+        answers[index] = Answer(error="it failed")
 
 
-def _asked(tool: str, args: dict[str, Any]) -> dict[str, Any]:
-    result = tool_dispatch.run(tool, args, own_rules=False)
+def _asked(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any) -> Answer:
+    result = tool_dispatch.run(tool, args, session_id=session_id, turn_id=turn_id)
     if isinstance(result, str):
         if len(result) > MAX_ANSWER:
-            return {"error": "its answer is too long for a card"}
+            return Answer(error="its answer is too long for a card")
         try:
             result = json.loads(result)
         except ValueError:
-            return {"value": result}
+            return Answer(result)
     if isinstance(result, dict) and (result.get("error") or result.get("success") is False or "_multimodal" in result):
-        return {"error": str(result.get("error") or "it failed")[:300]}
-    return {"value": result}
-
-
-def _keep(tool: str, path: Path, entry: dict[str, Any]) -> None:
-    if tool in _PRIVATE:
-        with _lock:
-            _memory[str(path)] = entry
-            for old in [key for key, each in _memory.items() if entry["at"] - each["at"] >= PRIVATE_S]:
-                del _memory[old]
-        return
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".part")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as file:
-            json.dump(entry, file, ensure_ascii=False)
-        os.replace(name, path)
-    except BaseException:
-        Path(name).unlink(missing_ok=True)
-        raise
-    files = []
-    for file in path.parent.glob("*.json"):
-        try:
-            files.append((file.stat().st_mtime, file))
-        except OSError:
-            continue
-    for _, old in sorted(files, key=lambda each: each[0], reverse=True)[MAX_KEPT:]:
-        old.unlink(missing_ok=True)
+        return Answer(error=str(result.get("error") or "it failed")[:300])
+    return Answer(result)
 
 
 # --- What of an answer goes in the card -----------------------------------------
@@ -294,10 +216,13 @@ def as_kind(kind: str, value: Any) -> Any:
     if kind == "text":
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
             return None
-        return str(value)
+        return str(value)[:MAX_TEXT]
     if kind == "on":
         return value if isinstance(value, bool) else None
     if not isinstance(value, list):
         return None
-    found = [as_kind(kind[:-1], each) for each in value]
-    return None if any(each is None for each in found) else found
+    many, longest = (MAX_NUMBERS, None) if kind == "numbers" else (MAX_TEXTS, MAX_TEXTS_ITEM)
+    found = [as_kind(kind[:-1], each) for each in value[:many]]
+    if any(each is None for each in found):
+        return None
+    return found if longest is None else [each[:longest] for each in found]

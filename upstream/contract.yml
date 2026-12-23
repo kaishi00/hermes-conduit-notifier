@@ -251,7 +251,8 @@ notes:
     is_safe_url and tools.website_policy's check_website_access. Without one of them nothing is fetched and
     the picture's place in the card stays empty.
   card data: >-
-    card_data.py fills a card's values from a tool's answer through tool_dispatch. An MCP tool runs only when
+    card_data.py fills a card's values from a tool's answer through tool_dispatch, and __init__'s
+    transform_llm_output writes them into the reply, which Hermes then stores and sends as the final text. An MCP tool runs only when
     its own server marks it read-only, read from tools.mcp_tool's _mcp_tool_server_names and
     _tool_read_only_hints (what Hermes' trust gate reads). Where those are gone, no MCP tool runs and the
     card keeps the values it starts with.

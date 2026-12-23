@@ -3,65 +3,108 @@
 import json
 import sys
 import threading
-import time
 import types
 
-import pytest
-
 from test_card_markup import BASE, _card, _items, api, card_markup, http, tool  # noqa: F401 — http is a fixture
+from test_desktop_boards import _plugin
 
 data = card_markup.card_data
 SEARCH = '<Data name="top" tool="web_search" args={{query: "bagels", limit: 3}} path="data.web[0].title" start="Looking" />'
 
 
-@pytest.fixture(autouse=True)
-def home(tmp_path, monkeypatch):
-    monkeypatch.setattr(data, "get_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(data, "_running", set())
-    monkeypatch.setattr(data, "_memory", {})
-    return tmp_path
-
-
-def _wait():
-    for thread in threading.enumerate():
-        if thread.name == "conduit-card-data":
-            thread.join(5)
+MARKUP = f'<Card title="Bagels">\n{SEARCH}\n<Metric label="Top" value={{top}} />\n</Card>'
+REPLY = f"Here:\n\n```ui\n{MARKUP}\n```\nEnjoy."
 
 
 def _answers(monkeypatch, answer, module=data):
     asked = []
 
-    def run(name, args, **rules):
-        asked.append((name, args, rules))
-        if isinstance(answer, Exception):
-            raise answer
-        return answer if isinstance(answer, str) else json.dumps(answer)
+    def run(name, args, **ids):
+        asked.append((name, args, ids))
+        given = answer(args) if callable(answer) else answer
+        if isinstance(given, Exception):
+            raise given
+        return given if isinstance(given, str) else json.dumps(given)
 
     monkeypatch.setattr(module.tool_dispatch, "run", run)
     return asked
 
 
-def test_a_card_draws_at_its_start_and_is_filled_when_the_answer_is_here(home, http, monkeypatch):
-    module = api.core._plugin_package_module("card_data")
-    monkeypatch.setattr(module, "get_hermes_home", lambda: home)
-    asked = _answers(monkeypatch, {"data": {"web": [{"title": "Best bagels"}]}}, module)
-    markup = f"<Card>{SEARCH}<Metric label=\"Top\" value={{top}} /></Card>"
-    ask = lambda: http.post(f"{BASE}/boards/ui", json={"blocks": [{"markup": markup, "final": True}]}).json()["cards"][0]
-    first = ask()
-    assert first["waiting"] is True and first["filled"] == ["top"]
-    assert first["card"]["state"] == [{"name": "top", "text": "Looking"}]
-    _wait()
-    then = ask()
-    assert "waiting" not in then and then["filled"] == ["top"]
-    assert then["card"]["state"] == [{"name": "top", "text": "Best bagels"}]
-    assert _items(then["card"])[0]["value"] == "Best bagels" and "Best bagels" in then["markdown"]
-    assert asked == [("web_search", {"query": "bagels", "limit": 3}, {"own_rules": False})], "asked once, and kept"
+def _filled(text=REPLY):
+    return card_markup.fill(text, lambda calls: data.run(calls, "s1", "t1"))
 
 
-def test_reading_a_card_asks_nothing(monkeypatch):
+def test_a_reply_keeps_what_its_card_was_filled_with(http, monkeypatch):
+    asked = _answers(monkeypatch, {"data": {"web": [{"title": "Best `bagels` </Card>"}]}})
+    reply = _filled()
+    assert asked == [("web_search", {"query": "bagels", "limit": 3}, {"session_id": "s1", "turn_id": "t1"})], \
+        "a call of this chat's turn, under its rules"
+    assert reply.startswith("Here:\n\n```ui\n<Card") and reply.endswith("</Card>\n```\nEnjoy.")
+    ask = lambda markup: http.post(f"{BASE}/boards/ui", json={"blocks": [{"markup": markup, "final": True}]}).json()["cards"][0]
+    before, after = ask(MARKUP), ask(card_markup.blocks(reply)[0].markup)
+    assert before["filled"] == after["filled"] == ["top"], "the state saved for the card never sets it back"
+    assert before["card"]["state"] == [{"name": "top", "text": "Looking"}]
+    assert after["card"]["state"] == [{"name": "top", "text": "Best `bagels` </Card>"}]
+    assert len(asked) == 1, "drawing a card asks nothing"
+
+
+def test_every_kind_of_value_goes_in_and_a_got_the_model_wrote_doesnt_stay(monkeypatch):
+    answer = {"n": -4.5, "t": 'a "b"\n{c} \U0001F96F &amp;', "on": True, "ns": [1, 2.5], "ts": ["x, y", "]"], "e": []}
+    starts = {"n": "{0}", "t": '"-"', "on": "{false}", "ns": "{[0]}", "ts": '{["-"]}'}
+    _answers(monkeypatch, answer)
+    tags = "".join(f'<Data name="{name}" got={{9}} tool="web_search" path="{name}" start={start} />'
+                   for name, start in starts.items())
+    reply = _filled(f"```ui\n{tags}<Text>Hi</Text>\n```")
+    card = card_markup.compile_card(card_markup.blocks(reply)[0].markup)
+    assert [next(value for key, value in entry.items() if key != "name") for entry in card["state"]] == \
+        [answer[name].replace("\n", " ") if name == "t" else answer[name] for name in starts]
+
+
+def test_two_cards_keep_their_own_answers(monkeypatch):
+    temps = iter((41, 72))
+    _answers(monkeypatch, lambda args: {"temp": next(temps)})
+    text = '```ui\n<Data name="t" tool="web_search" args={{query: "x"}} path="temp" start={0} /><Text>{t}</Text>\n```'
+    first, second = _filled(text), _filled(text)
+    assert "got={41}" in first and "got={72}" in second
+
+
+def test_a_reply_that_asks_nothing_is_left_alone(monkeypatch):
     asked = _answers(monkeypatch, {})
-    card, problems = _card(SEARCH + "<Text>{top}</Text>")
-    assert card["state"] == [{"name": "top", "text": "Looking"}] and problems == [] and asked == []
+    for text in ("Plain.", "```ui\n<Text>Hi</Text>\n```", f"```html\n{MARKUP}\n```", f"```ui\n{MARKUP}",
+                 '```ui\n<Data name="x" tool="terminal" start={0} /><Text>{x}</Text>\n```'):
+        assert _filled(text) is None, text
+    assert asked == []
+
+
+def test_a_slow_call_leaves_the_card_as_it_starts(monkeypatch):
+    go = threading.Event()
+    _answers(monkeypatch, lambda args: go.wait(5) and {})
+    monkeypatch.setattr(data, "WAIT_S", 0.05)
+    try:
+        reply = _filled()
+    finally:
+        go.set()
+    note = card_markup.problems_note([{"role": "assistant", "content": reply}])
+    assert "it took too long, so top stays as it starts" in note
+
+
+def test_a_turn_fills_its_reply_only_where_conduit_shows_it(tmp_path, monkeypatch):
+    plugin = _plugin()
+    from conduit_push import card_data
+
+    has = set()
+    asked = _answers(monkeypatch, {"data": {"web": [{"title": "Best"}]}}, card_data)
+    monkeypatch.setattr(plugin, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(plugin, "_in_room_with_others", lambda session_id, platform=None: False)
+    monkeypatch.setattr(plugin, "_is_child", lambda session_id: False)
+    monkeypatch.setattr(plugin.PresentStore, "has_feature_everywhere", lambda self, feature: feature in has)
+    end = lambda: plugin._transform_llm_output(response_text=REPLY, session_id="s1", turn_id="t1", platform="api_server")
+    assert end() is None and asked == []
+    has.add(card_data.FEATURE)
+    assert 'got={"Best"}' in end()
+    assert asked[0][2] == {"session_id": "s1", "turn_id": "t1"}
+    monkeypatch.setattr(plugin, "_is_child", lambda session_id: True)
+    assert end() is None and len(asked) == 1
 
 
 def test_only_what_changes_nothing_can_be_asked():
@@ -124,54 +167,24 @@ def test_a_value_is_found_where_the_model_saw_it():
     assert data.find({"result": "72"}, "", "number") == 72
 
 
+def test_a_long_value_is_cut_as_the_card_holds_it():
+    assert len(data.as_kind("text", "x" * 900)) == data.MAX_TEXT
+    assert len(data.as_kind("numbers", list(range(900)))) == data.MAX_NUMBERS
+    assert data.as_kind("texts", ["x" * 900] * 101) == ["x" * data.MAX_TEXTS_ITEM] * data.MAX_TEXTS
+
+
 def test_what_went_wrong_is_told_at_the_next_turn(monkeypatch):
-    _answers(monkeypatch, {"data": {"web": []}})
-    data.wanted("web_search", {"query": "bagels", "limit": 3})
-    _wait()
-    note = card_markup.problems_note([{"role": "assistant", "content": f"```ui\n{SEARCH}<Text>{{top}}</Text>\n```"}])
-    assert "data.web[0].title" in note and "stays as it starts" in note
+    for answer, said in (({"data": {"web": []}}, "data.web[0].title"), ({"error": "no `key`"}, "no `key`"),
+                         (RuntimeError("boom"), "it failed"), ("x" * (data.MAX_ANSWER + 1), "too long")):
+        _answers(monkeypatch, answer)
+        note = card_markup.problems_note([{"role": "assistant", "content": _filled()}])
+        assert said in note and "top stays as it starts" in note
 
 
-def test_a_call_that_failed_isnt_run_again_for_a_while(home, monkeypatch):
-    asked = _answers(monkeypatch, {"error": "no key"})
-    args = {"query": "bagels"}
-    assert data.wanted("web_search", args).waiting
-    _wait()
-    assert data.wanted("web_search", args) == data.Answer(error="no key") and len(asked) == 1
-    asked = _answers(monkeypatch, RuntimeError("boom"))
-    monkeypatch.setattr(data, "FAILED_S", 0.0)
-    assert data.wanted("web_search", args).waiting
-    _wait()
-    assert len(asked) == 1 and not data._running
-
-
-def test_the_phones_own_data_is_never_written_down(home, monkeypatch):
-    asked = _answers(monkeypatch, {"events": 3})
-    args = {"action": "events"}
-    data.wanted("conduit_calendar", args)
-    _wait()
-    assert data.kept("conduit_calendar", args) == data.Answer({"events": 3})
-    assert not list(home.rglob("*.json"))
-    now = time.time()
-    monkeypatch.setattr(data.time, "time", lambda: now + data.PRIVATE_S + 1)
-    assert data.wanted("conduit_calendar", args).waiting, "read again after a while"
-    _wait()
-    assert len(asked) == 2
-
-
-def test_only_a_few_calls_run_at_once_and_the_oldest_answers_go(home, monkeypatch):
-    go = threading.Event()
-    monkeypatch.setattr(data.tool_dispatch, "run", lambda name, args, **_: go.wait(5) and json.dumps(args))
-    for number in range(data.AT_ONCE + 1):
-        assert data.wanted("web_search", {"query": str(number)}).waiting
-    assert len(data._running) == data.AT_ONCE
-    go.set()
-    _wait()
-    assert data.kept("web_search", {"query": str(data.AT_ONCE)}).waiting, "left for the next ask"
-    monkeypatch.setattr(data, "MAX_KEPT", 2)
-    data.wanted("web_search", {"query": str(data.AT_ONCE)})
-    _wait()
-    assert len(list((home / data.FOLDER).iterdir())) == 2
+def test_a_replys_cards_make_only_so_many_calls(monkeypatch):
+    asked = _answers(monkeypatch, {})
+    answers = data.run([("web_search", {"query": str(number)}) for number in range(data.MAX_CALLS + 1)])
+    assert len(asked) == data.MAX_CALLS and "at most" in answers[-1].error and answers[0] == data.Answer({})
 
 
 def test_a_card_asks_only_so_much():

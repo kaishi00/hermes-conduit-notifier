@@ -312,12 +312,13 @@ PICTURES_RULE = ("[In a ui block, <Image query=\"sesame bagel\" /> draws a pictu
                  f"{card_markup.MAX_PICTURES} a card, where a picture helps.]")
 
 
-# With a Conduit that asks again for a card still being filled (card_data).
+# With a Conduit that knows which of a card's values a tool's answer gave (card_data).
 DATA_RULE = ("[In a ui block, <Data name=\"temp\" tool=\"mcp__weather__now\" args={{city: \"Boston\"}} "
-             "path=\"current.temp\" start={72} /> is a state value Conduit fills from a tool's answer while the card "
-             "is already up. path is where it sits in that answer (hours[].temp for a list of them), start is what it "
-             "is until then and sets its type, and args is written out, never worked out from the state. Use it for a "
-             "tool whose answer you know the shape of. It takes only tools that change nothing: "
+             "path=\"current.temp\" start={72} /> is a state value filled from a tool's answer as your reply ends, the "
+             "card already up. path is where it sits in that answer (hours[].temp for a list of them), start is what it "
+             "is until then and sets its type, and args is written out, never worked out from the state. What came "
+             "back is written into the tag as got: never write that yourself. Use it for a tool whose answer you know "
+             "the shape of. It takes only tools that change nothing: "
              f"{', '.join(card_data.READS)} (their read actions) and MCP tools marked read-only. At most "
              f"{card_markup.MAX_DATA} values from {card_markup.MAX_CALLS} calls a card.]")
 

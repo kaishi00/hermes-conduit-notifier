@@ -3216,6 +3216,8 @@ def _transform_llm_output(**kwargs: Any) -> str | None:
     if not _in_room_with_others(session_id, kwargs.get("platform")):
         rescued = _rescued_shows(reply, session_id, kwargs.get("turn_id"))
         reply = rescued if rescued is not None else reply
+        filled = _filled_cards(reply, session_id, kwargs.get("turn_id"))
+        reply = filled if filled is not None else reply
         lined = _pulse_lined(reply, session_id, kwargs.get("turn_id"), kwargs.get("platform"))
         reply = lined if lined is not None else reply
         return reply if reply != text else None
@@ -3294,6 +3296,23 @@ def _rescued_shows(text: str, session_id: str, turn_id: Any = None) -> str | Non
         at = leak.end
     pieces.append(text[at:])
     return "".join(pieces).strip()
+
+
+def _filled_cards(text: str, session_id: str, turn_id: Any = None) -> str | None:
+    """The reply with what its cards' Data tags came back with written into
+    them (card_data); None when they ask nothing. Each runs as a real call of
+    this turn, so a guard or this chat's own rules may refuse it, as above."""
+    if "<data" not in text.lower() or forks.inside() or _is_child(session_id) or _is_room_turn(session_id):
+        return None
+    try:
+        from . import card_data, card_markup
+
+        if not PresentStore(get_hermes_home()).has_feature_everywhere(card_data.FEATURE):
+            return None
+        return card_markup.fill(text, lambda calls: card_data.run(calls, session_id, turn_id))
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't fill a reply's cards", exc_info=True)
+        return None
 
 
 def _shown_in_place(args: dict, session_id: str, written: str, turn_id: Any = None) -> str:

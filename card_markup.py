@@ -37,6 +37,7 @@ turn (``problems_note``, from the pre_llm_call hook).
 from __future__ import annotations
 
 import html
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, NamedTuple
@@ -76,6 +77,7 @@ class Node:
     attrs: dict[str, Any] = field(default_factory=dict)
     children: list[Any] = field(default_factory=list)
     closed: bool = False
+    at: int = 0  # just past its name, where fill writes what a call came back with
 
 
 class Block(NamedTuple):
@@ -313,10 +315,10 @@ def _read(text: str, final: bool, problems: list[str]) -> Node:
             elif char == "<" and at + 1 == len(text):
                 raise _Cut
             elif char == "<" and _NAME.match(text, at + 1):
-                where = line_of(at)
+                where, past = line_of(at), _NAME.match(text, at + 1).end()  # type: ignore[union-attr]
                 name, attrs, alone, at = _tag(text, at)
                 alone = alone or _key(name) in _EMPTY
-                node = Node(_key(name), name, where, attrs, closed=alone)
+                node = Node(_key(name), name, where, attrs, closed=alone, at=past)
                 stack[-1].children.append(node)
                 if alone:
                     continue
@@ -538,7 +540,32 @@ def as_text(value: Any) -> str | None:
 
 _KINDS_SAID = {"number": "number", "text": "text", "on": "true or false", "numbers": "list of numbers",
                "texts": "list of texts"}
-Asks = Callable[[str, "dict[str, Any]"], card_data.Answer]
+
+
+class Fills:
+    """The calls a reply's Data tags make (``fill``): asked for on the first
+    reading, and on the second written down where each tag takes its answer."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.answers: list[card_data.Answer] | None = None
+        self.written: list[tuple[int, str]] = []
+
+    def take(self, node: Node, tool: str, args: dict[str, Any], path: str, kind: str) -> None:
+        if self.answers is None:
+            if (tool, args) not in self.calls:
+                self.calls.append((tool, args))
+            return
+        answer = self.answers[self.calls.index((tool, args))]
+        value = None if answer.error else card_data.find(answer.value, path, kind)
+        error = answer.error or (f"there's no {_KINDS_SAID[kind]} at \"{path}\" in {tool}'s answer" if value is None else "")
+        said = {"error": error} if error else value
+        # Nothing in it ends the tag, its braces or the block around it.
+        text = json.dumps(said, ensure_ascii=False)
+        for mark in "<>`&":
+            text = text.replace(mark, f"\\u{ord(mark):04x}")
+        self.written.append((node.at, f" got={{{text}}}"))
+
 
 
 def _kind(value: Any) -> str | None:
@@ -558,9 +585,9 @@ def _kind(value: Any) -> str | None:
 
 
 class _Compiler:
-    def __init__(self, problems: list[str], pictures: Callable[[str], str], data: Asks):
+    def __init__(self, problems: list[str], pictures: Callable[[str], str], fills: Fills | None):
         self.problems = problems
-        self.data = data
+        self.fills = fills
         self.filled: list[str] = []
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.pictures = pictures
@@ -632,19 +659,17 @@ class _Compiler:
             self.note(node, f"{wrong}, so {name} stays as it starts")
             return
         self.filled.append(name)
-        answer = self.data(tool, args)
-        if answer.waiting:
+        if self.fills is not None:
+            self.fills.take(node, tool, args, path, kind)
+        got = given.get("got")
+        failed = _object(got.source) if isinstance(got, Expr) else None
+        if failed is not None:
+            self.note(node, f"{str(failed.get('error') or 'it failed')[:300]}, so {name} stays as it starts")
             return
-        if answer.error:
-            self.note(node, f"{tool} answered: {answer.error}. {name} stays as it starts")
-            return
-        value = card_data.find(answer.value, path, kind)
-        if value is None:
-            self.note(node, f"there's no {_KINDS_SAID[kind]} at \"{path}\" in {tool}'s answer, so {name} stays as "
-                            "it starts")
-            return
-        self.state[-1][kind] = value
-        self.starts[name] = value
+        value = card_data.as_kind(kind, got)
+        if value is not None:
+            self.state[-1][kind] = value
+            self.starts[name] = value
 
     # An element's values.
 
@@ -1064,25 +1089,25 @@ _PLACE = re.compile(r"^cards\[0\](?:\.sections\[(\d+)\](?:\.items\[(\d+)\])?)?")
 
 
 def compile_card(markup: Any, final: bool = True, problems: list[str] | None = None,
-                 pictures: Callable[[str], str] | None = None, data: Asks | None = None,
-                 filled: list[str] | None = None) -> dict[str, Any] | None:
+                 pictures: Callable[[str], str] | None = None, filled: list[str] | None = None,
+                 fills: Fills | None = None) -> dict[str, Any] | None:
     """The card a block's markup writes, normalized as conduit_show's are, or
     None while (or when) there's nothing to draw. ``problems`` gets what was
     left out, by the line of the block it's on. ``pictures`` says where the
     picture for a query is: card_pictures.wanted where the card is drawn, so
-    it's found; reading the card alone finds nothing. ``data`` answers a
-    call a Data tag makes the same way (card_data.wanted, else what's kept),
-    and ``filled`` gets the names of the state values those tags fill."""
+    it's found; reading the card alone finds nothing. ``filled`` gets the
+    names of the state values a tool's answer fills, and ``fills`` the calls
+    that takes (``fill``)."""
     said: list[str] = []
     try:
-        return _compiled(markup, final, said, pictures or card_pictures.url_for, data or card_data.kept, filled)
+        return _compiled(markup, final, said, pictures or card_pictures.url_for, filled, fills)
     finally:
         if problems is not None:
             problems.extend(dict.fromkeys(said))
 
 
-def _compiled(markup: Any, final: bool, said: list[str], pictures: Callable[[str], str], data: Asks,
-              filled: list[str] | None) -> dict[str, Any] | None:
+def _compiled(markup: Any, final: bool, said: list[str], pictures: Callable[[str], str],
+              filled: list[str] | None, fills: Fills | None) -> dict[str, Any] | None:
     if not isinstance(markup, str):
         return None
     if len(markup) > MAX_MARKUP:
@@ -1096,7 +1121,7 @@ def _compiled(markup: Any, final: bool, said: list[str], pictures: Callable[[str
     top = Node("card", "Card", 1, dict(cards[0].attrs) if cards else {}, [
         node for node in root.children if not (isinstance(node, Node) and node.tag == "card" and node is not cards[0])],
         True)
-    compiler = _Compiler(said, pictures, data)
+    compiler = _Compiler(said, pictures, fills)
     compiler.setup(top)
     compiler.place(compiler.children(top))
     if not any(section["items"] for section in compiler.sections):
@@ -1147,6 +1172,29 @@ def markdown(card: dict[str, Any]) -> str:
     """The card as Markdown, at its starting values: what's read out, quoted
     or shown where it can't be drawn."""
     return card_schema.fallback_markdown([card])
+
+
+def fill(text: str, run: Callable[[list[tuple[str, dict[str, Any]]]], list[card_data.Answer]]) -> str | None:
+    """The reply with each Data tag's answer written into it (``got``), its
+    calls made by ``run``; None when its blocks ask nothing."""
+    fills = Fills()
+    found = [block for block in blocks(text) if block.closed]
+    for block in found:
+        compile_card(block.markup, True, fills=fills)
+    if not fills.calls:
+        return None
+    fills.answers = run(fills.calls)
+    pieces, at = [], 0
+    for block in found:
+        fills.written = []
+        compile_card(block.markup, True, fills=fills)
+        body = text.index(block.markup, block.start)
+        if len(block.markup) + sum(len(got) for _, got in fills.written) > MAX_MARKUP:
+            continue  # it would no longer draw
+        for place, got in sorted(fills.written):
+            pieces.extend((text[at:body + place], got))
+            at = body + place
+    return "".join((*pieces, text[at:]))
 
 
 def problems_note(history: Any) -> str | None:
