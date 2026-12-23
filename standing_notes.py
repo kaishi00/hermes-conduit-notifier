@@ -111,13 +111,14 @@ def never_told(_note: str, slot: Optional[str] = None) -> bool:
     return False
 
 
-def unless_told(note: Optional[str], told: Told) -> Optional[str]:
-    """*note*, or None while the chat already holds it."""
+def unless_told(note: Optional[str], told: Told, slot: Optional[str] = None) -> Optional[str]:
+    """*note*, or None while the chat already holds it. *slot* names the note's
+    kind when its versions differ within their first SLOT_CHARS characters."""
     if not note:
         return note
     try:
         # A whole note is told only as a block of its own, so one that shrank
         # to a prefix of its older copy is told again.
-        return None if getattr(told, "whole", told)(note) else note
+        return None if getattr(told, "whole", told)(note, slot=slot) else note
     except Exception:  # noqa: BLE001 — a note told twice is the safe side
         return note

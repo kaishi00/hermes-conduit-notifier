@@ -2857,7 +2857,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # Reviews this chat showed that still wait on a round or the user's marks (show_tool), by id.
         ("review", None if child else (lambda: _review_note(session_id))),
         # When to draw a board instead of writing it out (show_tool).
-        ("board", None if child else (lambda: standing_notes.unless_told(_board_rule(kwargs.get("platform"), session_id), told))),
+        ("board", None if child else (lambda: _untold_board_rule(kwargs.get("platform"), session_id, told))),
         # A call watch's run on an older prompt: how to reach the report (call_watches).
         ("watch_run", None if child else (lambda: _watch_run_note(session_id, kwargs.get("task_id")))),
         ("progress", None if child or forks.inside() else (lambda: standing_notes.unless_told(notify_tool.progress_note(), told))),
@@ -2992,6 +2992,10 @@ def _board_rule(platform: Any, session_id: str = "") -> str | None:
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: board rule failed", exc_info=True)
         return None
+
+
+def _untold_board_rule(platform: Any, session_id: str, told: standing_notes.Told) -> str | None:
+    return standing_notes.unless_told(_board_rule(platform, session_id), told, slot=show_tool.BOARD_RULE_SLOT)
 
 
 def _told(history: Any) -> standing_notes.Told:
