@@ -27,7 +27,8 @@ FEATURE = "card-pages"
 # What the user sets in the card, in the page's data: a list as POST /boards/card-state takes.
 STATE_KEY = "card-state"
 MAX_PROBLEMS = card_markup.MAX_PROBLEMS
-_MCP = re.compile(r"<data\b[^>]*\btool\s*=\s*\W{0,2}mcp_", re.IGNORECASE)
+# A live value from an MCP server, wherever its tag has the tool. One too many only looks for servers once more.
+_MCP = re.compile(r"\btool\s*=\s*\W{0,2}mcp_", re.IGNORECASE)
 
 
 def checked(markup: Any) -> tuple[dict[str, Any], list[str]]:
@@ -99,7 +100,9 @@ def refresh(store: PageStore, page_id: Any, max_age: float = 0) -> dict[str, Any
     markup, problems = card_markup.refill(shown["markup"], lambda calls: card_data.run(calls, own_rules=False))
     if markup != shown["markup"] or not problems:
         store.refill(page_id, shown["version"], shown["markup"], markup)
-    return {**read(store, page_id), "problems": problems}
+    now = read(store, page_id)
+    # A version published while the tools ran has its own values: these problems aren't about it.
+    return {**now, "problems": problems if now["version"] == shown["version"] else []}
 
 
 def as_html(title: str, markup: str) -> str:

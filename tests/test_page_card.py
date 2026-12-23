@@ -107,6 +107,15 @@ def test_a_tool_that_cant_be_asked_now_leaves_the_last_answer(http, asked):
     assert len(kept["problems"]) == 1 and "mcp__gone__now" in kept["problems"][0]
 
 
+def test_only_a_card_that_asks_an_mcp_server_looks_for_them(http, asked, monkeypatch):
+    looked = []
+    monkeypatch.setattr(_module("card_data"), "connect", lambda: looked.append(1))
+    _refresh(http, _keep(http, MARKUP.replace('name="top"', 'name="mcp_top"').replace("{top}", "{mcp_top}")))
+    assert looked == []
+    _refresh(http, _keep(http, MARKUP.replace('tool="web_search"', 'note="a > b" tool="mcp__gone__now"')))
+    assert looked == [1]
+
+
 def test_an_older_conduit_opens_a_card_page_as_its_words(http, asked):
     page = _keep(http, MARKUP.replace('label="Top"', 'label="A <b>"'))
     answer = http.get(f"{BASE}/pages/{page['id']}/html")

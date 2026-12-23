@@ -210,11 +210,10 @@ def _list(store: PageStore, args: dict, session_id: Any) -> str:
 
 
 def _read(store: PageStore, args: dict, session_id: Any) -> str:
-    meta = store.page(args.get("page_id"))
-    html, number = store.html(meta["id"], _version(args.get("version")))
-    return _answer(ok=True, id=meta["id"], title=meta["title"], description=meta["description"], version=number,
+    meta, source, entry = store.version(args.get("page_id"), _version(args.get("version")))
+    return _answer(ok=True, id=meta["id"], title=meta["title"], description=meta["description"], version=entry["n"],
                    current=meta["current"], versions=[entry["n"] for entry in meta["versions"]],
-                   **{meta["kind"]: html})
+                   **{meta["kind"]: source})
 
 
 def _data(store: PageStore, args: dict, session_id: Any) -> str:

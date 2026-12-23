@@ -75,7 +75,8 @@ For "compare NVDA, AAPL and MSFT this year" or "which of these laptops".
 
 1. `stats` with one number per option, each with a `spark` from the data you
    fetched and a `change`.
-2. `chart` (line for change over time, bar for one measure across options).
+2. `chart` (line for change over time, bar for one measure across options,
+   scatter for two measures of each).
 3. `table` with one row per option and the facts as columns, the same
    units in a column.
 4. `comparison` with pros and cons when there's a choice to make, one
@@ -89,7 +90,8 @@ For "read sales.csv and build me a dashboard" or "chart my open issues".
 
 1. Read the data with the tools you have (files, MCP servers, the web).
 2. `stats` for the three or four numbers that matter most.
-3. `chart` for the trend, `table` for the rows behind it (at most 50; say
+3. `chart` for the trend (`stacked` for parts of a total, `histogram` for a
+   spread, `heatmap` for days by hours), `table` for the rows behind it (at most 50; say
    in the reply how many there are and what you left out).
 4. `list` with `ranked: true` for top items.
 
@@ -170,7 +172,7 @@ options there instead.
 When no card type fits, build one: `type: "composed"` with `sections`, each
 a `column` (the default) or a `row` of up to six elements: `text` (role
 heading, body, caption or mono), `metric`, `badge`, `icon` (an SF Symbol
-name), `image`, `progress`, `divider`, `field` and `button`. Pick roles and
+name), `image`, `progress`, `divider`, `field`, `button`, `chart` and `table`. Pick roles and
 tones (neutral, accent, good, warning, bad); Conduit owns the fonts and
 colors. Mark a section `more: true` to fold detail until the card is opened.
 
@@ -245,6 +247,9 @@ so it answers on the device as they move it, with no message to you:
   (`on`) on the device; a `send` button's target can bind to state, so
   "Scale to 6 servings" goes as the user's message when they want you to
   carry on.
+- A `chart` or `table` element follows too: `{"to": "values", "expr":
+  "balance"}` (a list of numbers, or a list of them per series), `labels`
+  and a table's `rows`. Values and labels must come out the same length.
 - What the user leaves on the card is saved for every one of their
   devices, and you hear its values at the chat's next turn: give a card
   you'll show again a `live` name so it keeps them.
