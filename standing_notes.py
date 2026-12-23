@@ -20,7 +20,8 @@ Hermes that doesn't replay injected context stamps no ``api_content``, so it
 gets every note every turn, as before.
 
 A note's kind is its slot: the words every version of it opens with (by
-default its first SLOT_CHARS characters). Only the newest copy of a slot
+default its first SLOT_CHARS characters), or any other words they all hold
+that no other note does (show_tool.BOARD_RULE_SLOT). Only the newest copy of a slot
 counts, so a setting changed and changed back (Coordination: Ask, then Auto,
 then Ask again) is told again: the newest copy the chat holds is Auto's, and
 an older copy of Ask's further back proves nothing.
@@ -113,7 +114,8 @@ def never_told(_note: str, slot: Optional[str] = None) -> bool:
 
 def unless_told(note: Optional[str], told: Told, slot: Optional[str] = None) -> Optional[str]:
     """*note*, or None while the chat already holds it. *slot* names the note's
-    kind when its versions differ within their first SLOT_CHARS characters."""
+    kind when its versions differ within their first SLOT_CHARS characters: any
+    words all of them hold."""
     if not note:
         return note
     try:

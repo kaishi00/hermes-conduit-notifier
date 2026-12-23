@@ -4562,7 +4562,12 @@ the schema's `board` section.
   never data as an HTML `::preview` page. A Conduit that draws the HTML a
   reply writes (`reply-html` in its exchange: a page in a card, and
   `<details>`, `<mark>`, `<kbd>` and colored text) hears it may write HTML,
-  but only for a visual no card covers, never for data a card can show.
+  but only for a visual no card covers, never for data a card can show. A
+  profile with Conduit's Settings > Chat > Proactive boards on
+  (`display.conduit_proactive_boards: true`, off by default) hears another
+  rule: draw without being asked when a visual makes an answer clearly easier
+  to understand, an explanation's included, with a `mermaid` diagram in the
+  reply for an architecture or a workflow. A spoken turn keeps the first rule.
 - **Older Conduits.** A Conduit says `board-cards` in its exchange when it
   draws boards. Until every Conduit that draws cards does, the tool leaves
   the new kinds out, keeps the first four cards, drops `layout` and `next`,
