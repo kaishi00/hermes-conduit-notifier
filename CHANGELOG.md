@@ -15,6 +15,17 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.339.0 (2026-12-23)
+
+### Fixes
+
+- Hermes hears it when a chart's line is left out, a table's columns can't be read, or Hermes Desktop drew a simpler chart.
+
+### New and improved
+
+- A card in a reply can be saved as a picture, copied as text, and its tables and charts saved as CSV files, with the
+  values you set on it. Conduit needs an update to offer it.
+
 ## 0.338.0 (2026-12-23)
 
 ### Fixes
