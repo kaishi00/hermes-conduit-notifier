@@ -1478,7 +1478,8 @@ class FrontModel:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                model.requests.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+                model.requests.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body,
+                                       "headers": {name.lower(): value for name, value in self.headers.items()}})
                 answer = model.answers.pop(0) if model.answers else [{"content": "ok"}]
                 if isinstance(answer, dict) and "delay" in answer:
                     # A slow model: nothing for this long, then its answer.
@@ -1531,9 +1532,30 @@ def _agent(ws, instructions="You are Hermes' voice."):
 def test_status_reports_the_fast_model(client, hermes, front):
     body = client.get(f"{BASE}/local-live/status").json()
     assert body["front_model"] == {"configured": True, "available": True, "base_url": front.base_url,
-                                   "model": "fast-1", "has_key": True, "reason": None}
+                                   "model": "fast-1", "has_key": True, "reasoning_effort": None, "reason": None}
     del hermes.config["voice"]["local_live"]
     assert client.get(f"{BASE}/local-live/status").json()["front_model"]["configured"] is False
+
+
+def test_status_reports_the_fast_models_reasoning_effort(client, hermes, front, monkeypatch):
+    # Conduit's Local settings show it, and offer the choice only when the status names it.
+    def shown():
+        return client.get(f"{BASE}/local-live/status").json()["front_model"]
+
+    settings = hermes.config["voice"]["local_live"]["front_model"]
+    settings["reasoning_effort"] = " none "
+    assert (shown()["available"], shown()["reasoning_effort"]) == (True, "none")
+    settings["reasoning_effort"] = ""
+    assert (shown()["available"], shown()["reasoning_effort"]) == (True, None)
+    # One that can't be sent still shows, with the reason, so it can be changed there.
+    settings["reasoning_effort"] = "very hard"
+    assert (shown()["available"], shown()["reasoning_effort"]) == (False, "very hard")
+    assert "reasoning_effort" in shown()["reason"]
+
+    def unreadable():
+        raise api.core.TokenError(503, "The Hermes host could not read its config (OSError).")
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_model_settings", unreadable)
+    assert shown()["reasoning_effort"] is None
 
 
 def test_the_fast_models_address():
@@ -1555,6 +1577,27 @@ def test_the_fast_models_address():
         api.local_live_agent.local_live_front_model_target({"base_url": "http://box.lan/v1"})
 
 
+def test_the_fast_models_reasoning_effort_and_headers_are_checked():
+    settings = {"base_url": "http://10.1.10.52:8080/v1", "model": "fast-1", "api_key": "sk-front"}
+    assert api.local_live_agent.local_live_front_model_target(settings)[3:] == (None, {})
+    assert api.local_live_agent.local_live_front_model_target(
+        {**settings, "reasoning_effort": "none"})[3] == "none"
+    # YAML reads a bare `off` as False.
+    assert api.local_live_agent.local_live_front_model_reasoning_effort(
+        {**settings, "reasoning_effort": False}) == "none"
+    assert api.local_live_agent.local_live_front_model_target(
+        {**settings, "headers": {"x-opencode-session": "s", "X-Test": " 1 "}})[4] == \
+        {"x-opencode-session": "s", "X-Test": "1"}
+    assert api.local_live_agent.local_live_front_model_headers({"headers": {"X-Test": "caf\u00e9"}}) == {"X-Test": "caf\u00e9"}
+    for bad in ("no spaces", "x" * 33, "why\n", 3, True):
+        with pytest.raises(api.core.TokenError, match="reasoning_effort"):
+            api.local_live_agent.local_live_front_model_reasoning_effort({**settings, "reasoning_effort": bad})
+    for bad in (["not", "a", "mapping"], {"bad name": "v"}, {"X-Test": "a\r\nb"}, {"X-Test": 3},
+                {"": "v"}, {"X-" * 40: "v"}, {"X-Test": "\u2603"}):
+        with pytest.raises(api.core.TokenError, match="headers"):
+            api.local_live_agent.local_live_front_model_headers({**settings, "headers": bad})
+
+
 def test_the_fast_model_stream_refuses_dns_resolving_to_metadata_ip(monkeypatch):
     opened = []
     monkeypatch.setattr(api.speech_server.socket, "getaddrinfo",
@@ -1564,7 +1607,7 @@ def test_the_fast_model_stream_refuses_dns_resolving_to_metadata_ip(monkeypatch)
 
     async def consume():
         async for _ in api.local_live_agent._local_live_front_stream(
-            ("https://rebind.example/v1/chat/completions", "fast-1", ""), [{"role": "user", "content": "hi"}], []
+            ("https://rebind.example/v1/chat/completions", "fast-1", "", None, {}), [{"role": "user", "content": "hi"}], []
         ):
             pass
 
@@ -1611,7 +1654,7 @@ def test_the_fast_model_dials_the_address_it_checked_not_a_second_lookup(monkeyp
 
     async def consume():
         async for _ in api.local_live_agent._local_live_front_stream(
-            (f"http://speech.lan:{port}/v1/chat/completions", "fast-1", ""), [{"role": "user", "content": "hi"}], []
+            (f"http://speech.lan:{port}/v1/chat/completions", "fast-1", "", None, {}), [{"role": "user", "content": "hi"}], []
         ):
             pass
 
@@ -1653,6 +1696,8 @@ def test_agent_mode_answers_with_the_fast_model_not_a_hermes_turn(client, hermes
     request = front.requests[0]
     assert request["path"] == "/v1/chat/completions" and request["auth"] == "Bearer sk-front"
     assert request["body"]["model"] == "fast-1" and request["body"]["stream"] is True
+    assert "reasoning_effort" not in request["body"]
+    assert request["headers"]["user-agent"].startswith("Hermes-Conduit-Notifier/")
     messages = request["body"]["messages"]
     assert messages[0]["role"] == "system" and messages[0]["content"].startswith("You are Hermes' voice.")
     # The speech server's own history and system prompt aren't used: the call keeps its own.
@@ -1660,6 +1705,32 @@ def test_agent_mode_answers_with_the_fast_model_not_a_hermes_turn(client, hermes
     assert [tool["function"]["name"] for tool in request["body"]["tools"]] == ["start_job", "list_jobs"]
     # Agent frames never reach the speech server.
     assert server.upstream.sent == ["finish"]
+
+
+def test_the_fast_model_gets_its_reasoning_effort_and_headers(client, hermes, server, front):
+    hermes.config["voice"]["local_live"]["front_model"].update({
+        "reasoning_effort": "none",
+        "headers": {"x-opencode-session": "conduit-local-live", "X-Test": "yes",
+                    "Content-Type": "text/plain", "Authorization": "Bearer not-this",
+                    "Accept": "text/plain", "user-agent": "not-this"},
+    })
+    front.answers = [[{"role": "assistant"}, {"content": "Hi."}]]
+    headers = {"Authorization": f"Bearer {_key(hermes)}"}
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _agent(ws)
+        streamed = client.post(f"{BASE}/local-live/v1/chat/completions", json=_completion("Hi", stream=True),
+                               headers=headers)
+        ws.send_text("finish")
+    assert _sse_text(streamed.text) == "Hi."
+    request = front.requests[0]
+    assert request["body"]["reasoning_effort"] == "none"
+    assert request["headers"]["x-opencode-session"] == "conduit-local-live"
+    assert request["headers"]["x-test"] == "yes"
+    # Headers the plugin sets itself cannot be replaced by the config.
+    assert request["headers"]["content-type"] == "application/json"
+    assert request["headers"]["accept"] == "text/event-stream"
+    assert request["headers"]["user-agent"] == f"Hermes-Conduit-Notifier/{api.capabilities.LOADED_VERSION}"
+    assert request["auth"] == "Bearer sk-front"
 
 
 def test_the_fast_model_gets_the_calls_tools_in_one_order_whatever_order_the_phone_sent(client, hermes, server, front):
@@ -1734,7 +1805,7 @@ def test_an_https_fast_model_is_pinned_unless_a_proxy_takes_it(monkeypatch, env,
 
     async def run():
         return [item async for item in api.local_live_agent._local_live_front_stream(
-            ("https://front.example/v1/chat/completions", "fast-1", ""), [], [])]
+            ("https://front.example/v1/chat/completions", "fast-1", "", None, {}), [], [])]
 
     assert asyncio.run(run()) == [("text", "Yes")]
     assert built == ([["10.0.0.9"]] if pinned else [])
@@ -2189,7 +2260,7 @@ def test_a_reconnect_mid_request_leaves_no_unanswered_user_message(monkeypatch):
     monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", stream)
 
     async def run():
-        return [piece async for piece in agent.reply(None, "Hello", ("http://box/v1", "m", ""))]
+        return [piece async for piece in agent.reply(None, "Hello", ("http://box/v1", "m", "", None, {}))]
 
     assert asyncio.run(run()) == []
     assert agent.history == []
@@ -2919,7 +2990,7 @@ def _front_items(monkeypatch, response):
 
     async def run():
         return [item async for item in api.local_live_agent._local_live_front_stream(
-            ("http://front.invalid/v1/chat/completions", "fast-1", ""), [], [])]
+            ("http://front.invalid/v1/chat/completions", "fast-1", "", None, {}), [], [])]
 
     return asyncio.run(run())
 
@@ -2985,7 +3056,7 @@ def test_a_tool_call_cut_off_mid_arguments_never_runs(monkeypatch):
     monkeypatch.setattr(agent, "run_tool", tool)
 
     async def run():
-        return [text async for text in agent.reply(None, "Book it.", ("http://front.invalid/v1/chat/completions", "fast-1", ""))]
+        return [text async for text in agent.reply(None, "Book it.", ("http://front.invalid/v1/chat/completions", "fast-1", "", None, {}))]
 
     # Nothing said or done: Hermes may take the words, as before.
     with pytest.raises(api.local_live_agent._LocalLiveFrontUnavailable):
@@ -3006,7 +3077,7 @@ def test_a_reply_that_broke_off_is_failed_and_marked_in_the_conversation(monkeyp
 
     async def run():
         with pytest.raises(api.local_live_agent._LocalLiveReplyFailed):
-            async for text in agent.reply(None, "What time is it?", ("", "", "")):
+            async for text in agent.reply(None, "What time is it?", ("", "", "", None, {})):
                 said.append(text)
 
     asyncio.run(run())
@@ -3026,7 +3097,7 @@ def test_a_reply_talked_over_is_not_marked_cut_off(monkeypatch):
     agent = api.local_live_agent._LocalLiveAgent("Be helpful.", [])
 
     async def run():
-        reply = agent.reply(None, "Tell me a story.", ("", "", ""))
+        reply = agent.reply(None, "Tell me a story.", ("", "", "", None, {}))
         assert await reply.__anext__() == "A beginning"
         await reply.aclose()
 
@@ -3053,7 +3124,7 @@ def test_a_failure_after_a_tool_ran_is_never_handed_to_hermes(monkeypatch):
     monkeypatch.setattr(agent, "run_tool", tool)
 
     async def run():
-        return [text async for text in agent.reply(None, "Start the job.", ("", "", ""))]
+        return [text async for text in agent.reply(None, "Start the job.", ("", "", "", None, {}))]
 
     with pytest.raises(api.local_live_agent._LocalLiveReplyFailed):
         asyncio.run(run())
@@ -3205,7 +3276,7 @@ def test_local_live_front_stream_names_proxy_when_proxy_unavailable(monkeypatch)
 
     async def collect():
         async for _ in api.local_live_agent._local_live_front_stream(
-            ("https://front.example.test/v1/chat/completions", "fast", "sk-test"), [], []
+            ("https://front.example.test/v1/chat/completions", "fast", "sk-test", None, {}), [], []
         ):
             pass
 
