@@ -168,6 +168,16 @@ def test_a_series_left_out_leaves_the_others_following_the_state(kind, labels, e
     assert [each["values"] for each in _elements(answer["card"])[0]["chart"]["series"]] == drawn
 
 
+def test_a_donut_draws_its_first_series_whatever_the_others_hold():
+    card = card_markup.compile_card(
+        '<Card title="A"><Script>function derive() { return { names: ["a", "b"] } }</Script><Chart kind="donut" labels={names}>'
+        '<Series values={[1, 2]} /><Series values={[3, 4, 5]} /><Series values={[6, 7, 8]} /></Chart></Card>', True)
+    answer = _drawn(card)
+    assert not answer.get("errors")
+    chart = _elements(answer["card"])[0]["chart"]
+    assert chart["labels"] == ["a", "b"] and [each["values"] for each in chart["series"]] == [[1, 2]]
+
+
 def test_series_from_the_code_past_what_a_kind_draws_go():
     card = card_markup.compile_card(
         '<Card title="A"><Script>function derive() { return { balance: [5, 6] } }</Script><Chart kind="donut" labels={["a", "b"]} '

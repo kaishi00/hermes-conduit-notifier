@@ -898,17 +898,18 @@ class _Compiler:
         start = given.get("start")
         if known[1] is None and isinstance(start, list):
             known[1] = _numbers(start)
+        kind = str(given.get("kind", given.get("type", "line"))).lower()
         if not all(known) or len({len(each or []) for each in known}) != 1:
             follows = isinstance(labels, Expr) or any(isinstance(values, Expr) for _, values in lines)
             if follows:
                 # What's written out stays, and sets how many points the rest starts with.
                 fixed = [not isinstance(each, Expr) for each in (labels, *(values for _, values in lines))]
                 lengths = [len(each) for each, stays in zip(known, fixed) if stays and each]
-                # The labels', or the one most of the series have when those come from the code.
-                count = lengths[0] if fixed[0] and known[0] else max(lengths, key=lengths.count, default=1)
+                # The labels', or when those come from the code the one most of the series have (a donut's, its first).
+                first = fixed[0] and known[0] or card_schema.max_series(kind) == 1
+                count = lengths[0] if first and lengths else max(lengths, key=lengths.count, default=1)
                 known = [each if stays and each else [UNKNOWN if place == 0 else 0] * count
                          for place, (each, stays) in enumerate(zip(known, fixed))]
-        kind = str(given.get("kind", given.get("type", "line"))).lower()
         if whole is None and any(isinstance(values, Expr) for _, values in lines):
             # What the schema would leave out goes from the binding too: the code gives a list for each series drawn.
             fits = [place for place, each in enumerate(known[1:]) if len(each or []) == len(known[0] or [])]
