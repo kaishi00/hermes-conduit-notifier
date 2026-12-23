@@ -1622,7 +1622,18 @@ voice:
       base_url: http://10.1.10.52:8080/v1   # /chat/completions is added
       model: qwen3-4b-instruct
       api_key: sk-...                        # optional; or api_key_file
+      reasoning_effort: none                 # optional: sent as "reasoning_effort"
+      headers:                               # optional: extra request headers
+        x-opencode-session: conduit-local-live
 ```
+
+`reasoning_effort` goes in the request body as `reasoning_effort` (for a
+model that thinks before it answers: `none` asks for no thinking). `headers`
+adds headers to every request, for a provider that asks for one or refuses
+Python's default User-Agent: every request already names the plugin, as
+`User-Agent: Hermes-Conduit-Notifier/<version>`. For example, OpenCode Go
+(`base_url: https://opencode.ai/zen/go/v1`) wants an `x-opencode-session`
+header and `reasoning_effort: none` for a fast non-thinking reply.
 
 How a call runs:
 

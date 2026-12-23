@@ -257,7 +257,7 @@ class _ReadBackFrontTurn:
     go to a Hermes turn whose reply follows on the same frames, as on the
     model address."""
 
-    def __init__(self, call: Any, words: str, target: Tuple[str, str, str]) -> None:
+    def __init__(self, call: Any, words: str, target: Tuple[str, str, str, Optional[str], Dict[str, str]]) -> None:
         self.call = call
         self.frames: "asyncio.Queue[Tuple[str, str]]" = asyncio.Queue()
         # The Hermes turn it fell back to, until its reply ends.
@@ -266,7 +266,7 @@ class _ReadBackFrontTurn:
         local_live._local_live_tasks.add(self.task)
         self.task.add_done_callback(local_live._local_live_task_done)
 
-    async def _run(self, words: str, target: Tuple[str, str, str]) -> None:
+    async def _run(self, words: str, target: Tuple[str, str, str, Optional[str], Dict[str, str]]) -> None:
         try:
             try:
                 async with contextlib.aclosing(self.call.agent.reply(self.call, words, target)) as replies:
