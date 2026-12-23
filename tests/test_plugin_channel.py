@@ -172,6 +172,24 @@ def test_a_branch_of_the_persons_own_is_left_alone(client, host):
         assert refused is None and host.follows == "refs/heads/dev"
 
 
+def test_a_branch_made_from_main_is_the_persons_own_too(client, host):
+    git(host.plugin, "checkout", "-q", "-b", "mine", "--track", "origin/main")
+    assert "update_channel" not in client.get(f"{BASE}/capabilities").json()
+    assert pick(client, channel="stable", version="0.340.0").status_code == 409
+    assert git(host.plugin, "config", "branch.mine.merge") == channel.MAIN
+
+
+def test_a_checkout_that_cant_be_worked_on_changes_nothing(client, host, monkeypatch):
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(channel, "_git", slow)
+        assert pick(client, channel="stable", version="0.340.0").status_code == 503
+        assert pick(client, channel="latest").status_code == 500
+    assert host.follows == channel.MAIN and channel.chosen()["channel"] is None
+
+
 def test_an_update_goes_to_the_version_it_names_and_the_choice_stands_after(client, host):
     pick(client, channel="stable", version="0.340.0")
     host.release("0.341.0")
