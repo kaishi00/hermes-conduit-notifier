@@ -212,7 +212,12 @@ INBOX_SCHEMA = {"type": "object", "properties": {"deadlines": {"type": ["array",
 
 _CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _ELLIPSIS = re.compile(r"\s*(?:\.\.\.|…)\s*")
-_WORDS = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]|[^\W\u3040-\u30ff\u3400-\u9fff]+")
+# A run of kana and ideographs, or a word of any other script.
+_CJK = r"[\u3040-\u30ff\u3400-\u9fff]"
+_WORD_CHAR = r"[^\W\u3040-\u30ff\u3400-\u9fff]"
+# A day or a time written in numerals ("十二月三日", "下午四点"), not a weekday ("星期三") or a word like 一起.
+_CJK_NUMBER = re.compile(r"(?<!星期)(?<!礼拜)(?<!禮拜)(?<![周週])[零〇一二两兩三四五六七八九十]+[点點时時月日号號天]")
+_WORDS = re.compile(rf"({_CJK}+)|({_WORD_CHAR}+)")
 _DUE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?")
 _YEARLY = re.compile(r"(?:(\d{4})-)?(\d{2})-(\d{2})")
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -681,7 +686,9 @@ def _said_near(words: Any, chunk: Sequence[Any], row: Any) -> bool:
     users = [_norm(_text(other["content"])) for other in chunk if other["role"] == "user"]
 
     def numbered(said: str) -> bool:
-        return len(said) >= FAR_DATE_CHARS and any(char.isdigit() for char in said)
+        # A Chinese or Japanese character says about what two letters do.
+        return len(said) + len(re.findall(_CJK, said)) >= FAR_DATE_CHARS and (
+            any(char.isdigit() for char in said) or _CJK_NUMBER.search(said) is not None)
 
     if all(any(_says(part, line) for line in near) or (numbered(part) and any(part in line for line in users))
            for part in parts):
@@ -698,11 +705,35 @@ def _says(part: str, line: str) -> bool:
     """Whether ``line`` has ``part``'s words, both normalized: together, or
     in their order with others between them, as a day and its time are often
     said ("Tomorrow we have the dentist at four" says "tomorrow at four").
-    Chinese and Japanese, written without spaces, go by their characters."""
+    Chinese and Japanese, written without spaces, may part anywhere that
+    leaves two characters together (``_cjk_end``)."""
     if part in line:
         return True
-    words, said = _WORDS.findall(part), iter(_WORDS.findall(line))
-    return bool(words) and all(word in said for word in words)
+    at, words = 0, _WORDS.findall(part)
+    for run, word in words:
+        if run:
+            at = _cjk_end(run, line, at)
+        else:
+            found = re.compile(rf"(?<!{_WORD_CHAR}){re.escape(word)}(?!{_WORD_CHAR})").search(line, at)
+            at = found.end() if found else -1
+        if at < 0:
+            return False
+    return bool(words)
+
+
+def _cjk_end(run: str, line: str, start: int) -> int:
+    """Where ``run`` ends in ``line`` from ``start`` on, whole or in pieces of
+    two characters or more, in order ("明天下午四点" in "明天我们有牙医，下午四点去",
+    never "明天" in "我明白，今天很忙"); -1 when it isn't there."""
+    ends = [start] + [-1] * len(run)  # the earliest end of each beginning of the run
+    for stop in range(1, len(run) + 1):
+        for begin in range(stop):
+            if ends[begin] < 0 or (stop - begin < 2 and len(run) > 1):
+                continue
+            found = line.find(run[begin:stop], ends[begin])
+            if found >= 0 and (ends[stop] < 0 or found + stop - begin < ends[stop]):
+                ends[stop] = found + stop - begin
+    return ends[-1]
 
 
 def _yearly(value: Any, occasion: Any, words: Any, chunk: Sequence[Any], row: Any, zone: tzinfo) -> tuple[str, str]:

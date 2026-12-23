@@ -2638,7 +2638,17 @@ def test_a_due_date_said_in_pieces_or_earlier_in_the_chat_is_kept(caplog):
     # Chinese has no spaces to split at.
     chunk = [_row(1, "user", "明天我们有牙医，下午四点去", DAY + 60)]
     assert due(chunk, ("明天我们有牙医，下午四点去", "2026-10-21T16:00", "明天 下午四点"),
-               ("明天我们有牙医，下午四点去", "2026-10-21T17:00", "明天 下午五点")) == ["2026-10-21T16:00", ""]
+               ("明天我们有牙医，下午四点去", "2026-10-21T16:00", "明天下午四点"),
+               ("明天我们有牙医，下午四点去", "2026-10-21T17:00", "明天 下午五点")) == ["2026-10-21T16:00"] * 2 + [""]
+    chunk = [_row(1, "user", "我明白，今天真的很忙没有时间", DAY + 60)]
+    assert due(chunk, ("今天真的很忙没有时间", "2026-10-21", "明天")) == [""]
+    # Its numerals are numbers too.
+    chunk = [_row(1, "user", "明天下午四点去牙医，星期三一起健身", DAY + 60), _row(2, "assistant", "好的", DAY + 70),
+             _row(3, "assistant", "还有吗？", DAY + 80), _row(4, "user", "我要去看牙医然后回家休息", DAY + 90)]
+    assert due(chunk, ("我要去看牙医然后回家休息", "2026-10-21T16:00", "明天下午四点"),
+               ("我要去看牙医然后回家休息", "2026-10-21", "明天"),
+               ("我要去看牙医然后回家休息", "2026-10-21", "星期三"),
+               ("我要去看牙医然后回家休息", "2026-10-21", "星期三一起")) == ["2026-10-21T16:00", "", "", ""]
     assert sum("left out a due date" in record.getMessage() for record in caplog.records) == 3
     assert "zubaru" not in caplog.text
 
