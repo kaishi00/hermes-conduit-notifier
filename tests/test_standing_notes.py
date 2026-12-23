@@ -211,3 +211,11 @@ def test_the_hook_says_when_a_turn_is_spoken(monkeypatch):
     monkeypatch.setattr(plugin.calls, "in_call", lambda: True)
     plugin._board_rule("tui", "woken")
     assert heard[-1] is False
+
+
+def test_only_a_conduit_turn_hears_what_wasnt_drawn(monkeypatch):
+    history = [{"role": "assistant", "content": "```ui\n<Card><Text>a</Text><Nope /></Card>\n```"}]
+    monkeypatch.setattr(plugin.turn_surface, "woken", lambda session_id: False)
+    for source, told in (("conduit", True), ("desktop", False), (None, False)):
+        monkeypatch.setattr(plugin, "_turn_source", lambda platform, session_id, source=source: source)
+        assert bool(plugin._ui_card_note(history, "tui", "s")) is told

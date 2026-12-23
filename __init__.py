@@ -2850,7 +2850,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # Interactive cards the user changed in Conduit since (card_state_store), once.
         ("card_state", None if child else (lambda: _card_state_note(session_id))),
         # What wasn't drawn of the card the last reply wrote (card_markup), once.
-        ("ui_card", None if child else (lambda: _ui_card_note(kwargs.get("conversation_history")))),
+        ("ui_card", None if child else (lambda: _ui_card_note(kwargs.get("conversation_history"), kwargs.get("platform"), session_id))),
         # A card's tap button the user tapped, with their message about it (card_actions), once.
         ("tap", None if child else (lambda: _tap_note(session_id, kwargs.get("user_message")))),
         # "@pulse" typed in this message: its turn adds it to Pulse, or the plugin does (pulse_tag).
@@ -2973,10 +2973,13 @@ def _card_state_note(session_id: str) -> str | None:
         return None
 
 
-def _ui_card_note(history: Any) -> str | None:
+def _ui_card_note(history: Any, platform: Any, session_id: str) -> str | None:
     try:
         from . import card_markup
 
+        # Only Conduit draws the block: elsewhere it's code, and whole.
+        if not turn_surface.woken(session_id) and _turn_source(platform, session_id) != "conduit":
+            return None
         return card_markup.problems_note(history)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: reply card note failed", exc_info=True)

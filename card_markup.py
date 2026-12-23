@@ -185,6 +185,9 @@ def _regex_end(text: str, at: int) -> int:
     before = at - 1
     while before >= 0 and text[before].isspace():
         before -= 1
+    # n++ / 2 divides.
+    if before >= 1 and text[before] in "+-" and text[before - 1] == text[before]:
+        return at + 1
     if before >= 0 and text[before] not in _BEFORE_REGEX and not re.search(r"\b(?:return|typeof|in|of)$", text[max(0, before - 9):before + 1]):
         return at + 1
     index, listed = at + 1, False
@@ -549,11 +552,13 @@ class _Compiler:
         if isinstance(read[-1], str):
             read[-1] = read[-1].rstrip()
         read = [part for part in read if part != ""]
+        # A template literal among them starts as its own texts and values do.
+        shown = [each for part in read for each in (_template_parts(part) if isinstance(part, Expr) else [part])]
         if len(read) == 1:
-            return read[0], read
+            return read[0], shown
         source = "".join("${" + part.source + "}" if isinstance(part, Expr)
                          else re.sub(r"([\\`]|\$(?=\{))", r"\\\1", part) for part in read)
-        return Expr(f"`{source}`"), read
+        return Expr(f"`{source}`"), shown
 
     def follow(self, element: dict[str, Any], node: Node, key: str, value: Any, parts: list[Any] | None = None,
                number: bool = False) -> bool:
@@ -726,6 +731,9 @@ class _Compiler:
         if not isinstance(action, str):
             action = "run" if "on" in given else "open" if "target" in given else "tap"
         action = action.lower()
+        if action == "tap" and "target" in given:
+            self.note(node, "a tap button has no target, left out")
+            given = {key: value for key, value in given.items() if key != "target"}
         out: dict[str, Any] = {"kind": "button", "action": action}
         label = words if isinstance(words, Expr) or words else given.get("label", "")
         if isinstance(label, Expr) and action == "tap":

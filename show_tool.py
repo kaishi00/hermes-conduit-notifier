@@ -302,7 +302,7 @@ function reset() { return { servings: 4 } }</Script>
 <Button action="send" target={`Scale the method for ${servings}`}>Send</Button>
 </Card>
 ```
-State and Script come first. Braces hold a literal or an expression over the state and what derive returns; start is what one shows before the code runs. Script is plain functions: no imports, components, timers or network. Tags: Column, Row, Grid columns={2}, Tabs with Tab label, Text role="heading|caption|mono", Metric, Badge tone, Icon symbol, Image src, Progress value, Divider, Input, Select options={["g","oz"]}, Toggle, Date, Number, Slider, Stepper, Segmented, Button (on, or action open, copy, send or tap with target; confirm for a send or a purchase). At most 6 fields. No HTML, className or style.]"""
+State and Script come first. Braces hold a literal or an expression over the state and what derive returns; start is what one shows before the code runs. Script is plain functions: no imports, components, timers or network. Tags: Column, Row, Grid columns={2}, Tabs with Tab label, Text role="heading|caption|mono", Metric, Badge tone, Icon symbol, Image src, Progress value, Divider, Input, Select options={["g","oz"]}, Toggle, Date, Number, Slider, Stepper, Segmented, Button (on, or action open, copy or send with target, or action tap, which sends its label; confirm for a send or a purchase). At most 6 fields. No HTML, className or style.]"""
 
 
 def proactive_boards_enabled() -> bool:
