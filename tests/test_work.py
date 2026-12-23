@@ -414,6 +414,12 @@ def test_a_tools_arguments_may_hold_raw_line_breaks():
     assert work._arguments({"name": "work_note", "arguments": '{"text": "One\nTwo"}'}) == {"text": "One\nTwo"}
 
 
+def test_arguments_nested_too_deep_read_as_none():
+    deep = "[" * 100_000
+    assert work._arguments(deep) == {}
+    assert work._arguments({"name": "work_note", "arguments": deep}) == {"name": "work_note", "arguments": deep}
+
+
 def test_turned_off_nothing_is_started(home, hermes):
     store_mod.Store(home).set_policy("off")
     assert call("work_start", {"title": "x", "instructions": "y"})["error"] == "off"
