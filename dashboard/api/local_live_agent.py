@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 import re
 import threading
 import urllib.error
@@ -73,6 +74,7 @@ LOCAL_LIVE_AGENT_SPEECH_HINT = (
 # answer neither copies the fragment nor takes it for finished (notifier 1291).
 LOCAL_LIVE_AGENT_CUT_OFF = " [cut off: this reply didn't finish]"
 _LOCAL_LIVE_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_LOCAL_LIVE_HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}")
 _local_live_front_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="conduit-local-live-front")
 _local_live_front_opener = urllib.request.build_opener(gemini_qwen_live._NoRedirect)
 # Plain http only reaches private hosts; like the pairing claim, it skips any
@@ -131,8 +133,66 @@ def local_live_front_model_url(raw: Any) -> str:
     return urllib.parse.urlunsplit((scheme, netloc, path, parts.query, ""))
 
 
-def local_live_front_model_target(settings: Optional[Dict[str, Any]] = None) -> Tuple[str, str, str]:
-    """(url, model, key) for this profile's front model; TokenError(503) when unset or invalid."""
+def _local_live_front_user_agent() -> str:
+    """The plugin's own User-Agent for the fast model: some providers refuse
+    Python's default one."""
+    version = "unknown"
+    try:
+        with open(os.path.join(core._plugin_root(), "plugin.yaml"), encoding="utf-8") as handle:
+            for line in handle:
+                key, _, value = line.partition(":")
+                if key.strip() == "version":
+                    version = value.strip().strip("\"'") or "unknown"
+                    break
+    except (OSError, UnicodeDecodeError):
+        pass
+    return f"Hermes-Conduit-Notifier/{version}"
+
+
+def local_live_front_model_reasoning_effort(settings: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """The fast model's ``reasoning_effort`` (for a model that thinks before
+    it answers: ``none`` asks for no thinking), or None when unset.
+    TokenError(503) when what is set is not valid."""
+    if settings is None:
+        settings = _local_live_front_model_settings()
+    raw_effort = settings.get("reasoning_effort")
+    if raw_effort is None:
+        return None
+    effort = raw_effort.strip() if isinstance(raw_effort, str) else ""
+    if (not isinstance(raw_effort, str) or any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_effort)
+            or (effort and not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", effort))):
+        raise core.TokenError(503, "The fast model's reasoning_effort is not valid "
+                                   "(voice.local_live.front_model.reasoning_effort).")
+    return effort or None
+
+
+def local_live_front_model_headers(settings: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """The fast model's extra HTTP request headers (``voice.local_live.
+    front_model.headers``), or {} when unset; TokenError(503) when a name or
+    value is not valid."""
+    if settings is None:
+        settings = _local_live_front_model_settings()
+    raw_headers = settings.get("headers")
+    if raw_headers is None:
+        return {}
+    if not isinstance(raw_headers, dict) or len(raw_headers) > 32:
+        raise core.TokenError(503, "The fast model's headers must be a mapping of up to 32 names to "
+                                   "values (voice.local_live.front_model.headers).")
+    headers: Dict[str, str] = {}
+    for name, value in raw_headers.items():
+        if (not isinstance(name, str) or not _LOCAL_LIVE_HEADER_NAME.fullmatch(name)
+                or not isinstance(value, str) or len(value) > 2048
+                or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)):
+            raise core.TokenError(503, "One of the fast model's headers has a name or value that is not valid "
+                                       "(voice.local_live.front_model.headers).")
+        headers[name] = value.strip()
+    return headers
+
+
+def local_live_front_model_target(
+        settings: Optional[Dict[str, Any]] = None) -> Tuple[str, str, str, Optional[str], Dict[str, str]]:
+    """(url, model, key, reasoning_effort, headers) for this profile's front
+    model; TokenError(503) when unset or invalid."""
     if settings is None:
         settings = _local_live_front_model_settings()
     url = local_live_front_model_url(settings.get("base_url"))
@@ -145,7 +205,8 @@ def local_live_front_model_target(settings: Optional[Dict[str, Any]] = None) -> 
         raise core.TokenError(503, "The fast model's key file (voice.local_live.front_model.api_key_file) can't be used.")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in key + model):
         raise core.TokenError(503, "The fast model's key or name contains a control character.")
-    return url, model, key
+    return (url, model, key, local_live_front_model_reasoning_effort(settings),
+            local_live_front_model_headers(settings))
 
 
 def local_live_front_model_status() -> Dict[str, Any]:
@@ -313,7 +374,7 @@ class _LocalLiveAgent:
         if self.history and self.history[-1] == {"role": "user", "content": text}:
             self.history.pop()
 
-    async def reply(self, call: Any, text: str, target: Tuple[str, str, str]) -> Any:
+    async def reply(self, call: Any, text: str, target: Tuple[str, str, str, Optional[str], Dict[str, str]]) -> Any:
         """The front model's spoken answer to ``text``, as it streams. Raises
         _LocalLiveFrontUnavailable when the model failed before saying or
         doing anything (Hermes may take the words), and _LocalLiveReplyFailed
@@ -448,13 +509,16 @@ class _ThinkFilter:
         return rest
 
 
-async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[Dict[str, Any]],
+async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], Dict[str, str]],
+                                   messages: List[Dict[str, Any]],
                                    tools: List[Dict[str, Any]]) -> Any:
     """("text", words) and ("tool_call", {index, id, name, arguments}) from
     the front model as they arrive. The request runs on a worker thread
     (urllib), which stops at its next line once this generator closes."""
-    url, model, key = target
+    url, model, key, reasoning_effort, extra_headers = target
     body: Dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+    if reasoning_effort:
+        body["reasoning_effort"] = reasoning_effort
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
@@ -482,7 +546,11 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
         pinned = speech_server._speech_server_pinned(url, addresses, direct)
         if pinned is not None:
             opener = speech_server._speech_server_pinned_opener(pinned, gemini_qwen_live._NoRedirect)
-        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+        headers: Dict[str, str] = {
+            name: value for name, value in extra_headers.items()
+            if name.lower() not in ("accept", "authorization", "content-type", "user-agent")}
+        headers.update({"Content-Type": "application/json", "Accept": "text/event-stream",
+                        "User-Agent": _local_live_front_user_agent()})
         if key:
             headers["Authorization"] = f"Bearer {key}"
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers,
@@ -619,7 +687,7 @@ async def _local_live_front_stream(target: Tuple[str, str, str], messages: List[
         stop.set()
 
 
-async def _local_live_front_target(profile: str) -> Optional[Tuple[str, str, str]]:
+async def _local_live_front_target(profile: str) -> Optional[Tuple[str, str, str, Optional[str], Dict[str, str]]]:
     """The front model to ask, or None (not set up: Hermes answers each turn)."""
     try:
         return await core._run_scoped(profile, local_live_front_model_target, speech_server._speech_server_executor)
