@@ -245,6 +245,11 @@ notes:
     (preview.act {action: "upload", ref or selector, text: the host paths, one per line}): it rides on text
     because Hermes' handler passes only the fields it names, and Conduit for desktop fetches the files from
     /api/fs/download with the chat's session_id.
+  card pictures: >-
+    card_pictures.py finds a picture a reply's card asks for by what it shows: web_search through
+    tool_dispatch, then each page and picture through tools.url_safety's create_ssrf_safe_client and
+    is_safe_url and tools.website_policy's check_website_access. Without one of them nothing is fetched and
+    the picture's place in the card stays empty.
   hermes tools the plugin runs: >-
     tool_dispatch.py runs each Hermes tool the plugin uses on someone's behalf as a tool call, through
     handle_function_call (tools.calls since v0.23.6, model_tools before), so every plugin's pre_tool_call

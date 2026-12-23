@@ -108,12 +108,12 @@ def wanted(query: str) -> str:
         _waiting.append((contextvars.copy_context(), clean(query), path))
         if _finders >= AT_ONCE:
             return url_for(query)
-        _finders += 1
-    try:
-        threading.Thread(target=_find_waiting, name="conduit-picture", daemon=True).start()
-    except RuntimeError:  # no thread to be had: another finder takes it, or the next ask starts one
-        with _lock:
-            _finders -= 1
+        try:
+            threading.Thread(target=_find_waiting, name="conduit-picture", daemon=True).start()
+            _finders += 1
+        except RuntimeError:  # no thread to be had just now: the next ask for it tries again
+            _waiting.pop()
+            _finding.discard(key)
     return url_for(query)
 
 
@@ -153,7 +153,7 @@ def find(query: str, path: Path, search: Search | None = None, fetch: Fetch | No
         if answer is None:
             continue
         url = named_picture(answer[1].decode("utf-8", "replace"), answer[0])
-        if url is None or url in tried:
+        if url is None or url in tried or time.monotonic() > until:
             continue
         tried.add(url)
         picture = fetch(url, PICTURE_BYTES)
@@ -209,7 +209,10 @@ def _fetch(url: str, limit: int) -> tuple[str, bytes] | None:
                     return None
                 with client.stream("GET", url) as answer:
                     if answer.is_redirect:
-                        url = urljoin(url, answer.headers.get("location", ""))
+                        there = urljoin(url, answer.headers.get("location", ""))
+                        if there == url:
+                            return None
+                        url = there
                         continue
                     if answer.status_code != 200:
                         return None
