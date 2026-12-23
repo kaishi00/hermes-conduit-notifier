@@ -866,6 +866,11 @@ _bot_chat_agents: dict[str, set[str]] = {}
 # Each running delegate agent's subagent id (Hermes' registry key), by its
 # session: what stopping a workstream stops it by.
 _agent_ids: dict[str, str] = {}
+# The workstream each delegate agent works for, by the agent's session, its
+# own agents' included: (home, ref), as the workstream's session can move.
+# Kept past the agent's end, whose last approval may be settled after it.
+_agent_works: "OrderedDict[str, tuple[str, str]]" = OrderedDict()
+MAX_AGENT_WORKS = 1024
 # A workstream whose turn ended while its agents ran: (home, ref) -> that
 # turn's reply and when it began. It stays running until the turn their
 # results start ends (app issue 2142), or settles with this (_settle_held).
@@ -7329,6 +7334,12 @@ def agent_started(child: Any, parent: Any, subagent_id: Any = "") -> None:
     home, work = _workstream(parent)
     if home is None:
         return
+    with _wake_lock:
+        works_for = (str(home), work.ref) if work is not None else _agent_works.get(parent)
+        if works_for is not None:
+            _agent_works[child] = works_for
+            while len(_agent_works) > MAX_AGENT_WORKS:
+                _agent_works.popitem(last=False)
     if work is None:
         if is_bot_chat(parent, home):
             with _wake_lock:
@@ -7346,6 +7357,26 @@ def agent_started(child: Any, parent: Any, subagent_id: Any = "") -> None:
             for stale in [owner for owner in _agents if owner not in _held][:256]:
                 del _agents[stale]
         _agents.setdefault((str(home), work.ref), set()).add(child)
+
+
+def agent_chat(session_id: str, started_as: str = "") -> str:
+    """The chat of the workstream a delegate agent works for, "" for any
+    other session. Hermes asks an agent's approval in that chat but names the
+    agent's own session, which is no workstream (notifier issue 1897).
+    ``started_as``: the id a compacted agent started with, which its end
+    forgets, so its new one is kept beside it."""
+    with _wake_lock:
+        works_for = _agent_works.get(session_id) or _agent_works.get(started_as)
+        if works_for is not None:
+            _agent_works[session_id] = works_for
+    if works_for is None:
+        return ""
+    try:
+        work = work_store.Store(Path(works_for[0])).get(works_for[1])
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't read an agent's workstream", exc_info=True)
+        return ""
+    return work.session_id if work is not None else ""
 
 
 def agent_stopped(child: Any, parent: Any = None) -> None:
@@ -7964,12 +7995,13 @@ def forget_update_turn(turn_id: Any) -> None:
 
 
 def wait_title(session_id: Any) -> str:
-    """A coordinated workstream's name on its approval or question push:
-    its ref and title ("W3 · Fix the export"), so the push reads as the Bot
-    Chat's work (the subtitle names the bot); "" for any other chat."""
+    """The name on a workstream's approval or question push, whether the Bot
+    Chat or a group room started it: its ref and title ("W3 · Fix the
+    export"), as the bot, the room and the Work panel name it (the subtitle
+    names the bot); "" for any other chat."""
     try:
         _, work = _workstream(session_id)
-        if work is None or not work.coordinator or _in_room(work):
+        if work is None or not (work.coordinator or _in_room(work)):
             return ""
         return f"{work.ref} · {work.title}" if work.title else work.ref
     except Exception:  # noqa: BLE001 — a push never fails on its title: the chat's own then
@@ -10178,6 +10210,7 @@ def stop() -> None:
         _agents.clear()
         _bot_chat_agents.clear()
         _agent_ids.clear()
+        _agent_works.clear()
         _held.clear()
         _process_receipts.clear()
         _rejoins.clear()

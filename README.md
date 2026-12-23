@@ -2507,8 +2507,9 @@ and every bot's own setting too:
 - A workstream's turn sends no push of its own: the Bot Chat's reply about it
   is the one push. Its approvals and questions still come from the workstream,
   as the one push for each, titled with its ref ("Approval needed · W3 ·
-  Login bug" with Chat names or Full previews), whatever the Bot Chat
-  answers: the Bot Chat hears of the wait too, but its answer to an update
+  Login bug" with Chat names or Full previews), also for work a group room
+  started and for an approval one of its helper agents asks, whatever the Bot
+  Chat answers: the Bot Chat hears of the wait too, but its answer to an update
   that only says so sends no second push. A wait whose push was dropped (a
   full queue, a lost pairing) leaves the Bot Chat's answer to tell you.
   A Bot Chat's answer to another of your bots sends no push
