@@ -972,4 +972,6 @@ def test_a_card_written_in_a_reply_is_its_title():
     reply = 'Here you go.\n```ui\n<Card live="b" title="Bagels">\n<div>\n<Text>Hi</Text>\n</Card>\n```\nEnjoy.'
     assert plain_text(reply) == "Here you go.\n🗂 Bagels\nEnjoy."
     assert plain_text("```ui\n<Text>Hi</Text>") == "🗂 Card"
+    # Only the first Card tag names it.
+    assert plain_text('```ui\n<Card>\n<Card title="Second">\n</Card>\n```') == "🗂 Card"
     assert plain_text("````md\n```ui\nexample\n```\n````").count("example") == 1
