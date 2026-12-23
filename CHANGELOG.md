@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.331.1 (2026-12-23)
+
+### Fixes
+
+- Proactive boards no longer asks for diagrams in a reply that is read aloud on a call or to a spoken message.
+
 ## 0.331.0 (2026-12-23)
 
 ### New and improved
