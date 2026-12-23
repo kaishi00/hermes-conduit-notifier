@@ -190,6 +190,7 @@ def test_series_from_the_code_past_what_a_kind_draws_go():
 @pytest.mark.parametrize("bind, why", [
     ({"to": "values", "expr": "[1, 2, 3]"}, "one value for each label"),
     ({"to": "values", "expr": "['a', 'b']"}, "must be numbers"),
+    ({"to": "values", "expr": "[1, , ]"}, "must be numbers"),
     ({"to": "values", "expr": "[1, 0 / 0]"}, "must be numbers"),
     ({"to": "values", "expr": "[[1, 2], [3, 4]]"}, "one list for each"),
     ({"to": "values", "expr": "[-1, 2]"}, "never negative"),
@@ -251,3 +252,24 @@ def test_conduit_show_sends_them_only_where_they_draw(monkeypatch):
     assert tool.CHARTS_RULE not in tool.board_rule("conduit")
     has.add(card_schema.CHARTS_FEATURE)
     assert tool.board_rule("conduit").endswith("\n" + tool.CHARTS_RULE)
+
+
+def test_one_flat_list_sets_a_charts_first_series():
+    chart = _chart("line", [[1, 2], [5, 5]], ["a", "b"])["chart"]
+    answer = _drawn({"type": "composed", "state": [{"name": "n", "number": 3}], "sections": [{"items": [
+        {"kind": "chart", "chart": chart, "bind": [{"to": "values", "expr": "[n, n + 1]"}]}]}]})
+    assert [each["values"] for each in _elements(answer["card"])[0]["chart"]["series"]] == [[3, 4], [5, 5]]
+
+
+def test_a_bound_cell_is_cut_as_a_written_one_and_an_empty_slot_is_a_dash():
+    answer = _drawn({"type": "composed", "state": [{"name": "n", "number": 3}], "sections": [{"items": [
+        {"kind": "table", "table": {"columns": ["A"], "rows": [["x"]]},
+         "bind": [{"to": "rows", "expr": "[[' '.repeat(90) + 'far'], ['a'.repeat(79) + String.fromCodePoint(128512, 128512)], new Array(1)]"}]}]}]})
+    assert _elements(answer["card"])[0]["table"]["rows"] == [["far"], ["a" * 79 + "\U0001F600"], ["\u2013"]]
+
+
+def test_labels_never_name_values_that_couldnt_be_worked_out():
+    chart = _chart("line", [[1, 2]], ["a", "b"])["chart"]
+    answer = _drawn({"type": "composed", "state": [{"name": "n", "number": 3}], "sections": [{"items": [
+        {"kind": "chart", "chart": chart, "bind": [{"to": "labels", "expr": "['x', 'y']"}, {"to": "values", "expr": "gone.values"}]}]}]})
+    assert _elements(answer["card"])[0]["chart"] == chart and len(answer["errors"]) == 1
