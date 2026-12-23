@@ -215,6 +215,11 @@ def test_a_brace_in_a_regular_expression_is_read_whole():
     assert [item["bind"][0]["expr"] for item in _items(card)] == ['t.replace(/[/}]/g, "")', '(4 / 2) + "}"']
 
 
+def test_a_slash_after_an_increment_divides():
+    card, problems = _card("<State n={4} /><Text>{n++ / 2}</Text><Text>after</Text>")
+    assert len(_items(card)) == 2 and not any("ends inside" in line for line in problems)
+
+
 def test_the_blocks_of_a_reply():
     reply = "Here:\n\n```ui\n<Text>a</Text>\n```\n\n````md\n```ui\nexample\n```\n````\n\n~~~UI\n<Text>b</Text>"
     first, second = card_markup.blocks(reply)
@@ -266,3 +271,15 @@ def test_the_route_compiles_each_block(http):
 def test_the_route_refuses_what_isnt_blocks(http):
     for body in ({}, [1], {"blocks": []}, {"blocks": [{"markup": 1}]}, {"blocks": [{"markup": ""}] * 13}):
         assert http.post(f"{BASE}/boards/ui", json=body).status_code == 400
+
+
+def test_a_template_written_as_words_starts_with_its_values():
+    card, problems = _card('<State n={4} /><Text>{`For ${n} people`}</Text>')
+    assert problems == [] and _items(card)[0]["text"] == "For 4 people"
+
+
+def test_a_target_never_drops_a_tap_button():
+    card, problems = _card('<State n={4} /><Text>a</Text><Button action="tap" target={`Do ${n + 1}`}>Do it</Button>')
+    button = _items(card)[-1]
+    assert button["action"] == "tap" and button["label"] == "Do it" and "target" not in button
+    assert len(problems) == 1 and "no target" in problems[0]

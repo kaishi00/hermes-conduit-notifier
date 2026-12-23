@@ -1194,6 +1194,7 @@ def page_end(lines: list[str], start: int) -> int:
 
 # A reply's ``ui`` block (card_markup) is a card Conduit draws there.
 _UI_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*ui[ \t]*$", re.IGNORECASE)
+_UI_CARD = re.compile(r"<Card\b", re.IGNORECASE)
 _UI_TITLE = re.compile(r"""<Card\b[^>]*?\btitle=(?:"([^"\n]{1,120})"|'([^'\n]{1,120})')""", re.IGNORECASE)
 
 
@@ -1220,7 +1221,10 @@ def ui_cards_said(text: str) -> str:
                 if closing and closing.group(1)[0] == found.group(1)[0] and len(closing.group(1)) >= len(found.group(1)):
                     break
                 markup.append(lines[index - 1])
-            title = _UI_TITLE.search("\n".join(markup))
+            written = "\n".join(markup)
+            # Only the first Card tag, so a long broken block is read once.
+            card = _UI_CARD.search(written)
+            title = _UI_TITLE.match(written, card.start()) if card else None
             out.append(f"🗂 {title.group(1) or title.group(2)}" if title else "🗂 Card")
             continue
         elif found:
