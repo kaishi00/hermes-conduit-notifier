@@ -69,7 +69,7 @@ def test_what_cant_be_read_pushes_and_is_never_written_over(root):
     path = root / "conduit-rooms" / "pushes.json"
     path.write_text("{")
     assert not pushes.held_back("trip", "nahida", root)
-    with pytest.raises(ValueError):
+    with pytest.raises(pushes.PushesError, match="damaged"):
         pushes.put(root, "other", True)
     assert path.read_text() == "{"
     path.unlink()
@@ -79,6 +79,15 @@ def test_what_cant_be_read_pushes_and_is_never_written_over(root):
     conn.commit()
     conn.close()
     assert not pushes.held_back("trip", "nahida", root)
+
+
+def test_a_full_store_keeps_what_it_has(root, monkeypatch):
+    monkeypatch.setattr(pushes, "MAX_ROOMS", 1)
+    pushes.put(root, "trip", True)
+    with pytest.raises(pushes.PushesError, match="At most 1"):
+        pushes.put(root, "other", True)
+    assert pushes.put(root, "trip", True)["lead_only"], "a room it already has"
+    assert pushes.view(root, "trip")["lead_only"] and not pushes.view(root, "other")["lead_only"]
 
 
 @pytest.fixture
@@ -138,3 +147,6 @@ def test_conduit_reads_and_sets_it(root, monkeypatch):
                  {"lead_only": True}):
         assert client.put(f"{BASE}/rooms/pushes", json=body).status_code == 400
     assert client.get(f"{BASE}/rooms/pushes").status_code == 400
+    (root / "conduit-rooms" / "pushes.json").write_text("{")
+    damaged = client.get(f"{BASE}/rooms/pushes", params={"room_id": "trip"})
+    assert damaged.status_code == 400 and "damaged" in damaged.json()["detail"]

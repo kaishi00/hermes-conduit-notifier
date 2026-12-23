@@ -14,7 +14,6 @@ everyone answering pushes every reply again.
 from __future__ import annotations
 
 import json
-import logging
 import os
 import tempfile
 import threading
@@ -24,8 +23,6 @@ from typing import Any, Iterator
 
 from . import room_choices, room_identity, room_rules
 
-logger = logging.getLogger(__name__)
-
 VERSION = 1
 FILE_NAME = "pushes.json"
 MAX_ROOMS = 512
@@ -33,7 +30,7 @@ _thread_lock = threading.Lock()
 
 
 class PushesError(ValueError):
-    """A room id or a setting this store won't keep."""
+    """A room id or a setting this store won't keep, or a file it can't read; the words are for Conduit to show."""
 
 
 def view(root: Any, room_id: Any) -> dict[str, Any]:
@@ -66,8 +63,8 @@ def held_back(room_id: str, profile: str, home: Any) -> bool:
             return False
         lead = room_rules.room_lead(room_id, Path(home))
     except Exception:  # noqa: BLE001 - the reply pushes
-        logger.warning("conduit_push: couldn't tell whether room %s pushes only its lead's replies, so this one "
-                       "pushes", room_id, exc_info=True)
+        room_rules.warn_often("room pushes", "conduit_push: couldn't tell whether room %s pushes only its lead's "
+                              "replies, so this one pushes", room_id)
         return False
     return bool(lead) and lead != profile
 
@@ -90,10 +87,14 @@ def _read(path: Path) -> set[str]:
         raw = path.read_bytes()
     except FileNotFoundError:
         return set()
-    state = json.loads(raw)
+    try:
+        state = json.loads(raw)
+    except ValueError:
+        state = None
     rooms = state.get("lead_only") if isinstance(state, dict) and state.get("version") == VERSION else None
     if not isinstance(rooms, list) or not all(isinstance(room, str) for room in rooms):
-        raise ValueError(f"{path} isn't one this plugin wrote")
+        raise PushesError(f"{room_identity.DIRECTORY}/{FILE_NAME} in the Hermes home is damaged. Delete it, then set "
+                          "your rooms again")
     return set(rooms)
 
 
