@@ -51,6 +51,7 @@ MAX_REPLY = 400_000
 MAX_NESTING = 32
 MAX_ITEMS = 6
 MAX_PROBLEMS = 12
+MAX_REGEX = 500
 # What a bound value shows until the card's code has run, when neither start
 # nor the state says.
 UNKNOWN = "\u2026"
@@ -135,7 +136,7 @@ def _key(name: str) -> str:
 
 def _braces(text: str, at: int) -> int:
     """The index just past the ``}`` that closes the ``{`` at ``at``: braces
-    in strings, templates and comments don't count."""
+    in strings, templates, regular expressions and comments don't count."""
     stack = ["{"]
     index = at + 1
     while index < len(text):
@@ -162,12 +163,43 @@ def _braces(text: str, at: int) -> int:
             if end < 0:
                 raise _Cut
             index = end + 1
+        elif char == "/":
+            index = _regex_end(text, index) - 1
         elif char == "{":
             stack.append("{")
         elif char == "}":
             stack.pop()
             if not stack:
                 return index + 1
+        index += 1
+    raise _Cut
+
+
+# What a / follows when it starts a regular expression rather than divides.
+_BEFORE_REGEX = frozenset("(,=:[!&|?{};+-*%<>~^")
+
+
+def _regex_end(text: str, at: int) -> int:
+    """The index just past the regular expression at ``at``, or past the
+    slash when it only divides."""
+    before = at - 1
+    while before >= 0 and text[before].isspace():
+        before -= 1
+    if before >= 0 and text[before] not in _BEFORE_REGEX and not re.search(r"\b(?:return|typeof|in|of)$", text[max(0, before - 9):before + 1]):
+        return at + 1
+    index, listed = at + 1, False
+    while index < len(text):
+        char = text[index]
+        if char == "\n" or index - at > MAX_REGEX:
+            return at + 1
+        if char == "\\":
+            index += 1
+        elif char == "[":
+            listed = True
+        elif char == "]":
+            listed = False
+        elif char == "/" and not listed:
+            return index + 1
         index += 1
     raise _Cut
 
@@ -442,7 +474,6 @@ class _Compiler:
         self.code = ""
         self.sections: list[dict[str, Any]] = []
         self.written: list[list[Node]] = []  # each section's elements as written, for the problems
-        self.boxes = 0
 
     def note(self, node: Node, text: str) -> None:
         self.problems.append(f"line {node.line}, <{node.written}>: {text}")
@@ -750,45 +781,49 @@ class _Compiler:
                 found.extend(self.children(child))
         return found
 
-    def section(self, layout: str, inside: str | None, nodes: list[Node], extra: dict[str, Any] | None = None,
-                held: bool = False) -> str | None:
-        """One section with its elements; its id when it holds others."""
-        items, written = [], []
-        for node in nodes:
-            element = self.element(node)
-            if element is not None:
-                items.append(element)
-                written.append(node)
-        section: dict[str, Any] = {"layout": layout, "items": items, **(extra or {})}
+    def section(self, layout: str, inside: str | None, extra: dict[str, Any] | None = None) -> int:
+        """Opens a section; its index."""
+        section: dict[str, Any] = {"layout": layout, "items": [], **(extra or {})}
         if inside:
             section["in"] = inside
-        if held:
-            self.boxes += 1
-            section["id"] = f"box{self.boxes}"
         self.sections.append(section)
-        self.written.append(written)
-        return section.get("id")
+        self.written.append([])
+        return len(self.sections) - 1
+
+    def add(self, section: int, node: Node) -> None:
+        element = self.element(node)
+        if element is not None:
+            self.sections[section]["items"].append(element)
+            self.written[section].append(node)
+
+    def full(self, section: int, most: int = MAX_ITEMS) -> bool:
+        return len(self.sections[section]["items"]) >= most
+
+    def hold(self, section: int) -> str:
+        """The id of a section others sit inside."""
+        return self.sections[section].setdefault("id", f"box{section + 1}")
+
+    # An element's place never changes as more of the card arrives, or what the user did to it would be another
+    # element's: sections and elements are only ever added after the ones there are.
 
     def place(self, nodes: list[Node], inside: str | None = None) -> None:
-        """Boxes and elements one under another."""
-        run: list[Node] = []
+        """Boxes and elements one under another. A plain column among them is
+        just more of the same."""
+        open_: int | None = None
 
-        def flush() -> None:
-            for at in range(0, len(run), MAX_ITEMS):
-                self.section("column", inside, run[at:at + MAX_ITEMS])
-            run.clear()
-        for node in nodes:
-            if node.tag not in _BOXES:
-                run.append(node)
-                continue
-            if _BOXES[node.tag] == "column" and not self._extra(node):
-                run_children = self.children(node)
-                if all(child.tag not in _BOXES for child in run_children):
-                    run.extend(run_children)
-                    continue
-            flush()
-            self.box(node, inside)
-        flush()
+        def lay(nodes: list[Node]) -> None:
+            nonlocal open_
+            for node in nodes:
+                if node.tag not in _BOXES:
+                    if open_ is None or self.full(open_):
+                        open_ = self.section("column", inside)
+                    self.add(open_, node)
+                elif _BOXES[node.tag] == "column" and not self._extra(node):
+                    lay(self.children(node))
+                else:
+                    open_ = None
+                    self.box(node, inside)
+        lay(nodes)
 
     def _extra(self, node: Node, label: bool = False) -> dict[str, Any]:
         given = self.attrs(node)
@@ -814,29 +849,33 @@ class _Compiler:
             tabs = [child for child in nodes if child.tag == "tab"]
             if len(tabs) != len(nodes):
                 self.note(node, "holds only <Tab label=\"\u2026\">, so the rest was left out")
-            held = self.section("tabs", inside, [], extra, held=True)
+            held = self.hold(self.section("tabs", inside, extra))
             for child in tabs:
                 self.box(child, held, tab=True)
             return
-        plain = all(child.tag not in _BOXES for child in nodes)
-        if plain and len(nodes) <= MAX_ITEMS:
-            self.section(layout, inside, nodes, extra)
-        elif layout == "column":
-            held = self.section("column", inside, [], extra, held=True)
-            self.place(nodes, held)
-        elif plain:
-            # Whole lines of a grid in each section, so its columns line up.
-            columns = extra.get("columns", 2)
-            most = MAX_ITEMS // columns * columns if layout == "grid" else MAX_ITEMS
-            for at in range(0, len(nodes), most):
-                self.section(layout, inside, nodes[at:at + most], extra)
-        else:
-            held = self.section(layout, inside, [], extra, held=True)
-            for child in nodes:
-                if child.tag in _BOXES:
-                    self.box(child, held)
-                else:
-                    self.section("column", held, [child])
+        section = self.section(layout, inside, extra)
+        if layout == "column":
+            # Its first elements are its own; from the first box on, or past what it holds, the rest sits inside it.
+            own = 0
+            while own < len(nodes) and nodes[own].tag not in _BOXES and not self.full(section):
+                self.add(section, nodes[own])
+                own += 1
+            if nodes[own:]:
+                self.place(nodes[own:], self.hold(section))
+            return
+        # Whole lines of a grid in each section, so its columns line up.
+        columns = extra.get("columns", 2)
+        most = MAX_ITEMS // columns * columns if layout == "grid" else MAX_ITEMS
+        for child in nodes:
+            if child.tag in _BOXES:
+                self.box(child, self.hold(section))
+            elif "id" in self.sections[section]:
+                # After a box, an element is a cell of its own, or it would be drawn before it.
+                self.add(self.section("column", self.hold(section)), child)
+            else:
+                if self.full(section, most):
+                    section = self.section(layout, inside, extra)
+                self.add(section, child)
 
 
 def _template_parts(value: Expr) -> list[Any]:

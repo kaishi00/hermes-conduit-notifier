@@ -113,6 +113,28 @@ def test_a_card_grows_as_its_tags_close():
         assert places[:len(seen)] == seen
         seen = places
     assert len(seen) == 6
+
+
+@pytest.mark.parametrize("markup", [
+    '<Column><Input label="Name" /><Row><Text>More</Text></Row><Text>a</Text></Column>',
+    '<Row><Input label="Name" /><Column><Text>a</Text><Text>b</Text></Column><Text>c</Text></Row>',
+    '<Tabs><Tab label="A"><Input label="Name" /><Grid><Badge>x</Badge></Grid><Text>a</Text></Tab><Tab label="B">'
+    '<Text>b</Text></Tab></Tabs>',
+    '<Column more>' + "<Text>x</Text>" * 8 + '<Row><Text>y</Text></Row></Column>',
+    '<Grid columns={2}>' + '<Badge>x</Badge>' * 8 + '<Column><Text>y</Text></Column><Badge>z</Badge></Grid>',
+])
+def test_an_element_never_moves_as_its_box_grows(markup):
+    seen = {}
+    for end in range(len(markup) + 1):
+        card, _ = _card(markup[:end], final=False)
+        now = {(s, i): item for s, section in enumerate(card["sections"] if card else [])
+               for i, item in enumerate(section["items"])}
+        assert {place: now.get(place) for place in seen} == seen
+        seen = now
+    assert _card(markup)[1] == []
+
+
+def test_a_whole_card_is_the_same_as_it_was_while_written():
     assert _card(BAGELS, final=False)[0] == _card(BAGELS)[0]
     # A row still being written shows what it has; half an element waits.
     row = BAGELS[:BAGELS.index("<Metric label=\"Bagels\"") + 20]
@@ -128,9 +150,10 @@ def test_boxes_nest_and_long_ones_go_on_in_the_next_section():
     card, problems = _card('<Tabs><Tab label="One"><Text>a</Text><Row><Badge>b</Badge></Row></Tab>'
                            '<Tab label="Two"><Text>c</Text></Tab></Tabs>')
     assert problems == []
-    tabs, one, words, row, two = card["sections"]
+    tabs, one, row, two = card["sections"]
     assert tabs["layout"] == "tabs" and one["label"] == "One" and two["label"] == "Two"
-    assert one["in"] == two["in"] == tabs["id"] and words["in"] == row["in"] == one["id"]
+    assert one["in"] == two["in"] == tabs["id"] and row["in"] == one["id"]
+    assert [item["text"] for item in one["items"]] == ["a"]
 
 
 def test_what_a_card_may_not_do_is_left_out_and_said():
@@ -179,11 +202,17 @@ def test_nothing_to_draw_is_none_or_words(markup):
     assert card is None or _items(card)[0]["kind"] == "text"
 
 
-@pytest.mark.parametrize("piece", ["{", "<Row>", "a={", '<Text a="', "{/**//**/", "`${", "<Text>{a}", "</Row>", "<!--"])
+@pytest.mark.parametrize("piece", ["{", "<Row>", "a={", '<Text a="', "{/**//**/", "`${", "<Text>{a}", "</Row>", "<!--", "{(/[", "{/ "])
 def test_hostile_markup_reads_in_a_moment(piece):
     began = time.monotonic()
     _card("<Text>a</Text>" + piece * ((card_markup.MAX_MARKUP - 20) // len(piece)) + "x}")
     assert time.monotonic() - began < 2
+
+
+def test_a_brace_in_a_regular_expression_is_read_whole():
+    card, problems = _card('<State t="a}" /><Text>{t.replace(/[/}]/g, "")}</Text><Metric value={(4 / 2) + "}" } start="2}" />')
+    assert problems == []
+    assert [item["bind"][0]["expr"] for item in _items(card)] == ['t.replace(/[/}]/g, "")', '(4 / 2) + "}"']
 
 
 def test_the_blocks_of_a_reply():
