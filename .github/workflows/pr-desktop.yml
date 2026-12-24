@@ -22,7 +22,8 @@ jobs:
   desktop:
     name: Desktop section
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Room for the hint at the end to stall without failing the check.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -58,9 +59,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          if files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
-            --jq '.[] | .filename, (.previous_filename // empty)'); then
-            python3 .feature-map/scripts/affected-features.py --prefix notifier/ <<<"$files"
-          else
-            echo "Couldn't read the PR's files, so nothing is listed. Nothing depends on it."
-          fi
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)') \
+            && env -u GH_TOKEN python3 .feature-map/scripts/affected-features.py --prefix notifier/ <<<"$files" \
+            || echo "Couldn't list them. Nothing depends on it."
