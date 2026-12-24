@@ -124,7 +124,7 @@ def test_non_clarify_tools_pass_through_untouched():
     assert calls == [{"path": "x"}]
 
 
-def test_unpaired_profile_keeps_original_path_only():
+def test_an_unpaired_profile_pushes_nothing_and_returns_the_original_answer():
     fake = _FakeState([])
     fake.paired = False
     _install(fake)

@@ -234,14 +234,16 @@ def _native_listed(next_call: Any, args: dict[str, Any], session_id: str, reques
     """The original path alone, for a question no push went out for, on
     Conduit's "Needs you" list while it waits. Only listed: nothing polls for
     an answer from a call here, so none is offered. One that runs out
-    unanswered stays on the list, as a pushed one does."""
+    unanswered stays on the list, as a pushed one does, and so does one
+    Hermes could show nowhere: no device card asks it instead."""
     calls.note_waiting(session_id, "question", request_id=request_id, questions=batch,
                        title=chat_title(session_id), listed_only=True)
     try:
         result = next_call(args)
     finally:
         calls.cancel_alerts(session_id, "question")
-    return keep_unanswered(result, session_id=session_id, batch=batch, request_id=request_id)
+    return keep_unanswered(result, session_id=session_id, batch=batch, request_id=request_id,
+                           ended=("timed_out", "undelivered"))
 
 
 # A question that ran out unanswered is kept as one that waits on the user
@@ -267,9 +269,10 @@ def _unmarked_choices(labels: list[Any]) -> tuple[list[str], str]:
     return choices, recommended
 
 
-def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]], request_id: str) -> Any:
+def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]], request_id: str,
+                    ended: tuple[str, ...] = ("timed_out",)) -> Any:
     """``result`` with each question it left unanswered kept as a question
-    that waits on the user, when the clarify ran out (``timed_out``) in a
+    that waits on the user, when the clarify ran out (``ended``) in a
     chat whose owner's card is the way to ask, and the bot's work tools are
     on. Anything else is returned as it came."""
     if not session_id or not isinstance(result, str):
@@ -278,7 +281,7 @@ def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]]
         parsed = json.loads(result)
     except ValueError:
         return result
-    if not isinstance(parsed, dict) or parsed.get("outcome") != "timed_out":
+    if not isinstance(parsed, dict) or parsed.get("outcome") not in ended:
         return result
     if parsed.get("notice") in (REJECTED_ANSWER_NOTICE, REJECTED_SOME_ANSWERED_NOTICE):
         return result  # an unsealed answer was refused: the model asks again itself
