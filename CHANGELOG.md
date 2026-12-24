@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.341.2 (2026-12-24)
+
+### Fixes
+
+- With the new way of working on, a question a workstream asked you stays open when a newer message never reached that workstream, a finished job is announced again after its chat was condensed, and a job started inside a code step is always waited for.
+- A decision model's address is shown without any part that could be a key.
+
 ## 0.341.1 (2026-12-24)
 
 ### Fixes
