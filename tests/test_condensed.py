@@ -1,6 +1,6 @@
 """A chat condensed mid-turn still shows what reached it (W34, 2026-12-23): finished jobs weren't "heard" any more, so the worker
 couldn't wait on the next one, and its bot was woken over a job that had ended well."""
-import json,time
+import json,sqlite3,time
 import pytest
 from test_assignment_runtime import runtime,on,home,hermes,bots,work,rt,call,launch,end,snapshot,WORKER
 from test_two_bots import wakes
@@ -84,3 +84,33 @@ def test_one_taken_back_isnt_received_because_an_older_one_says_the_same(chat,on
     chat.opens('continue');chat.job();chat.condense('carried');time.sleep(.01);chat.opens('continue');at=time.time()
     with __import__('sqlite3').connect(chat.db) as db:db.execute("UPDATE messages SET active=0 WHERE id=(SELECT max(id) FROM messages WHERE content='continue')")
     chat.job();assert [text for _,_,text in work.work_intent.inputs(home,WORKER)]==['continue']
+
+
+@pytest.mark.parametrize('status,outcome,state',[('queued',None,'waiting'),('terminal','cancelled','blocked')])
+def test_a_job_that_ends_as_the_turn_does_is_waited_for(chat,runtime,on,wakes,status,outcome,state):
+    """Its notice is queued behind that very turn (W78, 2026-12-24)."""
+    run(chat,runtime,ONE);job=run(chat,runtime,TWO,8);finish(chat,job,retained=True)
+    with sqlite3.connect(chat.db) as db:
+        db.execute('UPDATE session_admissions SET status=?,outcome=? WHERE instr(payload_json,?)>0',(status,outcome,TWO))
+        db.execute("DELETE FROM messages WHERE display_kind='process_complete'")
+    end(runtime,'[SILENT]',None);assert rt.state(on,'W1')==state,on.ledger(kinds=('runtime',))[-3:]
+
+
+@pytest.mark.parametrize('how',CONDENSED)
+@pytest.mark.parametrize('retained',[False,True])
+@pytest.mark.parametrize('codes',[(70,255),(70,0),(0,1)])
+def test_a_failure_it_was_told_of_holds_nothing_back(chat,runtime,on,wakes,codes,retained,how):
+    """Raiden's W66, 2026-12-24: its report was filed and both jobs had ended, yet it stood waiting for one of them."""
+    for name,pid,code in zip((ONE,TWO),(7,8),codes):
+        job=run(chat,runtime,name,pid);end(runtime,'[SILENT]',None);assert rt.state(on,'W1')=='waiting'
+        finish(chat,job,retained);job.exit_code=code;on.update('W1',status='running');work.turn_started(WORKER)
+    for one in how:chat.condense(one)
+    delivered(on);end(runtime,'The run failed: 2 of 40.','completed')
+    assert rt.state(on,'W1')=='completed' and all(j['seen'] for j in snapshot(on)['jobs'].values())
+
+
+@pytest.mark.parametrize('change',["status='terminal',outcome='cancelled'","principal_id='automation:other'"])
+def test_a_failure_nobody_was_told_of_still_does(chat,runtime,on,wakes,change):
+    job=run(chat,runtime,ONE);finish(chat,job,True);job.exit_code=70
+    with sqlite3.connect(chat.db) as db:db.execute(f'UPDATE session_admissions SET {change} WHERE instr(payload_json,?)>0',(ONE,))
+    delivered(on);end(runtime,'The run failed.','completed');assert rt.state(on,'W1')=='blocked'

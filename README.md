@@ -2688,6 +2688,9 @@ With it on:
   that workstream's direction, and the Bot Chat hears it in one line.
 - A workstream says itself when it waits, needs the user or is done. Its
   result goes to the Bot Chat once, without a turn to retell it.
+- A wait lasts until its job or answer comes. Four hours without a new turn, or
+  a job nobody can account for, wakes the Bot Chat once; up to 32 jobs can be
+  out at a time. A job notice that never arrived is sent again.
 - Workstreams tell each other what matters. One names who should hear a
   finding, or, with Coordination on Automatic, a small model picks. A finding
   is passed on as data, never as permission.

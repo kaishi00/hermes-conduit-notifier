@@ -7645,7 +7645,7 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
     with _wake_lock:
         owner_turn=_turn_began.get(_began_key(home,work.ref))
         delegates=bool(_agents.get((str(home),work.ref)))
-    if owner_turn is None and not failed and text in ('','[SILENT]') and work_runtime.enabled(home):
+    if owner_turn is None and not failed and work_runtime.unmarked(text) in ('','[SILENT]') and work_runtime.enabled(home):
         with store._db(write=False) as con:
             a=work_runtime.get(con,work.ref)
             if a and a.get('deferred') and a['state'] in ('waiting','recovering') and work_runtime.current(con,a):return True
@@ -8159,7 +8159,7 @@ def _stopped_report(home: Path, store: work_store.Store, work: work_store.Work, 
     """A stopped workstream's turn ended with a reply: it's kept, and one
     that finished as the stop came (not interrupted by it) still reaches the
     coordinator."""
-    if not text or failed:
+    if not text or text == "[SILENT]" or failed:
         # Nothing from this turn: an older turn's report would read as its.
         store.update(work.ref, last_result="", only_if=("stopped",))
         return

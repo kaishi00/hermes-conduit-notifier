@@ -20,7 +20,8 @@ from . import hermes_store, work_passive, work_store, work_worker_ask
 log = logging.getLogger(__name__)
 PREFIX = 'assignment:v1:'
 GRACE = 45
-LIMIT = 4 * 3600
+LIMIT = 4 * 3600  # how long one wait may go without a new turn, never the work's whole life
+JOBS = 32  # outstanding at once
 RETRY = (60, 180)
 _lock = threading.RLock()
 _alarms = {}
@@ -167,7 +168,7 @@ def talking(a,home,sid,con):
     it asks, until it's sent new work."""
     from . import work_intent,work_questions
     who=work_intent.starter(home,sid)
-    if who=='user' or not who and work_questions.tapped(con,home,a):a.update(talk=True,until=time.time()+LIMIT)  # the limit is on working unattended
+    if who=='user' or not who and work_questions.tapped(con,home,a):a['talk']=True
     elif who!='job' and not own_answer(con,home,a):a.pop('talk',None)
     work_questions.settle(con,home,a,who=='user')
 
@@ -188,17 +189,18 @@ def begin(store,w,began):
                    **({'after':True} if reported and w.status=='done' else {}))
         if began<=a.get('turn',0):return
         if a['state'] in ('blocked','needs_input') and w.status=='running' and con.execute("SELECT 1 FROM outbox WHERE ref=? AND target=? AND created_at>? AND kind IN ('user_send','send') AND outcome NOT IN ('refused','cancelled')",(w.ref,w.session_id,a['turn'])).fetchone():
-            a['until']=began+LIMIT
             a['reopened']=w.reopened_at
             a['scope']=token(w.goal,w.title,w.cwd,w.repo)
         for key in ('accepted_until','exit_only','frontier','final','question','input_live','read_here','answers'):
             a.pop(key,None)
         if a.pop('replied',None):  # a conversation picks up again whenever the user does
-            a.update(until=began+LIMIT,reopened=w.reopened_at,scope=token(w.goal,w.title,w.cwd,w.repo))
+            a.update(reopened=w.reopened_at,scope=token(w.goal,w.title,w.cwd,w.repo))
         talking(a,store.home,w.session_id,con)
-        a.update(turn=began,intent='')
+        a.update(turn=began,intent='',until=began+LIMIT)
         owner=current(con,a)
         if owner:
+            if a.get('uncertain') and accounted(store.home,a):
+                del a['uncertain'];trace(con,w.ref,'launches-accounted')
             from . import work_retired
             work_retired.reconcile(store.home,con,a,owner,began)
             save(con,a,'working','owner-turn')
@@ -302,6 +304,24 @@ def started_in(a,entry):
 CELL='cell-child:'  # the call ID of a step inside a code cell (work_cells)
 
 
+def accounted(home,a):
+    """Whether an earlier launch that couldn't be recorded can be forgotten: no process of this chat runs that the
+    assignment doesn't know, and none ended without Hermes telling the chat."""
+    try:
+        reg=registry()
+        if not reg:return False
+        chats={a['session'],*(started_in(a,j) for j in a['jobs'].values())}  # condensed since, maybe
+        for job in [*list(reg._running.values()),*list(reg._finished.values())]:
+            if job.parent_session_id not in chats or job.id in a['jobs']:continue
+            if not job.exited:return False
+            if (job.notify_on_complete is True and getattr(job,'completion_reason','')!='killed' and not reg.is_completion_consumed(job.id)
+                    and admission(home,job.parent_session_id,job.id,job.started_at,job.session_key)=='missing'):return False
+        return True
+    except Exception:
+        log.warning('assignment: earlier launches not read',exc_info=True)
+        return False
+
+
 def record(store,w,data,call=''):
     if not enabled(store.home):return
     name=data['session_id']
@@ -311,11 +331,13 @@ def record(store,w,data,call=''):
     with store._db() as con:
         a=get(con,w.ref)
         if not a or a['state']!='working' or not current(con,a) or name in a['jobs']:return
+        if len(a['jobs'])>=JOBS:  # those that ended and were told make room
+            a['jobs']={k:j for k,j in a['jobs'].items() if not j['seen'] or k in a.get('deferred',{})}
         if (not job or job.id!=name or job.parent_session_id!=w.session_id or not job.owner_task_id
                 or not job.session_key or job.detached is not False or job.pid!=data.get('pid')
                 or type(job.pid) is not int or not w.turn_at<=job.started_at<=time.time()
                 or job.notify_on_complete is not True or data.get('notify_on_complete') is not True
-                or data.get('exit_code')!=0 or data.get('error') or len(a['jobs'])>=32):
+                or data.get('exit_code')!=0 or data.get('error') or len(a['jobs'])>=JOBS):
             a['uncertain']=True
             save(con,a,'working','unverified-launch')
             return
@@ -352,10 +374,10 @@ def admission(home,sid,name,started,route,*,finishing=False,now=''):
 def _consumed_snapshot(home,a,name,entry,job):
     # Hermes retained results deliberately omit PID. Reconstruct only the
     # identity digest, never a process, from this owner's exact launch return.
-    # Only already delivered success is eligible; no retry, adoption or re-arm.
+    # Only a result already delivered is eligible, whatever its exit; no retry, adoption or re-arm.
     if (job.id!=name or job.started_at!=entry['started'] or job.exited is not True
-            or type(job.exit_code) is not int or job.exit_code!=0 or job.completion_reason!='exited'
-            or not entry.get('call') or entry.get('failure') or not job.session_key or not job.owner_task_id):
+            or type(job.exit_code) is not int or job.completion_reason!='exited'
+            or not entry.get('call') or not job.session_key or not job.owner_task_id):
         raise ValueError('snapshot')
     from .work_intent import stands
     sid=started_in(a,entry)
@@ -371,7 +393,7 @@ def _consumed_snapshot(home,a,name,entry,job):
                 or token(name,job.started_at,pid,sid,job.owner_task_id,job.session_key)!=entry['identity']):
             raise ValueError('launch identity')
         key=json.dumps(['completion',name,job.started_at],separators=(',',':'))
-        receipts=[]
+        receipts=[];queued=False
         for req,status,outcome,payload in db.execute("SELECT request_id,status,outcome,payload_json FROM session_admissions "
                 "WHERE target_session_id=? AND principal_id=? AND instr(payload_json,?)>0",(sid,'automation:'+job.session_key,name)):
             obj=json.loads(payload);info=obj.get('local_automation_v1',{})
@@ -379,10 +401,12 @@ def _consumed_snapshot(home,a,name,entry,job):
             if not isinstance(ids,list) or key not in ids:continue
             if (ids.count(key)!=1 or info.get('owner')!=sid or info.get('target')!=sid or info.get('route')!=job.session_key
                     or info.get('identity')!=req or info.get('resumes_parent') is not True or info.get('display_kind')!='process_complete'
-                    or not (status in ('started','running') or (status=='terminal' and outcome=='completed'))):raise ValueError('admission')
+                    or not (status in ('queued','started','running') or (status=='terminal' and outcome=='completed'))):raise ValueError('admission')
+            if status=='queued':queued=True;continue
             receipts.extend(db.execute(f"SELECT min(id) FROM messages WHERE session_id IN (?,?) AND role='user' AND (? OR {stands(db)}) "
                 "AND display_kind='process_complete' AND content=? AND id>? AND timestamp>=? GROUP BY timestamp LIMIT 2",
                 (sid,a['session'],status!='terminal',obj['text'],rows[0][0],entry['started'])))
+        if queued and not receipts:return None  # it ended while a turn ran: its notice is the next one
         if len(receipts)!=1:raise ValueError('receipt')
     return receipts[0][0]
 
@@ -395,7 +419,9 @@ def inspect_job(home,a,name,entry,*,finishing=False):
         raise ValueError('identity')
     if job.pid is None and identity(job)!=entry['identity']:
         mid=_consumed_snapshot(home,a,name,entry,job)
-        if finishing:entry['consumed_message']=mid
+        if finishing and mid:entry['consumed_message']=mid
+        if job.exit_code!=0:return job,'failure'  # told or not is failure_delivery's to say
+        if mid is None:return job,'pending'
         return job,'delivered' if finishing else admission(home,sid,name,entry['started'],job.session_key)
     if identity(job)!=entry['identity']:raise ValueError('identity')
     if job.exited is False and job.exit_code is None:return job,'running'
@@ -688,13 +714,21 @@ def restore(store,w,mode,gap):
     schedule(store,a,GRACE)
     return True
 
-def unmarked(body):
-    """What a turn wrote, without a [SILENT] it opened with; only the marker when nothing but punctuation follows it. Told
-    to answer only that, a model still adds a line («[SILENT] The build is running.»; Eric, 2026-12-24): it means the
-    same, and the marker isn't for reading."""
+def marked(body):
     text=body.strip()
-    if not text.startswith('[SILENT]'):return body
-    return re.sub(r'^(?:[^\S\n]*(?:[:.,;–—]+|-+(?=\s|$))\s*|\s*)','',text[len('[SILENT]'):]) or '[SILENT]'
+    return text.startswith('[SILENT]') or text.rpartition('\n')[2].strip()=='[SILENT]'
+
+
+def unmarked(body):
+    """What a turn wrote, without a [SILENT] it opened with or closed with on a line of its own; only the marker when no
+    words are left. Told to answer only that, a model still adds a line («[SILENT] The build is running.»; Eric,
+    2026-12-24): it means the same, and the marker isn't for reading."""
+    text=body.strip()
+    if not marked(text):return body
+    head,line,last=text.rpartition('\n')
+    if line and last.strip()=='[SILENT]':text=head.rstrip()
+    if text.startswith('[SILENT]'):text=re.sub(r'^(?:[^\S\n]*(?:[:.,;–—]+|-+(?=\s|$))\s*|\s*)','',text[len('[SILENT]'):])
+    return text if any(c.isalnum() for c in text) else '[SILENT]'
 
 
 def yielded(store,w,began,said=False):
@@ -738,7 +772,7 @@ def _settle(store,w,body,began,failed):
     try:
         if not state(store,w.ref):return False
         from . import work_coord, work_questions, work_routes, work_worker_ask
-        raw=body;body=unmarked(body);silent=raw.strip().startswith('[SILENT]')
+        raw=body;body=unmarked(body);silent=marked(raw)
         wrote=t._notice_user_words(store.home,store,w,began)
         sent=[] if wrote else work_worker_ask.closing(store,w,body,began,failed)  # words to the user are theirs
         owed=t._asked_for(store,w)
