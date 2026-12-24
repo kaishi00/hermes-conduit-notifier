@@ -19,14 +19,28 @@ whose work updates had gone through quietly for a week.)
 Until Hermes counts it, a hidden turn's silence is allowed as its internal
 turns' is: nothing visible asked for a reply. Any other turn is left to
 Hermes, a human's included.
+
+A workstream's chat also shows messages Conduit put there itself: its
+coordinator's, another bot's answer, a note. Nobody waits for a reply to
+those either, and a worker that then only waits says [SILENT] (12 warnings in
+six chats on 2026-12-21 and 22). Such a turn is told by its records, never its
+words alone: this process sent it, Hermes' record of the running turn
+carries Conduit's submission id, and the chat's newest user row is those
+words, in one of its forms. The user's words after it,
+steered or queued, are a newer row, and Hermes' rule stands.
 """
 
 from __future__ import annotations
 
 import functools
 import importlib
+import json
 import logging
+import pathlib
+import re
+import sqlite3
 import threading
+from contextlib import closing
 from typing import Any, Callable, Optional
 
 try:
@@ -48,15 +62,59 @@ _GUARD_FLAG = "__conduit_hidden_silence__"
 # Every load's guard on duty (on_duty, notifier#1196).
 ON_DUTY = "conduit_push_hidden_silence_guards"
 
+# Chats this process sent a coordination message into, and whose home each is in: one list for every load.
+SENT = "conduit_push_coordination_sent"
+SENT_KEEP = 512
+
 _lock = threading.Lock()
 # Hermes' filters module, its own rule, and this load's guard.
 _installed: Optional[tuple[Any, Callable[..., Any], Callable[..., Any]]] = None
+
+
+def sent(session_id: str, home: Any) -> None:
+    """Conduit is about to put a coordination message into this chat."""
+    lock, rows = on_duty.holder(SENT)
+    with lock:
+        rows[:] = [row for row in rows if row[0] != session_id][-SENT_KEEP + 1:] + [(session_id, str(home))]
+
+
+def _coordination_turn(agent_result: Any) -> bool:
+    """Whether the newest user row of the chat this turn ran in is one Conduit sent there. False when it can't be read."""
+    try:
+        sid = agent_result.get("session_id") if isinstance(agent_result, dict) else None
+        if not sid or agent_result.get("failed"):
+            return False
+        lock, rows = on_duty.holder(SENT)
+        with lock:
+            home = next((row[1] for row in rows if row[0] == sid), None)
+        if home is None:
+            return False
+        uri = (pathlib.Path(home) / "state.db").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.3)) as db:
+            row = db.execute("SELECT content, display_kind FROM messages WHERE session_id = ? "
+                             "AND role = 'user' AND active = 1 ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+            # Who submitted the turn that is running: Hermes' own record (the row's copy of it is dropped later).
+            ran = db.execute("SELECT request_id, payload_json FROM session_admissions WHERE target_session_id = ? "
+                             "AND status IN ('started', 'running') ORDER BY seq DESC LIMIT 2", (sid,)).fetchall()
+        if row is None or row[1] or len(ran) != 1 or not re.fullmatch(r"conduit-plugin-[a-f0-9]{32}", ran[0][0] or ""):
+            return False
+        if json.loads(ran[0][1]).get("text") != row[0]:
+            return False
+        from . import work_attribution, work_coord
+        # A peer's fact as well: work that was waiting may just go on waiting.
+        return row[0].startswith(work_coord.PEER_FACT) or any(work_attribution._shape(kind, row[0]) for kind in ("start", "send", "answer"))
+    except Exception:  # noqa: BLE001 - Hermes' own rule then
+        logger.debug("conduit_push: couldn't tell whose turn this was", exc_info=True)
+        return False
 
 
 def _guard(own: Callable[..., Any]) -> Callable[..., Any]:
     def allowed(display_kind: Any, reply_expected: Optional[bool] = None, *args: Any, **kwargs: Any) -> Any:
         # A sender that says it wants a reply keeps Hermes' rule.
         if display_kind == HIDDEN and reply_expected is not True:
+            return True
+        if (not display_kind and reply_expected is None and kwargs.get("allow_silence") is not False
+                and _coordination_turn(kwargs.get("agent_result"))):
             return True
         return own(display_kind, reply_expected, *args, **kwargs)
 

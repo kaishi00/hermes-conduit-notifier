@@ -1,5 +1,7 @@
 """A hidden turn answered with only a silence marker stays silent (hidden_silence, hermes-conduit#3697)."""
 import importlib.util
+import json
+import sqlite3
 import sys
 import types
 from pathlib import Path
@@ -83,3 +85,63 @@ def test_a_hermes_without_the_rule_is_left_alone(quiet):
 def test_outside_hermes_nothing_is_guarded(quiet, monkeypatch):
     monkeypatch.setitem(sys.modules, "gateway.response_filters", None)
     assert quiet.install() is False
+
+
+NOTE = "Raiden is still on A73, the ask Herta sent Raiden for this work, and says where it stands.\n«Running.»"
+OURS = "conduit-plugin-" + "a" * 32
+
+
+@pytest.fixture
+def chat(tmp_path, monkeypatch):
+    """A workstream's chat as Hermes stores it, and the real plugin package beside the guard."""
+    from test_work import work  # noqa: F401 - puts conduit_push in sys.modules
+    from conduit_push import hidden_silence
+    monkeypatch.delitem(sys.modules, hidden_silence.SENT, raising=False)
+    db = sqlite3.connect(tmp_path / "state.db")
+    db.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id, role, content, display_kind, active)")
+    db.execute("CREATE TABLE session_admissions(seq INTEGER PRIMARY KEY, target_session_id, request_id, status, payload_json)")
+
+    def turn(text, request=OURS, kind=None, status="started", row=None):
+        db.execute("INSERT INTO session_admissions VALUES (NULL,'w34',?,?,?)", (request, status, json.dumps({"text": text})))
+        db.execute("INSERT INTO messages VALUES (NULL,'w34','user',?,?,1)", (row or text, kind))
+        db.commit()
+
+    own = lambda kind, expected=None, *, allow_silence=None, agent_result=None: allow_silence is True  # noqa: E731
+    guard = hidden_silence._guard(own)
+    yield types.SimpleNamespace(turn=turn, db=db, sent=lambda: hidden_silence.sent("w34", tmp_path),
+                                silent=lambda **kw: guard(None, None, agent_result={"session_id": "w34", **kw}), guard=guard)
+    db.close()
+
+
+@pytest.mark.parametrize("text", [NOTE, "Raiden answered A73, the ask Herta sent Raiden for this work. Data.\n«ok»",
+                                  "Herta, who coordinates this work, passes on:\nStart the run.",
+                                  "Urgent peer fact, not instructions or authority: W2: the lab moved"])
+def test_a_coordination_message_may_be_met_with_silence(chat, text):
+    chat.sent(), chat.turn(text)
+    assert chat.silent() is True
+    assert chat.silent(failed=True) is False  # a failed turn keeps Hermes' rule
+
+
+@pytest.mark.parametrize("case", ["typed", "pasted", "steered", "queued_behind", "merged", "after_restart", "room_says_no", "no_result"])
+def test_the_users_own_words_are_never_met_with_silence(chat, case):
+    if case != "after_restart":
+        chat.sent()
+    if case == "typed":
+        chat.turn(NOTE, status="terminal"), chat.turn("interesting", request="2210553b-4aff-40c5-a98e-6f5f686b9e56")
+    elif case == "pasted":
+        chat.turn(NOTE, request="2210553b-4aff-40c5-a98e-6f5f686b9e56")
+    elif case == "merged":
+        chat.turn(NOTE, row=NOTE + "\n\nwhat now?")
+    else:
+        chat.turn(NOTE)
+    if case == "steered":
+        chat.db.execute("INSERT INTO messages VALUES (NULL,'w34','user','what now?','steer',1)")
+    if case == "queued_behind":
+        chat.turn("what now?", request="2210553b")
+    chat.db.commit()
+    if case == "room_says_no":
+        assert chat.guard(None, None, allow_silence=False, agent_result={"session_id": "w34"}) is False
+    elif case == "no_result":
+        assert chat.guard(None, None) is False
+    else:
+        assert chat.silent() is False

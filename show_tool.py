@@ -414,6 +414,7 @@ class ReviewHost:
         raise NotImplementedError
 
     def in_workstream(self, session: str) -> bool:
+        """Whether the chat is a workstream's whose Bot Chat shows its reviews."""
         return False
 
     def is_bot_chat(self, session: str) -> bool:

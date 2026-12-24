@@ -35,6 +35,7 @@ FOLLOWS_CHATS = {
     ("POST", "/watch-tools/grant"), ("POST", "/watch-tools/revoke"),
     ("GET", "/watch-audio/status"), ("POST", "/watch-audio/prepare"),
     ("GET", "/workstreams"), ("GET", "/workstreams/settings"), ("POST", "/workstreams/settings"),
+    ("POST", "/workstreams/test-model"),
     ("POST", "/workstreams/adopt"), ("POST", "/workstreams/call-ended"), ("POST", "/workstreams/{ref}/{action}"),
     ("POST", "/voice/sessions"), ("GET", "/voice/chat-calls"), ("GET", "/voice/tags"), ("POST", "/voice/tags"),
     ("POST", "/voice/archive"), ("GET", "/voice/summary"), ("POST", "/voice/summary"),

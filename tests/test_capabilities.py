@@ -251,6 +251,7 @@ def test_every_capability_names_a_served_route_family():
         "waiting-replies": "/waiting",
         "approval-push-answers": "/waiting/approval",
         "bot-work-settings": "/workstreams/settings",
+        "managed-work": "/workstreams/settings",
         "work-adopt": "/workstreams/adopt",
         "work-call-ended": "/workstreams/call-ended",
         "board-checklists": "/boards/checklists",

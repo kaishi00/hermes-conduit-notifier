@@ -2308,7 +2308,7 @@ def test_linked_plugins_tell_each_other_their_version_and_match(home, monkeypatc
 
     for side in (eric, mona):
         shown = side.get(link_id)
-        assert shown["plugin"] == events.PLUGIN_VERSION
+        assert shown["plugin"] == events.PLUGIN_VERSION.partition("-")[0]
         assert shown["behind"] is None
 
 

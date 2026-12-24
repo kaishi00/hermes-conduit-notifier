@@ -121,7 +121,12 @@ def _proof(store: work_store.Store, work: work_store.Work, row: dict, action: Ac
     if not sends or sends[-1]["id"] != action.item:
         return False
     send = sends[-1]
-    if (send["target"] != action.session or send["outcome"] != "accepted" or not send["delivered_at"]
+    if send['outcome']=='queued':
+        from . import work_runtime
+        if not work_runtime.enabled(store.home) or not send['accepted_at'] or send['accepted_at']>work.turn_at:return False
+        if _latest_prompts(store.home,[action.session]).get(action.session)!=action.prompt:return False
+    elif send['outcome']!='accepted':return False
+    if (send["target"] != action.session or not send["delivered_at"]
             or not row["answered_at"] < send["created_at"] <= work.turn_at):
         return False
     if not action.evidence:

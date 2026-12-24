@@ -2603,8 +2603,9 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/approve` or `/deny` with `{request_id}` | `{ok, work}` |
 | POST | `/api/plugins/conduit_push/workstreams/<question>/approve` or `/decline` (`<question>`: an open question's id, P1, from `coordination`'s items or `/waiting`'s `questions`) | `{ok, id, status}`; `not_now` (409) once it's answered |
 | POST | `/api/plugins/conduit_push/workstreams/<question>/answer` with `{choice}` (0.189.0+; a question whose card's `actions` is `["answer"]`) | `{ok, id, status: "answered"}`; `unknown_choice` (400) for a choice it doesn't offer, `not_now` (409) once it's answered |
-| GET | `/api/plugins/conduit_push/workstreams/settings` | `{ok, policy, policies, quick_steps, quick_steps_choices, coordination, coordinations, watch_budget, max_running, max_running_limit, after_restart, workstream_approvals, chat_approvals, workstream_model, unavailable}` (`policy`: off, strict, lookups or open; `policies`: the ones this plugin takes; `quick_steps`: the steps a lookups turn does in the Bot Chat) |
-| POST | `/api/plugins/conduit_push/workstreams/settings` with any of `{policy, quick_steps, coordination, watch_budget, max_running, after_restart, workstream_approvals, workstream_model}` | the settings as they are now. Send `watch_budget` only if returned by GET and deliberately changed: both integer fields `{reads, wakeups}` together. Omit to preserve the current pair. |
+| GET | `/api/plugins/conduit_push/workstreams/settings` | `{ok, policy, policies, quick_steps, quick_steps_choices, coordination, coordinations, watch_budget, max_running, max_running_limit, after_restart, workstream_approvals, chat_approvals, workstream_model, managed_work, managed_work_picked, managed_work_host, impact_route?, decision_model?, unavailable}` (`managed_work`: whether this bot runs the new way of working, on or off; `managed_work_picked`: whether its user chose; `managed_work_host`: this Hermes' default, or null; `impact_route` and `decision_model` only with it on; `policy`: off, strict, lookups or open; `policies`: the ones this plugin takes; `quick_steps`: the steps a lookups turn does in the Bot Chat) |
+| POST | `/api/plugins/conduit_push/workstreams/settings` with any of `{policy, quick_steps, coordination, watch_budget, max_running, after_restart, workstream_approvals, workstream_model, managed_work, managed_work_host, impact_route}` | the settings as they are now. `managed_work` (on or off) is this bot's own pick; `managed_work_host` takes only `on`, for every bot that never picked, and leaves a choice this Hermes already has; `impact_route` (on or off) needs the new way of working on. Send `watch_budget` only if returned by GET and deliberately changed: both integer fields `{reads, wakeups}` together. Omit to preserve the current pair. |
+| POST | `/api/plugins/conduit_push/workstreams/test-model` | asks the bot's decision model one made-up question: `{ok, works, why, format, model}` (`why`: a short code when it doesn't work); `missing` with the new way of working off |
 | POST | `/api/plugins/conduit_push/workstreams/adopt` with `{session_id, title, via, goal?, chat?, result?}` (`via`: `phone` or `watch`; `result`: the reply of a turn that ended before the phone kept it, which settles the row; `chat`: the chat the call is kept with, so the Bot Chat's makes it the coordinator's workstream, `call` on its row; `call`: the call's own id) | `{ok, ref, adopted, work}`; the same call's session again answers with its row, `adopted` false; `taken` (409) for one of the bot's own workstreams' sessions; `invalid` (400) when `session_id`, `title`, `goal`, `chat` or `result` isn't text; `off` (409) when the bot's workstreams are off |
 | POST | `/api/plugins/conduit_push/workstreams/call-ended` with `{chat, call?}` (a call kept with that chat ended, in any voice mode) | `{ok, bot_chat}`; `bot_chat` is true when the chat is the Bot Chat, whose held updates go 15 s later when the hold is this call's (`call`, the id its adopts named); 400 without `chat` |
 
@@ -2665,6 +2666,37 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
   queued; not sent again), `off`, `taken`, `missing`, `unknown_action`
   and `too_long`, a 502 (`hermes`) when Hermes refused it or didn't answer in time, and a 503
   (`unavailable`) when the session API isn't in this process.
+
+### The new way of working (beta)
+
+Off unless someone turns it on, so a plugin update alone changes nothing. A
+TestFlight build of Conduit turns it on for the Hermes it connects to
+(`managed_work_host`), and Edit Bot > Work has each bot's own switch, which
+always wins (`managed_work`). It reports as the `managed-work` capability.
+
+With it on:
+
+- The user talks to a workstream in its own chat. What they settle there is
+  that workstream's direction, and the Bot Chat hears it in one line.
+- A workstream says itself when it waits, needs the user or is done. Its
+  result goes to the Bot Chat once, without a turn to retell it.
+- Workstreams tell each other what matters. One names who should hear a
+  finding, or, with Coordination on Automatic, a small model picks. A finding
+  is passed on as data, never as permission.
+- A workstream may ask another bot on the same Hermes for help with its task,
+  and start or pass on separate work the user asks for in its chat.
+
+That model is the bot's `conduit_work_watch` helper: Hermes' own choice, one
+from its providers, or a name, endpoint and key. The endpoint decides the
+request: `/systemone`, `/decisions`, or an ordinary chat. The findings it judges
+go to that provider, which Edit Bot > Work says beside it. Plain http is taken
+only on a private network, reads count against the bot's hourly budget, and when
+the model fails work carries on without it. The key stays in Hermes' config and
+is never sent back.
+
+A bot's own pick is kept in `<its home>/conduit/passive-v1` (`on` or `off`),
+the host's in `conduit-host-defaults.json`. For support, `off` in
+`conduit/assignment-v1` or `conduit/worker-ask-v1` turns that one part off.
 
 ## Chat takeover
 

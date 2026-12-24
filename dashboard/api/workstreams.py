@@ -78,6 +78,10 @@ def workstreams_set_settings(body: Optional[dict]) -> Dict[str, Any]:
     return _work_tool().app_set_settings(core._calls_home(), body)
 
 
+def workstreams_test_decision_model() -> Dict[str, Any]:
+    return _work_tool().app_test_decision_model(core._calls_home())
+
+
 def workstreams_adopt(body: dict) -> Dict[str, Any]:
     return _work_tool().adopt(core._calls_home(), body.get("session_id"), body.get("title"),
                               via=str(body.get("via") or ""), goal=body.get("goal") or "", chat=body.get("chat"),
@@ -145,7 +149,10 @@ async def get_workstreams_settings(request: Request, response: Response, profile
     work sent to one whose model the user didn't change in its chat, {"model",
     "provider"?, "reasoning_effort"?}, {"reasoning_effort"} for the Bot
     Chat's model at that level, or null for the bot's own) and
-    ``unavailable`` (why workstreams can't run on this Hermes, or '')."""
+    ``unavailable`` (why workstreams can't run on this Hermes, or ''),
+    ``managed_work`` (on or off: the new way of working), with
+    ``managed_work_picked`` (whether this bot's user chose) and
+    ``managed_work_host`` (this Hermes' default, or null)."""
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)
     return await _workstreams_route("workstreams settings", profile, workstreams_settings)
@@ -167,6 +174,19 @@ async def post_workstreams_settings(request: Request, response: Response, profil
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Expected a JSON object", headers={"Cache-Control": "no-store"})
     return await _workstreams_route("workstreams settings", profile, lambda: workstreams_set_settings(body),
+                                    _workstream_actions_limiter)
+
+
+@router.post("/workstreams/test-model")
+@core.follows_chats
+async def post_workstreams_test_model(request: Request, response: Response, profile: Optional[str] = None) -> Any:
+    """The Test button beside the decision model in Edit Bot > Work: sends the
+    saved model one made-up question. ``works``, ``why`` it doesn't (a short
+    code), ``format`` (systemone, decisions or chat) and ``model``. Never the
+    key, the provider's own words or anything of the user's."""
+    response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    return await _workstreams_route("workstreams test model", profile, workstreams_test_decision_model,
                                     _workstream_actions_limiter)
 
 

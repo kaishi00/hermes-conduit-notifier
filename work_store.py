@@ -25,6 +25,7 @@ answered.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -33,7 +34,7 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
@@ -173,7 +174,8 @@ KINDS = ("workstream", "ask_out", "ask_in")
 STATUSES = ("starting", "running", "needs_you", "waiting", "ready", "done", "failed", "stopped", "interrupted")
 # "ready" stays active: it waits on the user to look, until it's closed.
 ACTIVE = ("starting", "running", "needs_you", "waiting", "ready")
-RESULT_CHARS = 2000
+RESULT_CHARS = 2000   # shown
+KEPT_CHARS = 16_000   # kept: a report cut here went on as the whole answer (Raiden's A68, 2026-12-22)
 TITLE_CHARS = 80
 GOAL_CHARS = 2000
 STEP_SUMMARY_CHARS = 200
@@ -508,6 +510,13 @@ def _exclusive_file(handle: Any) -> Iterator[None]:
         yield
 
 
+def kept_chars(home: Path) -> int:
+    """How much of a report is kept: all of it that fits in the new way of working, as much as is shown in the old."""
+    from . import work_passive
+
+    return KEPT_CHARS if work_passive.enabled(home) else RESULT_CHARS
+
+
 class HostDefaultUnreadable(OSError):
     """The host's defaults file is there but couldn't be read this time."""
 
@@ -557,6 +566,17 @@ def set_host_default_policy(home: Path, policy: Optional[str]) -> None:
     reader never sees half a file."""
     if policy is not None and policy not in POLICIES:
         raise ValueError(f"policy must be one of {', '.join(POLICIES)}")
+
+    def change(data: dict) -> None:
+        if policy is None:
+            data.pop("workstreams", None)
+        else:
+            data["workstreams"] = policy
+
+    _change_host_defaults(home, change)
+
+
+def _change_host_defaults(home: Path, change: Any) -> None:
     path = host_root(home) / HOST_DEFAULTS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f".{path.name}.lock")
@@ -570,10 +590,7 @@ def set_host_default_policy(home: Path, policy: Optional[str]) -> None:
         except (FileNotFoundError, ValueError):
             data = {}
         data = data if isinstance(data, dict) else {}
-        if policy is None:
-            data.pop("workstreams", None)
-        else:
-            data["workstreams"] = policy
+        change(data)
         body = (json.dumps(data, indent=2) + "\n").encode("utf-8")
         fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
@@ -591,6 +608,46 @@ def set_host_default_policy(home: Path, policy: Optional[str]) -> None:
             raise
         with _host_default_cache_lock:
             _host_default_cache.pop(str(path), None)
+            _managed_cache.pop(str(path), None)
+
+
+# Whether bots of this Hermes that never picked run the new way of working. A
+# TestFlight Conduit turns it on once; nothing kept is off.
+MANAGED_WORK = ("on", "off")
+_managed_cache: dict[str, tuple[float, Optional[str]]] = {}
+
+
+def host_managed_work(home: Path) -> Optional[str]:
+    """``on``, ``off`` or None when nobody chose. A file that can't be read is None, and read again next time."""
+    path = host_root(home) / HOST_DEFAULTS_FILE
+    key, now = str(path), time.monotonic()
+    with _host_default_cache_lock:
+        hit = _managed_cache.get(key)
+    if hit and now - hit[0] < HOST_DEFAULT_CACHE_S:
+        return hit[1]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, RecursionError):
+        data = None
+    except OSError:
+        return None
+    value = data.get("managed_work") if isinstance(data, dict) else None
+    value = value if value in MANAGED_WORK else None
+    with _host_default_cache_lock:
+        _managed_cache[key] = (now, value)
+    return value
+
+
+def set_host_managed_work(home: Path, value: str, *, only_if_unset: bool = False) -> None:
+    """Keeps the host's choice. With ``only_if_unset`` one already made stands."""
+    if value not in MANAGED_WORK:
+        raise ValueError("managed_work is on or off")
+
+    def change(data: dict) -> None:
+        if not only_if_unset or data.get("managed_work") not in MANAGED_WORK:
+            data["managed_work"] = value
+
+    _change_host_defaults(home, change)
 
 
 class Store:
@@ -779,7 +836,7 @@ class Store:
     def add(self, kind: str, *, title: str, goal: str = "", coordinator: str = "", requested_by: Optional[dict] = None,
             executor: Optional[dict] = None, reply_to: Optional[dict] = None, ask_id: str = "", cwd: str = "",
             repo: str = "", status: str = "starting", running_limit: Optional[int] = None,
-            session_id: str = "") -> Optional[Work]:
+            session_id: str = "", ask_guard: Optional[tuple] = None) -> Optional[Work]:
         """A new row under the next ref of its kind, with a fresh idempotency
         key for the session it will start (Hermes answers a repeated create
         under it with the same session; a new start is a new row and key).
@@ -794,6 +851,27 @@ class Store:
         letter = "W" if kind == "workstream" else "A"
         now = time.time()
         with self._db() as con:
+            if ask_guard:
+                # Serialize the caller revision, outstanding chain and hourly slot with creation.
+                w, target, cap, tell, chain, depth = ask_guard
+                current = con.execute('SELECT * FROM work WHERE ref=?',(w.ref,)).fetchone()
+                if (not current or _work(current)!=w or w.status!='running' or kind!='ask_out'
+                        or con.execute('SELECT count(*) FROM work WHERE session_id=?',(w.session_id,)).fetchone()[0]!=1):
+                    return None
+                live = {chain[0]}
+                for row in con.execute("SELECT requested_by FROM work WHERE kind='ask_in' AND closed_at=0 AND status='running'"):
+                    live.update(json.loads(row[0])['chain'])
+                if live != set(chain) or len(live)>depth or target in live:
+                    return None
+                since = now - 3600
+                used = sum(json.loads(x[0]).get('bot') == target for x in con.execute(
+                    "SELECT executor FROM work WHERE kind='ask_out' AND created_at>=?",(since,)))
+                used += con.execute('SELECT count(*) FROM outbox WHERE kind=? AND target=? AND created_at>=?',
+                                    (tell,target,since)).fetchone()[0]
+                used += con.execute('SELECT count(*) FROM handoffs WHERE target_profile=? AND created_at>=?',
+                                    (target,since)).fetchone()[0]
+                if used>=cap:
+                    return None
             if session_id:
                 kept = con.execute("SELECT * FROM work WHERE session_id = ? AND kind = 'workstream' "
                                    "ORDER BY created_at LIMIT 1",
@@ -1021,7 +1099,7 @@ class Store:
         if "status" in fields and fields["status"] not in STATUSES:
             raise ValueError(f"unknown status {fields['status']}")
         if "last_result" in fields:
-            fields["last_result"] = _clip(fields["last_result"], RESULT_CHARS)
+            fields["last_result"] = _clip(fields["last_result"], kept_chars(self.home))
         if "title" in fields:
             fields["title"] = _clip(fields["title"], TITLE_CHARS)
         values = {key: (json.dumps(value) if key in _JSON_FIELDS else value) for key, value in fields.items()}
@@ -1081,7 +1159,7 @@ class Store:
                 (ref, session_id, turn_id, tool_call_id, tool, _clip(summary, STEP_SUMMARY_CHARS), time.time()))
             return int(cursor.lastrowid)
 
-    def step_ended(self, ref: str, *, tool: str, tool_call_id: str = "", outcome: str = "ok", prefix: str = "") -> bool:
+    def step_ended(self, ref: str, *, tool: str, tool_call_id: str = "", outcome: str = "ok", prefix: str = "", strict: bool = False) -> bool:
         """Closes the step: by its call id, else the oldest open step of that
         tool (or, with a prefix, journaled under a name that starts with it).
         False when no open step matched."""
@@ -1090,6 +1168,16 @@ class Store:
             if tool_call_id:
                 row = con.execute("SELECT id FROM steps WHERE ref = ? AND tool_call_id = ? AND ended_at = 0 "
                                   "ORDER BY id LIMIT 1", (ref, tool_call_id)).fetchone()
+            if strict:
+                from . import work_runtime
+                assignment = work_runtime.get(con, ref)
+                strict = bool(assignment and assignment['state']=='working')
+            if strict:
+                if not tool_call_id or not row or tool_call_id.startswith('cell-child:'):
+                    return False
+                actual = con.execute('SELECT tool FROM steps WHERE id=?', (row['id'],)).fetchone()[0]
+                if actual != tool and not (prefix and actual.startswith(prefix)):
+                    return False
             if row is None and prefix:
                 row = con.execute("SELECT id FROM steps WHERE ref = ? AND substr(tool, 1, ?) = ? AND ended_at = 0 "
                                   "ORDER BY id LIMIT 1", (ref, len(prefix), prefix)).fetchone()
@@ -1129,17 +1217,135 @@ class Store:
 
     # The outbox
 
-    def outbox_add(self, ref: str, kind: str, target: str, text: str, own: bool = False) -> str:
+    def outbox_add(self, ref: str, kind: str, target: str, text: str, own: bool = False, *, item: str = "") -> str:
         """Written before Hermes is asked, so a send a restart cut off can be
         found and checked against the target's transcript. ``own``: sent
         from a turn the Bot Chat started itself. Its ``host`` is the process
         writing it, which settles it while it runs (notifier#744)."""
-        item = f"out-{uuid.uuid4().hex[:16]}"
+        item = item or f"out-{uuid.uuid4().hex[:16]}"
         with self._db() as con:
             con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, own, host) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item, ref, kind, target, text, time.time(), 1 if own else 0,
                                                             host_stamp()))
         return item
+
+    @staticmethod
+    def _answer_revision(con, item: str, ask_ref: str, chat: str, line: str) -> dict:
+        # Bind the immutable transport to the *current* ask and owner generation.
+        # This is a receipt for data, not an answer to a user's proposal.
+        answer = con.execute("SELECT * FROM outbox WHERE id=? AND kind='answer'", (item,)).fetchone()
+        ask = con.execute("SELECT * FROM work WHERE ref=? AND kind='ask_out'", (ask_ref,)).fetchone()
+        if not answer or not ask or not ask["ask_id"] or ask["status"] != "done" or ask["closed_at"]:
+            return {}
+        owner = con.execute("SELECT * FROM work WHERE ref=? AND kind='workstream'", (answer["ref"],)).fetchone()
+        target = json.loads(ask["reply_to"])
+        if (not owner or not chat or owner["coordinator"] != chat or ask["coordinator"] != chat
+                or owner["closed_at"] or owner["session_id"] != answer["target"] or target.get("to") != "work"
+                or target.get("ref") != owner["ref"] or not answer["text"].endswith(f"[delivery:{item}]")):
+            return {}
+        if json.loads(ask['requested_by']) not in ({'by': by, 'work': owner['ref']} for by in ('worker','coordinator')):
+            return {}
+        material = [ask["ask_id"], ask["updated_at"], ask["last_result"], ask["executor"], ask["reply_to"],
+                    owner["created_at"], owner["reopened_at"], owner["session_id"], owner["ref"], chat,
+                    answer["created_at"], answer["text"], line]
+        return {"v": 1, "ask": ask_ref, "ask_id": ask["ask_id"], "worker": owner["ref"], "item": item,
+                "revision": hashlib.sha256(json.dumps(material).encode()).hexdigest()}
+
+    def queued_answer(self, item: str, ask: Work, owner: Work, chat: str, line: str) -> str:
+        """Commit broker acceptance, queue notice and causal edge together."""
+        notice = "queued-" + item
+        with self._db() as con:
+            now = time.time()
+            proof = self._answer_revision(con, item, ask.ref, chat, line)
+            if (not proof or proof["ask_id"] != ask.ask_id or proof["worker"] != owner.ref
+                    or not con.execute("SELECT 1 FROM work WHERE ref=? AND updated_at=? AND last_result=?",
+                                       (ask.ref, ask.updated_at, ask.last_result)).fetchone()
+                    or not con.execute("SELECT 1 FROM work WHERE ref=? AND session_id=? AND created_at=? "
+                                       "AND reopened_at=?", (owner.ref, owner.session_id, owner.created_at,
+                                                             owner.reopened_at)).fetchone()):
+                return ""
+            if not con.execute("UPDATE outbox SET outcome='queued', accepted_at=? WHERE id=? AND outcome=''",
+                               (now, item)).rowcount:
+                return ""
+            con.execute("INSERT INTO outbox (id,ref,kind,target,text,created_at,host) VALUES (?,'','line',?,?,?,?)",
+                        (notice, chat, line, now, host_stamp()))
+            con.execute("INSERT INTO events(ref,kind,who,source,detail,at,key) "
+                        "VALUES (?,'answer_queued','plugin',?,?,?,?)",
+                        (owner.ref, notice, json.dumps(proof), now, 'queued:' + item))
+        return notice
+
+    def answer_pair(self, item: str) -> Optional[dict]:
+        rows = self._read("SELECT a.target, a.text, a.created_at, n.target AS chat, n.text AS line FROM outbox a "
+                          "JOIN outbox n ON n.id='queued-' || a.id AND n.kind='line' "
+                          "WHERE a.id=? AND a.kind='answer' AND a.outcome='queued'", (item,))
+        return rows[0] if rows else None
+
+    def acknowledge_answer(self, item: str, chat: str, line: str, message: int, *, retire: bool) -> bool:
+        """A single, current owner transcript receipt. Never dispatch or change a decision."""
+        notice = 'queued-' + item
+        with self._db() as con:
+            queued = con.execute("SELECT detail FROM events WHERE key=? AND kind='answer_queued' AND source=?",
+                                 ('queued:' + item, notice)).fetchone()
+            row = con.execute("SELECT * FROM outbox WHERE id=? AND kind='line' AND target=? AND text=?",
+                              (notice, chat, line)).fetchone()
+            if not queued or not row or (retire and row['outcome'] not in ('', 'redundant')):
+                return False
+            proof = json.loads(queued[0])
+            if not proof or self._answer_revision(con, item, proof['ask'], chat, line) != proof:
+                return False
+            if retire:
+                target = con.execute("SELECT * FROM work WHERE ref=? AND status='running' AND left_alone_at=0",
+                                     (proof['worker'],)).fetchone()
+                if not target:
+                    return False
+                owner = _work(target)
+                if owner.repo:
+                    # Only a transport receipt, not a PR verdict. Do not retire
+                    # ordinary legacy queue notices or stale dependency edges.
+                    from . import work_runtime, work_passive
+                    if not work_runtime.enabled(self.home):return False
+                    assignment=work_runtime.get(con,owner.ref)
+                    ask=con.execute('SELECT * FROM work WHERE ref=?',(proof['ask'],)).fetchone()
+                    edge=con.execute("SELECT detail FROM events WHERE key=? AND kind='dependency_bound' AND ref=?",
+                                     ('edge:'+proof['ask_id'],owner.ref)).fetchone()
+                    if (not assignment or assignment['state'] not in ('working','waiting','recovering')
+                            or work_runtime.current(con,assignment)!=owner or not ask or not edge
+                            or edge[0]!=work_passive.edge(_work(ask),owner)
+                            or assignment['scope']!=work_runtime.token(owner.goal,owner.title,owner.cwd,owner.repo)):
+                        return False
+                from . import work_worker_ask
+                if (owner.error or owner.progress.get('ready') or owner.progress.get('screen')
+                        or owner.ask_id or owner.reply_to != {'to': 'coordinator', 'session': chat}
+                        or work_worker_ask.owner(owner) != {'by': 'user', 'via': chat}
+                        or con.execute("SELECT 1 FROM proposals WHERE status='open'").fetchone()
+                        or con.execute("SELECT 1 FROM events WHERE ref IN (?,?) AND kind IN "
+                                       "('flag','assumes','user','failed','changed','found','sent') AND at>=?",
+                                       (owner.ref, proof['ask'], owner.turn_at)).fetchone()):
+                    return False
+                # Only the directed ask -> worker edge is satisfied. Never
+                # infer completion of a sibling edge or an unknown target.
+                pending = con.execute("SELECT reply_to FROM work WHERE kind='ask_out' "
+                                      "AND closed_at=0 AND status='waiting'")
+                for other in pending:
+                    link = json.loads(other[0])
+                    if not ((link.get('to') == 'work' and link.get('ref') and link['ref'] != owner.ref)
+                            or link == {'to':'coordinator','session':chat}):
+                        return False
+            if not con.execute("SELECT 1 FROM outbox WHERE id=? AND outcome='queued' AND accepted_at>0",
+                               (item,)).fetchone():
+                return False
+            detail = json.dumps({**proof, 'message': message}, sort_keys=True)
+            now = time.time()
+            con.execute("INSERT OR IGNORE INTO events(ref,kind,who,source,detail,at,key) "
+                        "VALUES (?,'answer_owner_received','plugin',?,?,?,?)",
+                        (proof['worker'], item, detail, now, 'owner:' + item))
+            if not con.execute("SELECT 1 FROM events WHERE key=? AND kind='answer_owner_received' "
+                               "AND source=? AND detail=?", ('owner:' + item, item, detail)).fetchone():
+                return False
+            con.execute("UPDATE outbox SET delivered_at=? WHERE id=? AND delivered_at=0", (now, item))
+            if retire:
+                con.execute("UPDATE outbox SET outcome='redundant' WHERE id=? AND outcome=''", (notice,))
+            return True
 
     def outbox_delivered(self, item: str) -> None:
         """The send showed in its target's saved messages."""
@@ -1255,14 +1461,14 @@ class Store:
             return woke
 
     def event_add(self, ref: str, kind: str, who: str, text: str, *, source: str = "", key: str = "",
-                  detail: str = "", at: Optional[float] = None) -> bool:
+                  detail: str = "", at: Optional[float] = None, transaction=None) -> bool:
         """One thing that happened in a workstream: what (``kind``), who
         said it (worker, user, coordinator or plugin) and where it was read
         from (``source``: a session, a saved message, an outbox row).
         ``key`` names it, so the same thing read twice is kept once: False
         then. Rows older than EVENTS_KEEP_S go as new ones come."""
         now = time.time()
-        with self._db() as con:
+        with (self._db() if transaction is None else nullcontext(transaction)) as con:
             if key and con.execute("SELECT 1 FROM events WHERE key = ?", (key,)).fetchone():
                 return False
             con.execute("INSERT INTO events (ref, kind, who, source, text, detail, at, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
