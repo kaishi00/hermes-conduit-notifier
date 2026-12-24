@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.1 (2026-12-24)
+
+### Fixes
+
+- With `ring_near_expiry` on, Hermes could call about an approval it had already stopped waiting on (#1883).
+
 ## 0.343.0 (2026-12-24)
 
 ### New and improved
