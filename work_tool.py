@@ -5113,22 +5113,22 @@ def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broke
 
 # Meta key: a workstream whose turn Restart Now stopped (when it was tapped).
 _CUT = "restart_cut:"
+_CUT_KEPT_S = 1800.0
 
 
 def _cut_by_restart_now(store: work_store.Store) -> list[str]:
     """The workstreams Restart Now stopped in the process before this one, for
     recovery to carry on like any other a restart cut off. One that had a turn
-    since isn't among them (the turn's start cleared it)."""
+    since isn't among them (the turn's start cleared it), nor one whose restart
+    came only long after: that tap was given up."""
     refs = []
     for key in store.meta_keys(_CUT):
-        try:
-            at = float(store.get_meta(key) or 0)
-        except ValueError:
-            at = 0.0
-        if not at or at >= _PROCESS_STARTED:
-            continue  # over, or stopped in this process: its restart hasn't come
+        at, _, host = str(store.get_meta(key) or "").partition(" ")
+        if not _host_gone(host):
+            continue  # the process it was stopped in still runs, whatever loaded this copy
         work = store.get(key[len(_CUT):])
-        if work is not None and work.status == "interrupted" and not work.closed_at:
+        began = float(_host_stamp().partition(":")[2] or 0)
+        if work is not None and work.status == "interrupted" and not work.closed_at and began - float(at) < _CUT_KEPT_S:
             refs.append(work.ref)
         else:
             store.set_meta(key, "")
@@ -5383,9 +5383,8 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
     if cut:
         # Restart Now stopped its turn: a step that didn't end well since the
         # tap may have taken effect, as one the shutdown itself cut off may.
-        store.set_meta(_CUT + ref, "")
         uncertain += [step for step in steps if step["outcome"] not in ("ok", "timed_out")
-                      and (step["ended_at"] or 0) >= float(cut) and not _reads_only(step["tool"])]
+                      and (step["ended_at"] or 0) >= float(cut.partition(" ")[0]) and not _reads_only(step["tool"])]
     finished = [step for step in steps if step["ended_at"] and step["outcome"] == "ok"
                 and not _reads_only(step["tool"])]
     store.close_open_steps(ref, "interrupted")
@@ -5465,6 +5464,8 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
             "this bot asks first" if mode == "ask" else "the bot has no free slot")
         line = (f"- {ref} “{work.title}” stopped when Hermes restarted, with nothing uncertain in flight; it "
                 f"wasn't continued because {why}. work_send continues it.")
+    if cut:
+        store.set_meta(_CUT + ref, "")  # last: until what came of it is kept, a later sweep has to know
     if _PROCESS_WAIT.fullmatch(held):
         store.update(ref, last_result=held)
         line += f" {held} Check the original process and logs before continuing. Never relaunch it blindly."
@@ -7691,12 +7692,14 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
         with _wake_lock:
             began = _turn_began.pop(_began_key(home, work.ref), None)
         _notice_user_words(home, store, work, began)
-        asked = work_store.restart_asked(home)
+        asked = work_store.restart_asked(home, work.session_id, work.turn_at or 0.0)
         if store.update(work.ref, status="interrupted", last_result=work_runtime.unmarked(text), only_if=_SETTLES) and asked:
             # Restart Now stopped it, not the user. If that restart never
             # comes it stays interrupted, for them to continue.
-            store.set_meta(_CUT + work.ref, str(asked))
+            store.set_meta(_CUT + work.ref, f"{asked} {_host_stamp()}")
         return True
+    if not failed:
+        work_runtime.heard(store, work.ref)
     with _wake_lock:
         owner_turn=_turn_began.get(_began_key(home,work.ref))
         delegates=bool(_agents.get((str(home),work.ref)))
@@ -10631,7 +10634,8 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
                 answers: set[str], tells: set[str], checks: set[str], items: list[str]) -> None:
     if not lines:
         return
-    if len(items) == len(lines) and all(items) and _is_shutting_down():
+    rowed = len(items) == len(lines) and all(items)
+    if rowed and _is_shutting_down():
         return  # Hermes takes no turn now: their outbox rows go out again after the restart
     if len(items)==len(lines) and any(item.startswith('result-') for item in items):
         keep=[]
@@ -10761,6 +10765,9 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
         status = work_broker.Broker(home).wake(coordinator, text)
         sent = True
         outcome = "queued" if status in ("queued", "streaming", "started") else status or "accepted"
+        if outcome not in ("queued", "accepted") and rowed and _is_shutting_down():
+            store.outbox_done(item, "refused")
+            return  # Hermes began to stop meanwhile: the lines go out again after the restart
         store.outbox_done(item, outcome)
         for line_item in items:
             # As the wake went: a line it never delivered isn't marked delivered.
@@ -10790,6 +10797,10 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
             _hold_wake(home, coordinator, lines, asks, answers, tells, items, held_since or now,
                        WAKE_OWNER_BUSY_RETRY_S, checks)
             return
+        if (rowed and not sent and broker_error is not None and not broker_error.uncertain and _is_shutting_down()):
+            with contextlib.suppress(Exception):
+                store.outbox_done(item, "refused")
+            return  # as above
         # Not sent: none of it comes back as news after a restart. A write
         # that failed after Hermes took it tries once more to mark the rows
         # delivered, so a restart doesn't hand the same ask or yes over twice.

@@ -446,25 +446,33 @@ def exists(home: Path) -> bool:
 # with `hermes conduit-push work on|off --default`; a bot's own pick wins.
 HOST_DEFAULTS_FILE = "conduit-host-defaults.json"
 
-# When the user last tapped Restart Now (Conduit's update and restart screens),
-# in the root home: the app then stops each running chat itself, which ends its
-# turn just as their own Stop does. A stop this soon after is the restart's.
+# What the user's last tap on Restart Now (Conduit's update and restart screens)
+# stops, in the root home: when, and the chats that were running. The app then
+# stops each of those itself, which ends its turn just as their own Stop does.
 RESTART_ASKED_FILE = "conduit-restart-asked"
-RESTART_ASKED_S = 30.0
+RESTART_ASKED_S = 120.0
 
 
-def note_restart_asked(home: Path) -> None:
+def note_restart_asked(home: Path, chats: list[str]) -> None:
     path = host_root(home) / RESTART_ASKED_FILE
-    path.write_text(str(time.time()), encoding="utf-8")
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps({"at": time.time(), "chats": chats}), encoding="utf-8")
+    temp.replace(path)
 
 
-def restart_asked(home: Path) -> float:
-    """When Restart Now was tapped, if that was a moment ago, else 0."""
+def forget_restart_asked(home: Path) -> None:
+    (host_root(home) / RESTART_ASKED_FILE).unlink(missing_ok=True)
+
+
+def restart_asked(home: Path, chat: str, began: float) -> float:
+    """When Restart Now was tapped, if that's what just stopped this chat's
+    turn (one that ran at the tap, a moment ago), else 0."""
     try:
-        at = float((host_root(home) / RESTART_ASKED_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        kept = json.loads((host_root(home) / RESTART_ASKED_FILE).read_text(encoding="utf-8"))
+        at, chats = float(kept["at"]), kept["chats"]
+    except (OSError, ValueError, TypeError, KeyError):
         return 0.0
-    return at if 0 <= time.time() - at < RESTART_ASKED_S else 0.0
+    return at if began <= at <= time.time() <= at + RESTART_ASKED_S and isinstance(chats, list) and chat in chats else 0.0
 
 
 def host_root(home: Path) -> Path:

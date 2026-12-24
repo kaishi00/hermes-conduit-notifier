@@ -2213,3 +2213,45 @@ def test_a_done_update_with_stashed_edits_says_so_in_its_notification(monkeypatc
     assert sent[0]["title"] == "Conduit plugin updated"
     assert sent[0]["body"].endswith(api.self_update.STASHED_EDITS_NOTE)
     assert "stash" not in sent[1]["body"]
+
+
+def _restart_now_app(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from fastapi import FastAPI
+    unit = api.self_update
+    store = unit.core._plugin_package_module("work_store")
+    monkeypatch.setattr(unit, "_restart_now", unit.threading.Event())
+    monkeypatch.setattr(unit, "_hermes_homes", lambda: [tmp_path])
+    monkeypatch.setattr(store, "host_root", lambda home: tmp_path)
+    monkeypatch.setattr(unit, "_profile_home", lambda profile: tmp_path)
+    monkeypatch.setattr(unit, "_session_row", lambda home, key: {"id": "condensed-1"})
+    monkeypatch.setattr(unit, "_gateway_live_work", lambda: (
+        [{"kind": "chat", "session": "agent:herta:local:dm:local-1"}, {"kind": "cron", "job_id": "x"}, {"kind": "chat"}], 3))
+    app = FastAPI()
+    app.include_router(api.router)
+    return TestClient(app), store
+
+
+def test_restart_now_notes_the_chats_that_run(monkeypatch, tmp_path):
+    client, store = _restart_now_app(monkeypatch, tmp_path)
+    assert client.post("/self/gateway-work/restart-now").status_code == 200
+    assert store.restart_asked(tmp_path, "local-1", 1.0) and store.restart_asked(tmp_path, "condensed-1", 1.0)
+    assert not store.restart_asked(tmp_path, "local-2", 1.0)
+
+
+def test_a_refused_forced_restart_takes_the_note_back(monkeypatch, tmp_path):
+    client, store = _restart_now_app(monkeypatch, tmp_path)
+    client.post("/self/gateway-work/restart-now")
+
+    def refuse():
+        raise api.core.TokenError(501, "not a service")
+
+    monkeypatch.setattr(api.self_update, "force_gateway_restart", refuse)
+    assert client.post("/self/gateway-work/restart-now?force=true").status_code == 501
+    assert not store.restart_asked(tmp_path, "local-1", 1.0)
+
+
+def test_restart_now_goes_on_when_the_chats_cant_be_noted(monkeypatch, tmp_path):
+    client, _ = _restart_now_app(monkeypatch, tmp_path)
+    monkeypatch.setattr(api.self_update, "_gateway_live_work", lambda: 1 / 0)
+    assert client.post("/self/gateway-work/restart-now").json() == {"ok": True, "forced": False}

@@ -671,9 +671,21 @@ def _note_restart_asked() -> None:
     """Before the app stops the running chats: so each bot's workstreams are
     continued after the restart instead of counting as stopped by the user."""
     try:
-        core._plugin_package_module("work_store").note_restart_asked(_hermes_homes()[0])
+        running = set()
+        for unit in _gateway_live_work()[0]:
+            if unit.get("kind") == "chat" and isinstance(unit.get("session"), str):
+                profile, _, chat_id = _chat_of(unit["session"])
+                # The chat it began as, and the one it goes on in once condensed.
+                running.update((chat_id, _session_row(_profile_home(profile), unit["session"]).get("id")))
+        core._plugin_package_module("work_store").note_restart_asked(_hermes_homes()[0], sorted(filter(None, running)))
     except Exception:  # noqa: BLE001 — the restart goes on; stopped work then waits for the user
         logger.warning("Conduit plugin: couldn't note the restart for running workstreams", exc_info=True)
+
+
+def _forget_restart_asked() -> None:
+    """The restart was refused: what's stopped from now on, the user stopped."""
+    with contextlib.suppress(Exception):
+        core._plugin_package_module("work_store").forget_restart_asked(_hermes_homes()[0])
 
 
 def _forget_restart_now() -> None:
@@ -1749,6 +1761,8 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
         earlier = _earlier_load(job) if job.get("step") in SELF_UPDATE_RUNNING else None
     if earlier is not None and callable(earlier.get("restart_now")):
         # The update runs in an earlier load of these files, which waits on its own Restart now.
+        if not force:
+            await asyncio.to_thread(_note_restart_asked)  # that load may be of a version that doesn't
         return await earlier["restart_now"](request, response, force=force)
     if capabilities.is_managed() and not _managed_restart_allowed():
         raise HTTPException(
@@ -1756,8 +1770,8 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
             detail="The host manages the Conduit plugin, so restarting the gateway is handled by the host",
             headers={"Cache-Control": "no-store"},
         )
-    await asyncio.to_thread(_note_restart_asked)
     if not force:
+        await asyncio.to_thread(_note_restart_asked)
         _restart_now.set()
         return {"ok": True, "forced": False}
     # Marked before the update stops waiting, so the restart it sends then, if the force cuts it
@@ -1775,6 +1789,7 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
                 _forced_restart_limiter.release("", mint)
             raise
     except core.TokenError as exc:
+        await asyncio.to_thread(_forget_restart_asked)
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
     except Exception as exc:
         raise core._unexpected("forced restart", exc, feature="Update")
