@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.342.0 (2026-12-24)
+
+### New and improved
+
+- Conduit for desktop's Run on this computer ask can be answered on your phone too, with the same Allow Once,
+  Allow in This Chat and Don't Allow, and the first answer counts wherever it's given.
+
 ## 0.341.2 (2026-12-24)
 
 ### Fixes
