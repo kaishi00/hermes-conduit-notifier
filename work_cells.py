@@ -74,13 +74,15 @@ def _child(cell,kwargs,invoke):
     if step is None:return invoke()
     # An exception or a lost callback leaves the row open. Never dispatched again.
     result=invoke()
-    try:
-        with cell.lock,cell.store._db() as con:
-            if not cell.sealed and cell.current(con):
-                con.execute('UPDATE steps SET ended_at=?,outcome=? WHERE id=? AND ended_at=0',(time.time(),outcome(result),step))
-    except Exception:
-        rt.log_route(cell.store,'cell-child-unknown',work=cell.ref)
+    closed=False
     if step:
+        try:
+            with cell.lock,cell.store._db() as con:
+                if not cell.sealed and cell.current(con):
+                    closed=con.execute('UPDATE steps SET ended_at=?,outcome=? WHERE id=? AND ended_at=0',(time.time(),outcome(result),step)).rowcount==1
+        except Exception:
+            rt.log_route(cell.store,'cell-child-unknown',work=cell.ref)
+    if closed:  # one that ends after its cell or its turn says nothing about the turn that's on now
         try:
             from . import work_decisions
             work_decisions.observed(cell.store.home,cell.store.get(cell.ref),name,call,outcome(result)=='ok',result)
