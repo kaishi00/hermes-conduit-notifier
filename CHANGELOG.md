@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.4 (2026-12-24)
+
+### Fixes
+
+- A chat's unread dot no longer comes back after each progress note while its turn is still running; with a Conduit update it lights once, when the reply is ready.
+
 ## 0.343.3 (2026-12-24)
 
 ### Fixes
