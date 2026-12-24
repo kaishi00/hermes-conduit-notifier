@@ -1,7 +1,9 @@
 """Scoped work events. Ledger is authoritative; projections carry no permissions."""
-import json,re,time
+import json,logging,re,time
 from pathlib import Path
 from . import work_runtime as rt, work_store, work_worker_ask
+
+log=logging.getLogger(__name__)
 
 
 def _alert(store,chat,key,title,body,anyway=False,named='',also=()):
@@ -200,7 +202,7 @@ def forward(store,source,target,fact,impact='',wake=None,hint=False,chance=None)
     ``hint``: a provider judged it, so an unconfirmed wake stays in the inbox instead of alerting."""
     from . import work_broker, work_coord, work_tool as t
     wake=bool(impact) if wake is None else wake
-    key='fact:'+rt.token(source.ref,target.ref,target.created_at,fact,impact)
+    key='fact:'+rt.token(source.ref,target.ref,target.created_at,target.reopened_at,fact,impact)
     with store._db() as con:
         now=[work_store._work(row) if row else None for row in
              (con.execute('SELECT * FROM work WHERE ref=?',(x.ref,)).fetchone() for x in (source,target))]
@@ -265,11 +267,11 @@ def note_pair(store,key,outcome,**facts):
 
 def switched_off(store,mode):
     from . import work_decision
-    return (work_decision.mode(store)!=mode or store.coordination()!='auto'
+    return (not rt.enabled(store.home) or work_decision.mode(store)!=mode or store.coordination()!='auto'
             or store.policy(raise_unreadable=True)=='off')
 
 
-def batch(store,new,works,last):
+def batch(store,new,last):
     """Judge each new report against each open peer once. Never read conversation rows."""
     from . import work_decision as model,work_tool as t
     mode=model.mode(store)
@@ -294,7 +296,9 @@ def batch(store,new,works,last):
         if why:count(store,'suppressed',reason=why,event=ev['id'],work=ev['ref']);continue
         for peer in peers:
             key='impact:'+rt.token(src.ref,src.created_at,ev['id'],peer.ref,peer.created_at)
-            if not store.event_add(src.ref,'impact_batch','plugin','pending',source=peer.ref,key=key,detail=json.dumps({'event':ev['id']})):continue
+            if not store.event_add(src.ref,'impact_batch','plugin','pending',source=peer.ref,key=key,detail=json.dumps({'event':ev['id']})):
+                # Settled by an earlier read, or left pending by one that failed.
+                if not store._read("SELECT 1 FROM events WHERE key=? AND kind='impact_batch' AND text='pending'",(key,)):continue
             if peer.ref not in contexts:contexts[peer.ref]=context(store,peer)
             objective,assumptions=contexts[peer.ref]
             if not objective:note_pair(store,key,'suppressed',why='peer-context-private');continue
@@ -311,7 +315,9 @@ def batch(store,new,works,last):
         else:
             try:route=model.choose(store)
             except model.Unavailable as error:route,why=None,str(error)
-            except Exception:route=None
+            except Exception as error:  # the kind only: its text could quote the key
+                log.warning('decision model: could not be asked (%s)',type(error).__name__)
+                route,why=None,'provider-error'
             if not route:why=why or 'no-permitted-route'
         if not why:
             role=route[0]
@@ -403,7 +409,8 @@ def live_input(home,w,waiting):
             rt.save(con,a,'working','input-received')
 
 def compact(store,w,sid):
-    """The caller checked compression lineage. Refuse ambiguous siblings and never retarget a live process."""
+    """The caller checked compression lineage. Refuse ambiguous siblings. A job stays with the chat that
+    started it, where Hermes files its notice: only the assignment moves."""
     from . import work_intent
     if w.session_id not in work_intent.chain(store.home,sid)[1:]:return False
     with store._db() as con:
@@ -412,9 +419,7 @@ def compact(store,w,sid):
             return bool(con.execute('SELECT 1 FROM work WHERE ref=? AND session_id=?',(w.ref,sid)).fetchone())
         con.execute("UPDATE proposals SET chat=? WHERE chat=? AND status='open'",(sid,w.session_id))  # what it asked waits where it goes on
         if a and a['session']==w.session_id and a['state'] in ('working','waiting','recovering','needs_input','blocked'):
-            if any(not job['seen'] for job in a['jobs'].values()):
-                rt.save(con,a,'blocked','compression-live-job-review')
-            else:
-                a['session']=sid
-                rt.save(con,a,a['state'],'compression-owner')
+            for job in a['jobs'].values():job.setdefault('session',a['session'])
+            a['session']=sid
+            rt.save(con,a,a['state'],'compression-owner')
     return True

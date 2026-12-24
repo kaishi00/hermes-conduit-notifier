@@ -104,7 +104,7 @@ def enrol(store,ref,began):
         from . import work_tool as t
         w=store.get(ref)
         if (not w or w.status!='running' or w.turn_at!=began or state(store,ref) or not t._watched(w)
-                or not coordinated(store) or work_worker_ask.denial(store.home,w.session_id,w,w.coordinator)):return
+                or not coordinated(store) or work_worker_ask.denial(store.home,w.session_id,w,w.coordinator,asks=False)):return
         reg=registry()
         if not reg or any(x.parent_session_id==w.session_id and not x.exited for x in list(reg._running.values())):return
         with store._db(write=False) as con:
@@ -129,13 +129,23 @@ def state(store,ref):
 
 
 def stop(store,ref):
-    if not enabled(store.home):return
+    """The assignment as it was, for ``unstop``."""
+    if not enabled(store.home):return None
     with store._db() as con:
         a=get(con,ref)
-        if a:
-            a['intent']=''
-            save(con,a,'stopped','stop-fence')
+        if a:save(con,dict(a,intent=''),'stopped','stop-fence')
     cancel(store.home,ref)
+    return a
+
+
+def unstop(store,before):
+    """Hermes refused the stop, so the assignment goes on as it was. ``before``: what ``stop`` answered."""
+    if not before:return
+    with store._db() as con:
+        a=get(con,before['ref'])
+        if not a or a['state']!='stopped' or (a['id'],a['turn'])!=(before['id'],before['turn']):return
+        save(con,before,before['state'],'stop-refused')
+    if before['state'] in ('waiting','recovering'):schedule(store,before,GRACE)
 
 
 def own_answer(con,home,a):
@@ -171,7 +181,7 @@ def begin(store,w,began):
             # Only an explicitly reopened slot can start another generation.
             reported=a['state']=='completed' and not a.get('item')  # to the coordinator, for another bot
             if w.closed_at or (not reported and w.status!='running' and w.reopened_at<=a['reopened']):return
-            if a['state']=='completed' and a.get('item') and not con.execute("SELECT 1 FROM outbox WHERE id=? AND outcome='stored'",(a['item'],)).fetchone():return
+            if a['state']=='completed' and a.get('item') and con.execute("SELECT 1 FROM outbox WHERE id=? AND outcome=''",(a['item'],)).fetchone():return  # still to be delivered
             a=dict(id=token(a['id'],began),ref=w.ref,session=w.session_id,created=w.created_at,
                    chat=w.coordinator,reopened=w.reopened_at,jobs={},until=began+LIMIT,attempt=0,
                    scope=token(w.goal,w.title,w.cwd,w.repo),since=began,state='working',told=a.get('told',0),
@@ -203,7 +213,7 @@ def intent(store,w,value,*,caller=None,exit_only=None,on_accept=None):
         from . import work_tool
         work_tool._notice_user_words(store.home,store,w,w.turn_at)
     sid=w.session_id if caller is None else caller
-    try:reason=work_worker_ask.denial(store.home,sid,w,w.coordinator)
+    try:reason=work_worker_ask.denial(store.home,sid,w,w.coordinator,asks=False)
     except Exception:reason='identity-unreadable'
     if reason:
         with store._db() as con:trace(con,w.ref,'intent-denied',gate=reason,requested=value)
@@ -284,6 +294,11 @@ def identity(j):
     return token(j.id,j.started_at,j.pid,j.parent_session_id,j.owner_task_id,j.session_key)
 
 
+def started_in(a,entry):
+    """The chat a job was started in: this one, or the one Hermes condensed into it."""
+    return entry.get('session') or a['session']
+
+
 def record(store,w,data,call=''):
     if not enabled(store.home):return
     name=data['session_id']
@@ -305,7 +320,8 @@ def record(store,w,data,call=''):
         save(con,a,'working','job:'+name)
 
 
-def admission(home,sid,name,started,route,*,finishing=False):
+def admission(home,sid,name,started,route,*,finishing=False,now=''):
+    """``now``: the chat the work goes on in, when that isn't ``sid`` any more."""
     # gateway.session_automation: a folded sibling is not the request_id.
     key=json.dumps(['completion',name,started],separators=(',',':'))
     with closing(sqlite3.connect((home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
@@ -320,9 +336,9 @@ def admission(home,sid,name,started,route,*,finishing=False):
                 # The gateway settles the admission AFTER the worker's end hook.
                 # A running turn's own notice can't have been taken back, whatever a condense since did with its row.
                 if finishing and status in ('started','running') and db.execute(
-                        "SELECT 1 FROM messages WHERE session_id=? AND role='user' "
+                        "SELECT 1 FROM messages WHERE session_id IN (?,?) AND role='user' "
                         "AND display_kind='process_complete' AND content=? AND timestamp>=?",
-                        (sid,obj['text'],started)).fetchone():return 'delivered'
+                        (sid,now or sid,obj['text'],started)).fetchone():return 'delivered'
                 if status=='terminal' and outcome=='completed':return 'delivered'
                 if status!='terminal':return 'pending'
                 return 'refused'
@@ -338,7 +354,7 @@ def _consumed_snapshot(home,a,name,entry,job):
             or not entry.get('call') or entry.get('failure') or not job.session_key or not job.owner_task_id):
         raise ValueError('snapshot')
     from .work_intent import stands
-    sid=a['session']
+    sid=started_in(a,entry)
     with closing(sqlite3.connect((home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=.3)) as db:
         rows=db.execute(f"SELECT id,content FROM messages WHERE session_id=? AND role='tool' AND {stands(db,call=True)} "
                         "AND tool_name='terminal' AND tool_call_id=? AND timestamp>=? ORDER BY id LIMIT 1",
@@ -359,9 +375,9 @@ def _consumed_snapshot(home,a,name,entry,job):
             if (ids.count(key)!=1 or info.get('owner')!=sid or info.get('target')!=sid or info.get('route')!=job.session_key
                     or info.get('identity')!=req or info.get('resumes_parent') is not True or info.get('display_kind')!='process_complete'
                     or not (status in ('started','running') or (status=='terminal' and outcome=='completed'))):raise ValueError('admission')
-            receipts.extend(db.execute(f"SELECT min(id) FROM messages WHERE session_id=? AND role='user' AND (? OR {stands(db)}) "
+            receipts.extend(db.execute(f"SELECT min(id) FROM messages WHERE session_id IN (?,?) AND role='user' AND (? OR {stands(db)}) "
                 "AND display_kind='process_complete' AND content=? AND id>? AND timestamp>=? GROUP BY timestamp LIMIT 2",
-                (sid,status!='terminal',obj['text'],rows[0][0],entry['started'])))
+                (sid,a['session'],status!='terminal',obj['text'],rows[0][0],entry['started'])))
         if len(receipts)!=1:raise ValueError('receipt')
     return receipts[0][0]
 
@@ -369,17 +385,18 @@ def _consumed_snapshot(home,a,name,entry,job):
 def inspect_job(home,a,name,entry,*,finishing=False):
     reg=registry()
     job=reg.get(name) if reg else None
-    if (not job or job.parent_session_id!=a['session'] or job.detached is not False or job.notify_on_complete is not True):
+    sid=started_in(a,entry)
+    if (not job or job.parent_session_id!=sid or job.detached is not False or job.notify_on_complete is not True):
         raise ValueError('identity')
     if job.pid is None and identity(job)!=entry['identity']:
         mid=_consumed_snapshot(home,a,name,entry,job)
         if finishing:entry['consumed_message']=mid
-        return job,'delivered' if finishing else admission(home,a['session'],name,entry['started'],job.session_key)
+        return job,'delivered' if finishing else admission(home,sid,name,entry['started'],job.session_key)
     if identity(job)!=entry['identity']:raise ValueError('identity')
     if job.exited is False and job.exit_code is None:return job,'running'
     if job.exited is not True or type(job.exit_code) is not int:raise ValueError('exit')
     if job.exit_code!=0 or getattr(job,'completion_reason','exited')!='exited':return job,'failure'
-    return job,admission(home,a['session'],name,entry['started'],job.session_key,finishing=finishing)
+    return job,admission(home,sid,name,entry['started'],job.session_key,finishing=finishing,now=a['session'])
 
 
 def read_by_owner(home,a,name,entry,job):
@@ -390,8 +407,8 @@ def read_by_owner(home,a,name,entry,job):
     if not reg or not reg.is_completion_consumed(name) or job.exited is not True or type(job.exit_code) is not int:return None
     try:
         with closing(sqlite3.connect((home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=.3)) as db:
-            for mid,content in db.execute(f"SELECT id,content FROM messages WHERE session_id=? AND role='tool' AND {stands(db,call=True)} AND tool_name='process_manage' "
-                                          "AND timestamp>=? ORDER BY id DESC LIMIT 50",(a['session'],entry['started'])):
+            for mid,content in db.execute(f"SELECT id,content FROM messages WHERE session_id IN (?,?) AND role='tool' AND {stands(db,call=True)} AND tool_name='process_manage' "
+                                          "AND timestamp>=? ORDER BY id DESC LIMIT 50",(a['session'],started_in(a,entry),entry['started'])):
                 try:got=json.loads(content)
                 except ValueError:continue
                 if (isinstance(got,dict) and got.get('status')=='exited' and not got.get('error') and type(got.get('exit_code')) is int
@@ -403,7 +420,7 @@ def read_by_owner(home,a,name,entry,job):
 def withdrawn(a,name,entry):
     """Stopped on purpose (process_manage kill, /stop). Hermes sends no completion for it, so there's none to wait for."""
     reg=registry();job=reg.get(name) if reg else None
-    return bool(job and job.parent_session_id==a['session'] and job.started_at==entry['started'] and job.exited is True
+    return bool(job and job.parent_session_id==started_in(a,entry) and job.started_at==entry['started'] and job.exited is True
                 and getattr(job,'completion_reason','')=='killed' and getattr(job,'termination_source','')=='process.kill')
 
 
@@ -411,7 +428,7 @@ def failure_delivery(home,con,a,name,job,*,finishing=False):
     # A failed exit and its consumption are different facts. Never let the
     # earlier exit certify success, nor let it poison every subsequent wait.
     entry=a['jobs'][name]
-    delivered=admission(home,a['session'],name,entry['started'],job.session_key,finishing=finishing)
+    delivered=admission(home,started_in(a,entry),name,entry['started'],job.session_key,finishing=finishing,now=a['session'])
     if 'failure' not in entry:
         entry['failure']=dict(exit=job.exit_code,turn=a['turn'])
         trace(con,a['ref'],'job-failed',handle=name,exit=job.exit_code,delivery=delivered)
@@ -986,7 +1003,6 @@ def routine_ack(home,chat,text):
         log_route(store,'routine-ask-buffered',work=ref,ask=ask.ref,admission=adm)
         return True
     except Exception:return False
-    return False
 
 
 def peer_receipt(home,chat,text):

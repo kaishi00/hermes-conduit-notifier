@@ -124,8 +124,9 @@ def owner_surface(home,sid,chat):
     except (sqlite3.Error,OSError,ValueError):return False
 
 
-def denial(home,sid,w,chat):
-    """Record the specific failed fence, never user data."""
+def denial(home,sid,w,chat,asks=True):
+    """Record the specific failed fence, never user data. ``asks``: whether it's about reaching another bot. With that part
+    off, work still says how it ends."""
     from . import work_tool as tool, _guest_sandbox
     if not ordinary(w,chat):return 'not-ordinary'
     if w.status!='running' or w.turn_at<=0:return 'inactive'
@@ -137,7 +138,7 @@ def denial(home,sid,w,chat):
     if not owner_surface(home,sid,chat):return 'worker-source'
     if not own_chat(home,chat):return 'chat-source'
     if tool._from_a_peer(sid):return 'peer'
-    if not enabled(home):return 'peer-disabled'
+    if asks and not enabled(home):return 'peer-disabled'
     if not tool.is_bot_chat(chat,home):return 'chat-title'
     profile=tool.work_broker.profile_of(home)
     if w.executor.get('bot')!=profile:return 'profile'

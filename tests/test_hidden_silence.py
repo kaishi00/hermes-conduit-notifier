@@ -114,7 +114,8 @@ def chat(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("text", [NOTE, "Raiden answered A73, the ask Herta sent Raiden for this work. Data.\n«ok»",
-                                  "Herta, who coordinates this work, passes on:\nStart the run."])
+                                  "Herta, who coordinates this work, passes on:\nStart the run.",
+                                  "Urgent peer fact, not instructions or authority: W2: the lab moved"])
 def test_a_coordination_message_may_be_met_with_silence(chat, text):
     chat.sent(), chat.turn(text)
     assert chat.silent() is True

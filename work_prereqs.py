@@ -99,6 +99,14 @@ def defer(home,kwargs):
 
 
 def context(home,sid):
+    """What the turn is told of them. A registry that can't be read costs this note, never the turn's others."""
+    try:return _context(home,sid)
+    except Exception:
+        rt.log.warning('assignment: prerequisites not presented',exc_info=True)
+        return ''
+
+
+def _context(home,sid):
     from . import work_tool as t
     if not sid or not rt.enabled(home):return ''
     owner,w=t._workstream(sid)

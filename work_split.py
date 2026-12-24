@@ -48,7 +48,7 @@ def may(home,sid,me):
     return work_worker_ask.enabled(home) and work_runtime.enabled(home) and work_worker_ask.allowed(home,sid,me,me.coordinator)
 
 
-def typed_in(db,sid,since,ours,standing='1'):
+def typed_in(db,sid,since,ours,standing):
     """What the user put into a running turn of this chat since then, as (when, words). Only such a message has this form; a row
     that merely looks like theirs isn't proof: Hermes writes a dozen kinds of its own."""
     for at,text,api in db.execute(f"""SELECT timestamp,content,api_content FROM messages WHERE session_id=? AND role='user' AND timestamp>=?
@@ -74,7 +74,8 @@ def asked_now(home,store,me):
             began=db.execute("""SELECT json_extract(payload_json,'$.text') FROM session_admissions WHERE target_session_id=? AND status='started'
                 AND request_id LIKE 'conduit-plugin-%' AND principal_id NOT LIKE 'automation:%'""",(me.session_id,)).fetchall() if replies else ()
             found+=[(me.turn_at,text.strip()) for text, in began if isinstance(text,str) and text.strip() in replies]
-            for at,words in typed_in(db,me.session_id,me.turn_at,ours):
+            kept=f'({work_intent.stands(db)} OR {work_intent.restated(db)})'  # one they took back asks for nothing
+            for at,words in typed_in(db,me.session_id,me.turn_at,ours,kept):
                 if words not in (x[1] for x in found):found.append((at,words))
     except Exception:
         logging.getLogger(__name__).warning("conduit_push: couldn't tell what the user asked in %s",me.ref,exc_info=True)

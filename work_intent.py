@@ -36,12 +36,13 @@ def inputs(home,sid,*,active=False,selected=()):
     with closing(sqlite3.connect((Path(home)/'state.db').as_uri()+'?mode=ro',uri=True,timeout=.25)) as db:
         db.row_factory=sqlite3.Row
         # A label isn't proof: an older Desktop chat counts only on its owner's own route.
-        older={r[0] for r in db.execute(f"SELECT id FROM sessions WHERE source='desktop' AND id IN ({','.join('?' for _ in ids)})",ids)}
-        ids=[i for i in ids if i not in older or work_worker_ask.own_chat(home,i)]
+        # So does a new one, which Hermes calls gui until a turn of it is saved.
+        older={r[0] for r in db.execute(f"SELECT id FROM sessions WHERE source IN ('desktop','gui') AND id IN ({','.join('?' for _ in ids)})",ids)}
+        ids=[i for i in ids if i not in older or (work_worker_ask.owner_surface(home,i,w.coordinator) if w else work_worker_ask.own_chat(home,i))]
         where=','.join('?' for _ in ids)
         query=f'''SELECT a.seq,a.status,a.request_id,a.target_session_id,a.payload_json
             FROM session_admissions a JOIN sessions s ON s.id=a.target_session_id
-            WHERE s.id IN ({where}) AND s.source IN ('local','tui','desktop') AND s.user_id=a.principal_id AND s.user_id!=''
+            WHERE s.id IN ({where}) AND s.source IN ('local','tui','desktop','gui') AND s.user_id=a.principal_id AND s.user_id!=''
             AND a.intent='queue' AND (a.status='started' OR (a.status='terminal' AND a.outcome='completed'))
             AND a.principal_id NOT LIKE 'automation:%' AND a.request_id NOT LIKE 'conduit-plugin-%'
             AND json_extract(a.payload_json,'$.display_v1.kind') IS NULL'''
@@ -131,6 +132,16 @@ def said_here(store,w):
     """When the user last wrote in this work's own chat and the ledger row for it, or (0, None)."""
     rows=store.events(w.ref,kinds=('user',),since=w.created_at,limit=1)  # the words that reopen work come just before it
     return (rows[-1]['at'],rows[-1]) if rows else (0.0,None)
+
+
+def settled_here(store,w):
+    """``said_here``, when it can be what the user settled in the work under way: they wrote this turn, are working with it
+    here, or wrote since its coordinator last sent it something."""
+    at,row=said_here(store,w)
+    if not row or at>=w.turn_at or not work_runtime.enabled(store.home):return at,row
+    with store._db(write=False) as con:a=work_runtime.get(con,w.ref)
+    told=[e['at'] for e in store.events(w.ref,kinds=('sent',),limit=20) if e['who']=='coordinator']
+    return (at,row) if not a or a.get('talk') or not told or at>told[-1] else (0.0,None)
 
 
 def newer_here(home,store,w,since):

@@ -33,9 +33,12 @@ def _said(root, name):
     flag = root / 'conduit' / name
     if not os.path.lexists(flag):
         return None
-    if flag.is_symlink() or not flag.is_file() or flag.resolve().parent != root / 'conduit' or flag.stat().st_size >= 4096:
+    try:
+        if flag.is_symlink() or not flag.is_file() or flag.resolve().parent != root / 'conduit' or flag.stat().st_size >= 4096:
+            return 'off'
+        said = flag.read_text(encoding='utf-8').strip()
+    except (OSError, ValueError):  # unreadable, or not text
         return 'off'
-    said = flag.read_text(encoding='utf-8').strip()
     # A trial left the bot's own folder in it. Another bot's came along with a copied folder, and chose nothing here.
     return 'on' if said in ('on', str(root)) else 'off' if said == 'off' else None
 

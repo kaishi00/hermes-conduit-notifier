@@ -88,7 +88,7 @@ def test_inform_and_routes(runtime,on,home,hermes,monkeypatch):
     on.set_meta('impact_route','helper')
     monkeypatch.setattr(model,'choose',lambda store:('helper','local','local',None))
     monkeypatch.setattr(model,'classify',lambda home,route,facts:(calls.append(facts) or {'p0':('INFORM',.9,.8)}, {}))
-    routes.batch(on,fresh,workset,1);routes.batch(on,fresh,workset,1)
+    routes.batch(on,fresh,1);routes.batch(on,fresh,1)
     assert len(calls)==1 and 'PRIVATE' in str(calls)
     assert 'PRIVATE' in on.events('W2',kinds=('inform',))[-1]['text']
     assert not runtime.messages[BOT_CHAT]

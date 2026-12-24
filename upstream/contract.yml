@@ -576,6 +576,17 @@ notes:
     local_backend_active,
     create_subagent_worktree and finalize_subagent_worktree (prune=False to look, prune=True only
     for an empty one). Without them work_start refuses worktree=true and starts nothing.
+  bot workstreams that say how they end: >-
+    The new way of working (Edit Bot > Work, off unless turned on; feature map: "Bot workstreams"). work_runtime
+    keeps a workstream's wait on its own background job and, when Hermes' notice of that job never arrives,
+    asks the gateway to send it again: gateway.run_notifications.completion_event_scope_or_refuse for the
+    chat's own scope, gateway.session_authorities.active_authority to check it is this bot's,
+    gateway.session_finite.held_for_finite_turn to leave one a turn already holds, and
+    agent.completion_notices.rendering.format_process_notification for Hermes' own words. Without any of them
+    nothing is sent again: the Bot Chat is told the job needs checking. work_decision asks the bot's
+    conduit_work_watch helper which workstreams should hear about a finding, with
+    agent.auxiliary_client._resolve_task_provider_model and resolve_provider_client for a model picked from
+    Hermes' providers; without them that model is reported as unavailable and nothing is passed on by itself.
   bot screen hold: >-
     screen_lock.py reads tools.bot_desktop.placement.resolve() and runtime.published_env() to tell a
     bot's own Bot Screen from the host's real desktop (feature map: "Bot Screen"). Both optional: without

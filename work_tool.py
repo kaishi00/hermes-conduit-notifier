@@ -2099,12 +2099,13 @@ def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.
     # the interrupt returns, then reads as the stop, not as finished.
     store.update(work.ref, status="stopped")
     runtime_wait=work_runtime.state(store,work.ref) in ("waiting","recovering")
-    work_runtime.stop(store,work.ref)
+    assignment=work_runtime.stop(store,work.ref)
     with _wake_lock:
         _redirecting.discard((str(home), work.ref))
         # A stop is its end, whatever its agents bring.
         _rejoins.pop((str(home), work.ref), None)
-        waited = _held.pop((str(home), work.ref), None) is not None or runtime_wait
+        held = _held.pop((str(home), work.ref), None)
+        waited = held is not None or runtime_wait
         waiting = _held_timers.pop((str(home), work.ref), None)
         children = set(_agents.get((str(home), work.ref)) or ())
         running = bool(children)
@@ -2125,6 +2126,8 @@ def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.
         stopped = broker.stop(work.session_id)
     except Exception as error:  # noqa: BLE001 — a stop that didn't happen leaves it as it was
         store.update(work.ref, status=work.status, only_if=("stopped",))
+        work_runtime.unstop(store, assignment)
+        _hold_again(home, work.ref, held, waiting)
         if not isinstance(error, work_broker.BrokerError):
             logger.warning("conduit_push: stopping a workstream failed", exc_info=True)
             error = type(error).__name__
@@ -2159,6 +2162,24 @@ def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.
             "note": f"{work.ref} wasn't working on anything."}
 
 
+def _hold_again(home: Path, ref: str, held: Optional[tuple[str, Optional[float]]], waiting: Any) -> None:
+    """A wait whose stop Hermes refused goes on, unless something else took its place."""
+    key = (str(home), ref)
+    timer = None
+    with _wake_lock:
+        _stopped_agents.pop(key, None)
+        if held is None or key in _held:
+            return
+        _held[key] = held
+        if waiting is not None:
+            timer = threading.Timer(waiting.interval, waiting.function, args=waiting.args, kwargs=waiting.kwargs)
+            timer.daemon = True
+            _held_timers[key] = timer
+    _keep_held(home, ref, held)
+    if timer is not None:
+        timer.start()
+
+
 def _assignment_progress(home, work, args, session_id):
     """Validate first. No report or checklist escapes a refused transition."""
     store = work_store.Store(home)
@@ -2189,7 +2210,7 @@ def _assignment_progress(home, work, args, session_id):
             return invalid(field)
     if 'decided' in args:
         work_coord.read_user_words(home,store,work)
-        if not work_intent.said_here(store,work)[1]:
+        if not work_intent.settled_here(store,work)[1]:
             return {'ok':False,'ref':work.ref,'error':'no_owner_words','note':work_coord.NOT_DECIDED}
     steps = []
     if 'steps' in args:
@@ -8659,7 +8680,7 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
     body = body if isinstance(body, dict) else {}
     known = ("policy", "max_running", "after_restart", "workstream_approvals", "workstream_model", "coordination",
              "quick_steps", "watch_budget", "managed_work", "managed_work_host")
-    if work_runtime.enabled(home):known+=('impact_route',)
+    if work_runtime.enabled(home) or body.get('managed_work')=='on':known+=('impact_route',)  # turned on in this change, too
     if 'impact_route' in body and ('impact_route' not in known or body['impact_route'] not in ('off','on')):
         return {'ok':False,'error':'impact_route'}
     if not any(key in body for key in known):

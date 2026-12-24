@@ -308,18 +308,19 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         return None
     last = fresh[-1]["id"]
     more = len(fresh) >= NEW_EVENTS  # more came than one read takes: the rest get the next one
+    from . import work_runtime, work_routes
+    if work_runtime.enabled(home):
+        # Work that filed its result before this read still tells its peers: the batch checks who may.
+        # A failed read moves nothing, so the retry reads these lines again.
+        work_routes.batch(store,fresh,last)
+        store.set_meta(_CURSOR,str(last))
+        if more:noticed(home,'')
+        return None
     for ref in {event["ref"] for event in fresh if event["ref"] and event["ref"] not in works}:
         found = store.get(ref)
         if found is not None and not found.closed_at and _watched(found):
             works[ref] = found
     new = [event for event in fresh if event["ref"] in works]
-    from . import work_runtime, work_routes
-    if work_runtime.enabled(home):
-        try:work_routes.batch(store,new,works,last)
-        finally:
-            store.set_meta(_CURSOR,str(last))
-            if more:noticed(home,'')
-        return None
     # Work still at it, and work that settled lately: what a running
     # workstream reports can break what one that just finished built.
     opened = [work for work in works.values() if work.active or work.updated_at >= now - SETTLED_AGE_S]

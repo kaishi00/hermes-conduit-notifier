@@ -74,7 +74,7 @@ def desk(runtime,on,home,hermes,monkeypatch):
     def report(text=FACT,kind='changed'):
         assert call('work_progress',{kind:text},WORKER)['ok']
         new=on.events('W1',kinds=('found','changed'))[-1:]
-        routes.batch(on,new,{},1);routes.batch(on,new,{},1)  # a re-read never judges or delivers twice
+        routes.batch(on,new,1);routes.batch(on,new,1)  # a re-read never judges or delivers twice
         return new[0]
     d.report=report
     d.context=lambda ref:intent.note(home,'session-of-'+ref,[]) or ''

@@ -461,7 +461,7 @@ def report(store: work_store.Store, work: work_store.Work, args: dict, session_i
     if args.get("decided"):
         # Dated by the user's own message, so an old decision reported late never outranks a newer one.
         from . import work_intent
-        at, row = work_intent.said_here(store, work)
+        at, row = work_intent.settled_here(store, work)
         if not row:
             return 0, NOT_DECIDED
         settled = {"at": at, "detail": json.dumps({"said": row["id"], "topic": str(args.get("direction_topic") or "")})}

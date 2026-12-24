@@ -46,7 +46,14 @@ def settle(con,home,a,typed):
     if typed:
         try:now=(_admitted(home,a['session'],'seq',"AND status='started' AND intent='queue'") or (0,))[0]
         except sqlite3.Error:pass
-    sent=con.execute("SELECT max(created_at) FROM outbox WHERE ref=? AND target=? AND kind IN ('send','user_send')",(a['ref'],a['session'])).fetchone()[0] or 0
+    # Newer instructions count once they're here: not one Hermes refused, nor one still queued behind this turn.
+    try:
+        with closing(sqlite3.connect((home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=.25)) as db:
+            queued={text for text, in db.execute("SELECT json_extract(payload_json,'$.text') FROM session_admissions "
+                                                 "WHERE target_session_id=? AND status='queued'",(a['session'],))}
+    except sqlite3.Error:queued=set()
+    sent=max((at for at,text in con.execute("SELECT created_at,text FROM outbox WHERE ref=? AND target=? AND kind IN ('send','user_send') "
+              "AND outcome NOT IN ('refused','cancelled','error')",(a['ref'],a['session'])) if text not in queued),default=0)
     for item,asked in con.execute("SELECT id,created_at FROM proposals WHERE status='open' AND chat=?",(a['session'],)).fetchall():
         given=con.execute('SELECT value FROM meta WHERE key=?',(GIVEN+item,)).fetchone()
         if sent>asked or now>int(given[0] if given else 0):

@@ -252,6 +252,17 @@ def only_decides(home):
     return described(home, 'on')['format'] in ('systemone', 'decisions')
 
 
+def shown(url):
+    """An endpoint as the apps may see it: without a login or a key someone put in the address."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ''
+    private = re.compile(r'key|token|secret|pass|auth|sig|credential|code', re.I)
+    kept = [pair for pair in parts.query.split('&') if not private.search(urllib.parse.unquote_plus(pair.partition('=')[0]))]
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc.rpartition('@')[2], parts.path, '&'.join(kept), ''))
+
+
 def described(home, mode):
     """What Edit Bot > Work shows of the choice. Reads the saved settings only: asks nobody, returns no key."""
     slot = LEGACY_JEV if mode == 'jev' else _slot(home)
@@ -260,7 +271,7 @@ def described(home, mode):
     kept = bool(url) and any(slot.get(k) for k in ('api_key', 'key_env', 'api_key_env'))
     if _unpicked(slot):
         return {'provider': '', 'model': '', 'endpoint': '', 'format': '', 'has_key': False, 'automatic': True}
-    return {'provider': provider, 'model': model, 'endpoint': url, 'format': shape(known or url) if model else '', 'has_key': kept, 'automatic': False}
+    return {'provider': provider, 'model': model, 'endpoint': shown(url), 'format': shape(known or url) if model else '', 'has_key': kept, 'automatic': False}
 
 
 SAMPLE = {'p0': {'changed': 'The meeting room on Friday moved from the 2nd to the 5th floor.',

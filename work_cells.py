@@ -80,7 +80,24 @@ def _child(cell,kwargs,invoke):
                 con.execute('UPDATE steps SET ended_at=?,outcome=? WHERE id=? AND ended_at=0',(time.time(),outcome(result),step))
     except Exception:
         rt.log_route(cell.store,'cell-child-unknown',work=cell.ref)
+    if name=='terminal' and outcome(result)=='ok':
+        try:  # a job started inside a cell is one the work can wait for, as any other
+            from . import work_tool as t
+            t._process_receipt(cell.store.home,cell.store.get(cell.ref),cell.sid,result,call)
+        except Exception:
+            rt.log_route(cell.store,'cell-launch-unrecorded',work=cell.ref)
     return result
+
+
+def _cell(sid,task,turn):
+    """The running assignment this cell works for, or None."""
+    from . import work_tool as t
+    home,w=t._workstream(sid)
+    if not w or not home or t._is_child(sid):return None
+    store=work_store.Store(home)
+    with store._db(write=False) as con:a=rt.get(con,w.ref)
+    if not a or a['state']!='working' or a['session']!=sid or a['turn']!=w.turn_at:return None
+    return Cell(store,w.ref,a['id'],w.turn_at,sid,task,turn)
 
 
 def observe(kwargs,invoke):
@@ -91,12 +108,11 @@ def observe(kwargs,invoke):
     if kwargs.get('tool_name')!='execute_code':return invoke()
     sid=kwargs.get('session_id');task=kwargs.get('task_id');turn=kwargs.get('turn_id');call=kwargs.get('tool_call_id')
     if not all(isinstance(v,str) and v for v in (sid,task,turn,call)) or not rt.enabled(t._home()):return invoke()
-    home,w=t._workstream(sid)
-    if not w or not home or t._is_child(sid):return invoke()
-    store=work_store.Store(home)
-    with store._db(write=False) as con:a=rt.get(con,w.ref)
-    if not a or a['state']!='working' or a['session']!=sid or a['turn']!=w.turn_at:return invoke()
-    cell=Cell(store,w.ref,a['id'],w.turn_at,sid,task,turn)
+    try:cell=_cell(sid,task,turn)
+    except Exception:
+        rt.log.warning('assignment: a cell runs without step records',exc_info=True)
+        cell=None
+    if cell is None:return invoke()
     mark=_parent.set(cell)
     try:return invoke()
     finally:

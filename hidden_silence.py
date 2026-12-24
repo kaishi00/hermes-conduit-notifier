@@ -100,8 +100,9 @@ def _coordination_turn(agent_result: Any) -> bool:
             return False
         if json.loads(ran[0][1]).get("text") != row[0]:
             return False
-        from . import work_attribution
-        return any(work_attribution._shape(kind, row[0]) for kind in ("start", "send", "answer"))
+        from . import work_attribution, work_coord
+        # A peer's fact as well: work that was waiting may just go on waiting.
+        return row[0].startswith(work_coord.PEER_FACT) or any(work_attribution._shape(kind, row[0]) for kind in ("start", "send", "answer"))
     except Exception:  # noqa: BLE001 - Hermes' own rule then
         logger.debug("conduit_push: couldn't tell whose turn this was", exc_info=True)
         return False

@@ -133,6 +133,6 @@ def test_older_work_joins_when_nothing_is_outstanding(runtime,on,home,hermes,cas
 
 def test_a_decision_is_weighed_against_other_work(desk):
     says(desk.on,'drop python 3.9');assert settle('Drop Python 3.9 support')['ok']
-    routes.batch(desk.on,desk.on.events('W1',kinds=('decided',)),{},1)
+    routes.batch(desk.on,desk.on.events('W1',kinds=('decided',)),1)
     assert pairs(desk.on)['W2'][0]=='INFORM' and pairs(desk.on)['W3'][0]=='IGNORE'
     assert 'The user decided in its chat: Drop Python 3.9' in desk.context('W2')
