@@ -303,3 +303,26 @@ def test_a_report_no_turn_answered_is_for_the_feed_alone(tmp_path):
     store.note("bot-chat", False, "Morning news", no_turn=True)
     assert store.newest(["bot-chat"])["quiet"] is True
     assert [(row["quiet"], row.get("place")) for row in store.since(0)] == [(True, None), (False, "Morning news")]
+
+
+def test_a_decision_an_older_plugin_kept_is_no_catch_up(tmp_path):
+    """It didn't say whether the reply went to a phone."""
+    clock = Clock()
+    store = quiet_turns.QuietTurnStore(tmp_path, clock)
+    with store._locked() as state:
+        state["turns"] = [{"id": "older", "quiet": False, "at": clock.now}]
+    assert [row["id"] for row in store.since(1)] == ["older"]
+    clock.now += quiet_turns.MAX_AGE_S + 1
+    assert store.since(1) == []
+
+
+def test_a_reply_a_call_replaced_is_left_out_of_a_catch_up(tmp_path):
+    clock = Clock()
+    store = quiet_turns.QuietTurnStore(tmp_path, clock)
+    store.note("chat", False)
+    clock.now += 1
+    store.note("chat", False)
+    store.held("chat")
+    store.held("other")
+    clock.now += quiet_turns.MAX_AGE_S + 1
+    assert [row["at"] for row in store.since(1)] == [1000.0], "only the newest one"

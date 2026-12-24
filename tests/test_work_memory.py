@@ -131,3 +131,57 @@ def test_an_older_manager_gets_no_new_keyword(wake, home):
 
     rows = [{"role": "user", "content": text, "display_kind": "hidden"}]
     assert memory._sync_all(legacy)(manager, session_id=BOT_CHAT, user_content=text, messages=rows) == text
+
+
+def handed(home, method, rows, *, session=BOT_CHAT, text="And Monday?"):
+    """What a provider is handed of ``rows``, by the call that passes them."""
+    manager = SimpleNamespace()
+    memory._initialize_all(lambda *a, **kw: None)(manager, session_id=session, hermes_home=home)
+    if method == "sync_all":
+        return memory._sync_all(lambda self, user, reply, *, session_id, messages, turn_author=None: (
+            user, messages, turn_author))(manager, text, "Noted", session_id=session, messages=rows)
+    return getattr(memory, f"_{method}")(lambda self, messages: messages)(manager, rows)
+
+
+@pytest.mark.parametrize("method", ["sync_all", "on_session_end", "on_pre_compress"])
+def test_an_earlier_report_stays_out_of_the_chats_history(wake, on, home, method):
+    report = wake(("work", "- Try Sunday"))
+    answer = "Work update from a card.\n- The user picked Friday"
+    card = answer + "\n\n- Saturday is full"
+    on.outbox_add("", "wake", BOT_CHAT, card, wake_answer_chars=len(answer))
+    rows = [{"role": "user", "content": report, "display_kind": "hidden", "api_content": report},
+            {"role": "assistant", "content": "It suggests Sunday"},
+            {"role": "user", "content": card, "display_kind": "hidden", "api_content": card},
+            {"role": "assistant", "content": "Friday it is"},
+            {"role": "user", "content": "And Monday?"}]
+    found = handed(home, method, rows)
+    if method == "sync_all":
+        user, found, author = found
+        assert user == "And Monday?" and author is None
+    said = [row["content"] for row in found if row["role"] == "user"]
+    assert len(said) == 2 and "picked Friday" in said[0] and said[1] == "And Monday?"
+    assert "Try Sunday" not in str(found) and "Saturday is full" not in str(found)
+    assert [row["content"] for row in found if row["role"] == "assistant"] == ["It suggests Sunday", "Friday it is"]
+    assert rows[0]["content"] == report and rows[2]["api_content"] == card  # the chat's own rows stay
+
+
+def test_a_report_hermes_joined_with_the_users_message_leaves_their_words(wake, on, home):
+    report, other = wake(("work", "- Try Sunday")), "Work update from your workstreams.\n- Room 4 is free"
+    on.outbox_add("", "wake", BOT_CHAT, other, wake_answer_chars=0)
+    for text in (f"{report}\n\nBook it", f"Book it\n\n{report}", f"{report}\n\nBook it\n\n{other}",
+                 f"[User message]\n{report}\n\nBook it\n\n[Internal notification, not user input]\nproc done"):
+        saved, rows, author = sync(home, text, kind=None)
+        assert saved == "Book it" and author is None
+        assert [row["content"] for row in rows] == ["Book it"] and "api_content" not in rows[0]
+    # two reports joined are Conduit's alone
+    assert sync(home, f"{report}\n\n{other}")[2]["is_bot"]
+    # words that only quote one, inside a line of their own, are the user's
+    quoted = f"Why did you say {report}?"
+    assert sync(home, quoted, kind=None)[0] == quoted
+
+
+def test_a_report_sent_to_the_id_a_compaction_left_is_still_conduits(wake, home, monkeypatch):
+    text = wake(("work", "- Try Sunday"))
+    monkeypatch.setattr(memory, "compaction_ancestors",
+                        lambda session_id, home=None: [BOT_CHAT] if session_id == OTHER_CHAT else [])
+    assert sync(home, text, session=OTHER_CHAT)[2]["is_bot"]

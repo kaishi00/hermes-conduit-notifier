@@ -155,11 +155,20 @@ def _muted_chats(home: Any, session_ids: list) -> set:
 
 def _newest_of_older(entries: list, older_than: float) -> list:
     """``entries`` (oldest first) without each one made before ``older_than``
-    that a later one of the same chat and place follows."""
+    that a later one of the same chat (one it continues through compaction
+    is the same) and place follows."""
+    ids = list(dict.fromkeys(entry["id"] for entry in entries))
+    chat = {}
+    if len(ids) > 1 and any(entry["at"] < older_than for entry in entries):
+        try:
+            chains = notifications._same_chats([[session_id] for session_id in ids])
+            chat = {session_id: (chain or [session_id])[0] for session_id, chain in zip(ids, chains)}
+        except Exception:  # noqa: BLE001 — each session then counts as its own chat
+            pass
     seen: set = set()
     kept = []
     for entry in reversed(entries):
-        key = (entry["id"], entry.get("place") or "")
+        key = (chat.get(entry["id"], entry["id"]), entry.get("place") or "")
         if key not in seen or entry["at"] >= older_than:
             kept.append(entry)
         seen.add(key)

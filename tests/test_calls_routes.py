@@ -502,6 +502,22 @@ def test_a_catch_up_answers_an_older_chat_with_its_newest_reply_per_place(paired
     assert [row["session_id"] for row in rows] == ["bot", "bot", "chat", "chat"]
 
 
+def test_a_catch_up_answers_a_compacted_chat_once(paired, monkeypatch):
+    import time
+
+    from test_chat_mute import _sessions
+
+    monkeypatch.setattr(api.notifications, "_cron_home", lambda: paired)
+    _sessions(paired, [("root", None, "compression", {}, 1, 10), ("tip", "root", None, {}, 10, None)])
+    clock = [time.time() - 3 * 3600]
+    quiet = api.notifications._quiet_turns().QuietTurnStore(paired, lambda: clock[0])
+    for session_id in ("root", "other", "tip"):
+        quiet.note(session_id, False)
+        clock[0] += 60
+    rows = _http().get(f"{BASE}/waiting", params={"after": time.time() - 4 * 3600}).json()["replies"]
+    assert [row["session_id"] for row in rows] == ["other", "tip"]
+
+
 def test_a_card_drawn_from_a_row_answers_its_questions_one_at_a_time(paired):
     """Conduit for desktop draws a relayed question's card from its row and
     answers it here, as a call would: the clarify loop takes the batch once

@@ -911,6 +911,14 @@ def test_a_continuable_push_is_not_sent_while_its_origin_chat_is_on_screen(pushe
     assert pushed == [], "the report lands in the chat the user is looking at"
 
 
+@pytest.mark.parametrize("where", ["muted", "on_screen", "call"])
+def test_a_continuable_report_that_rang_no_phone_is_left_out_of_a_catch_up(pushed, runs, tmp_path, monkeypatch, where):
+    monkeypatch.setattr(plugin.calls, "turn_ended", lambda *args, **kwargs: where == "call")
+    _continuable_run(monkeypatch, [True], **({where: True} if where != "call" else {}))
+    (row,) = plugin.quiet_turns.QuietTurnStore(tmp_path).since()
+    assert pushed == [] and row["unsent"] is True and row["quiet"] is False
+
+
 def test_a_continuable_push_keeps_its_written_headline(pushed, paired, runs, monkeypatch):
     _continuable_run(monkeypatch, [True], headline="Morning brief ready")
     [event] = pushed

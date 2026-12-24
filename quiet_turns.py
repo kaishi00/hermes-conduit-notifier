@@ -119,8 +119,23 @@ class QuietTurnStore:
                 return
             kept.append({"id": ids[0], "quiet": bool(quiet), "at": now, **({"place": where} if where else {}),
                          **({"turn": turn} if turn else {}), **({"note": True} if no_turn else {}),
-                         **({"unsent": True} if unsent else {})})
+                         **({"unsent": True} if unsent else {} if quiet else {"pushed": True})})
             state["turns"] = _bounded(kept)
+
+    def held(self, session_id: Any) -> None:
+        """The chat's newest reply was going to a phone and then didn't: a
+        call rang in its place, or a job's report landed in a chat that's
+        muted or on screen. A phone catching up isn't handed it later."""
+        ids = _ids([session_id])
+        if not ids:
+            return
+        with self._locked() as state:
+            for entry in reversed(state["turns"]):
+                if entry["id"] == ids[0] and not entry.get("note"):
+                    if not entry["quiet"]:
+                        entry["unsent"] = True
+                        entry.pop("pushed", None)
+                    return
 
     def ended(self, session_id: Any, turn_id: Any) -> None:
         """Marks the decision ``turn_id`` wrote for ``session_id`` as a turn
@@ -169,7 +184,7 @@ class QuietTurnStore:
                 continue
             if cutoff is not None and entry["at"] <= cutoff:
                 continue
-            kept.append(dict(entry))
+            kept.append({key: value for key, value in entry.items() if key != "pushed"})  # the store's own mark
         return kept
 
     def newest(self, session_ids: Iterable[Any]) -> dict[str, Any] | None:
@@ -245,14 +260,16 @@ def _normalized(raw: Any) -> dict[str, Any]:
                 turns.append({"id": ids[0], "quiet": entry["quiet"], "at": at, **({"place": where} if where else {}),
                               **({"turn": turn} if turn else {}), **({"failed": True} if entry.get("failed") is True else {}),
                               **({"note": True} if entry.get("note") is True else {}),
-                              **({"unsent": True} if entry.get("unsent") is True else {})})
+                              **({"unsent": True} if entry.get("unsent") is True else {}),
+                              **({"pushed": True} if entry.get("pushed") is True else {})})
     turns.sort(key=lambda entry: entry["at"])
     return {"version": VERSION, "turns": _bounded(turns)}
 
 
 def _heard(entry: dict[str, Any]) -> bool:
-    """Whether this decision is a reply a phone is pushed."""
-    return not (entry["quiet"] or entry.get("failed") or entry.get("unsent"))
+    """Whether this decision is a reply a phone is pushed. One kept by a plugin
+    from before the day of catch-up doesn't say, so it isn't."""
+    return bool(entry.get("pushed")) and not (entry["quiet"] or entry.get("failed") or entry.get("unsent"))
 
 
 def _bounded(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:

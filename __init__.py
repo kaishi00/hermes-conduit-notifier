@@ -669,6 +669,7 @@ def _private_guest_memory(home: Any, session_id: Any) -> bool:
 
 # A Private guest's turns and chats reach no memory provider (room_memory guards Hermes' MemoryManager).
 room_memory.private_guest = _private_guest_memory
+room_memory.compaction_ancestors = lambda session_id, home=None: _compaction_ancestors(session_id, home=home)
 
 
 _ledger_warned = False
@@ -1346,6 +1347,7 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
             # A call rang in its place; its fallback push, if it goes, decides again.
             if ready is not None and send:
                 _run_push_held(ready, "call")
+                _hold_catch_up(session_id)
             return
         if ready is not None and send:
             enqueue(ready)
@@ -1446,10 +1448,12 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
             _run_push_held(routed, "call")
+            _hold_catch_up(session_id)
             return
         if destination_allowed:
             enqueue(routed)
         else:
+            _hold_catch_up(session_id)
             _run_push_held(routed, held_reason, outcome="muted")
 
 
@@ -1615,6 +1619,15 @@ def _note_quiet_turn(session_id: str, quiet: bool, place: str = "", turn_id: Any
         quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet, place, turn_id, unsent=unsent)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: couldn't keep the reply's push decision", exc_info=True)
+
+
+def _hold_catch_up(session_id: str) -> None:
+    """The reply's push was settled without one going out, after its decision
+    was kept: a phone catching up isn't handed it (quiet_turns.held)."""
+    try:
+        quiet_turns.QuietTurnStore(get_hermes_home()).held(session_id)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't mark the reply as not pushed", exc_info=True)
 
 
 def _note_unanswered_turn(session_id: str, turn_id: Any) -> None:
