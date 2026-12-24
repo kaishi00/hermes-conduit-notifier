@@ -2221,12 +2221,15 @@ def _restart_now_app(monkeypatch, tmp_path):
     unit = api.self_update
     store = unit.core._plugin_package_module("work_store")
     monkeypatch.setattr(unit, "_restart_now", unit.threading.Event())
+    other = tmp_path.parent / "other"  # a second Hermes home the same gateway serves
+    other.mkdir(exist_ok=True)
     monkeypatch.setattr(unit, "_hermes_homes", lambda: [tmp_path])
-    monkeypatch.setattr(store, "host_root", lambda home: tmp_path)
-    monkeypatch.setattr(unit, "_profile_home", lambda profile: tmp_path)
-    monkeypatch.setattr(unit, "_session_row", lambda home, key: {"id": "condensed-1"})
+    monkeypatch.setattr(unit, "_gateway_homes", lambda: [tmp_path, other])
+    monkeypatch.setattr(store, "host_root", lambda home: other if other in (home, *pathlib.Path(home).parents) else tmp_path)
+    monkeypatch.setattr(unit, "_session_row", lambda home, key: {"id": f"condensed-{home.name}"} if home.parent.name == "profiles" else {})
     monkeypatch.setattr(unit, "_gateway_live_work", lambda: (
-        [{"kind": "chat", "session": "agent:herta:local:dm:local-1"}, {"kind": "cron", "job_id": "x"}, {"kind": "chat"}], 3))
+        [{"kind": "chat", "session": "agent:herta:local:dm:local-1", "_home": tmp_path}, {"kind": "cron", "job_id": "x"},
+         {"kind": "chat"}, {"kind": "chat", "session": "agent:main:local:dm:local-9", "_home": other}], 4))
     app = FastAPI()
     app.include_router(api.router)
     return TestClient(app), store
@@ -2235,8 +2238,12 @@ def _restart_now_app(monkeypatch, tmp_path):
 def test_restart_now_notes_the_chats_that_run(monkeypatch, tmp_path):
     client, store = _restart_now_app(monkeypatch, tmp_path)
     assert client.post("/self/gateway-work/restart-now").status_code == 200
-    assert store.restart_asked(tmp_path, "local-1", 1.0) and store.restart_asked(tmp_path, "condensed-1", 1.0)
+    other = tmp_path.parent / "other"
+    assert store.restart_asked(tmp_path, "local-1", 1.0) and store.restart_asked(tmp_path, "condensed-herta", 1.0)
     assert not store.restart_asked(tmp_path, "local-2", 1.0)
+    # Each home's bots read their own: the same chat id in the other is another chat.
+    assert store.restart_asked(other, "local-9", 1.0)
+    assert not store.restart_asked(tmp_path, "local-9", 1.0) and not store.restart_asked(other, "local-1", 1.0)
 
 
 def test_a_refused_forced_restart_takes_the_note_back(monkeypatch, tmp_path):
@@ -2249,6 +2256,7 @@ def test_a_refused_forced_restart_takes_the_note_back(monkeypatch, tmp_path):
     monkeypatch.setattr(api.self_update, "force_gateway_restart", refuse)
     assert client.post("/self/gateway-work/restart-now?force=true").status_code == 501
     assert not store.restart_asked(tmp_path, "local-1", 1.0)
+    assert not store.restart_asked(tmp_path.parent / "other", "local-9", 1.0)
 
 
 def test_restart_now_goes_on_when_the_chats_cant_be_noted(monkeypatch, tmp_path):

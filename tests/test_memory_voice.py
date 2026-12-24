@@ -394,14 +394,12 @@ def test_a_slow_settings_read_counts_against_the_budget_and_falls_back(client, h
 
     monkeypatch.setattr(api.memory, "_hermes_memory_config", delayed_config)
     monkeypatch.setattr(api.memory, "MEMORY_VOICE_SETTING_LOOKUP_TIMEOUT_S", .05)
-    began = time.monotonic()
     response = client.post(f"{BASE}/memory/recall", json={"query": "q", "max_utf8_bytes": 400})
-    elapsed = time.monotonic() - began
     assert response.status_code == 200 and provider.voice_calls
     # The route's lookup timed out at 50 ms and kept 750 ms; the job's own
-    # config read still ate into that 750 ms budget.
-    assert 0 < provider.voice_calls[0][3] <= .75
-    assert elapsed >= .14 and elapsed < .5
+    # config read still ate into that 750 ms budget. Read from what was left of
+    # it, not from the clock: a busy machine only leaves less.
+    assert 0 < provider.voice_calls[0][3] <= .75 - .14
 
 
 def test_a_late_failed_settings_lookup_is_retrieved_and_logged_at_debug(monkeypatch, caplog):

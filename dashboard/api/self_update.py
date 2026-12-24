@@ -671,21 +671,27 @@ def _note_restart_asked() -> None:
     """Before the app stops the running chats: so each bot's workstreams are
     continued after the restart instead of counting as stopped by the user."""
     try:
-        running = set()
+        store = core._plugin_package_module("work_store")
+        # By the root home its bots read the note in: a gateway can serve more than one.
+        running: Dict[Path, set] = {store.host_root(_hermes_homes()[0]): set()}
         for unit in _gateway_live_work()[0]:
             if unit.get("kind") == "chat" and isinstance(unit.get("session"), str):
                 profile, _, chat_id = _chat_of(unit["session"])
+                root = store.host_root(unit["_home"])
+                row = _session_row(root if profile == "default" else root / "profiles" / profile, unit["session"])
                 # The chat it began as, and the one it goes on in once condensed.
-                running.update((chat_id, _session_row(_profile_home(profile), unit["session"]).get("id")))
-        core._plugin_package_module("work_store").note_restart_asked(_hermes_homes()[0], sorted(filter(None, running)))
+                running.setdefault(root, set()).update({chat_id, row.get("id")})
+        for root, chats in running.items():
+            store.note_restart_asked(root, sorted(filter(None, chats)))
     except Exception:  # noqa: BLE001 — the restart goes on; stopped work then waits for the user
         logger.warning("Conduit plugin: couldn't note the restart for running workstreams", exc_info=True)
 
 
 def _forget_restart_asked() -> None:
     """The restart was refused: what's stopped from now on, the user stopped."""
-    with contextlib.suppress(Exception):
-        core._plugin_package_module("work_store").forget_restart_asked(_hermes_homes()[0])
+    for home in {_hermes_homes()[0], *_gateway_homes()}:
+        with contextlib.suppress(Exception):
+            core._plugin_package_module("work_store").forget_restart_asked(home)
 
 
 def _forget_restart_now() -> None:
