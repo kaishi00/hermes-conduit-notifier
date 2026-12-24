@@ -195,7 +195,14 @@ def _written_on_the_way(row: Any, started: float) -> bool:
     if at is None:
         return False
     if row["role"] == "user":
-        return row["display_kind"] in _MACHINE_KINDS and at >= started - TURN_START_SLACK
+        if at < started - TURN_START_SLACK:
+            return False
+        kind = row["display_kind"]
+        # A watch, kanban or hook wake is typed as a note; a cron report, typed
+        # the same, is something to read.
+        if kind == NOTE_KIND:
+            return not _CRON_NOTE.match((row["shown"] or "").lstrip())
+        return kind in _MACHINE_KINDS
     return at >= started and row["tool_calls"] not in (None, "", "[]")
 
 

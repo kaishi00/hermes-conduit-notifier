@@ -322,3 +322,19 @@ def test_a_queued_follow_up_leaves_the_turn_before_its_answer(tmp_path):
     ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
 
     assert _last_visible(home, ["chat"]) == ({"chat": 498.0}, {"chat"})
+
+
+def test_a_notice_that_starts_a_background_turn_waits_but_a_cron_report_counts(tmp_path):
+    cron = '[Cron job "news" report: shown in the chat, no reply asked for]\nAll quiet.'
+    home = _turn_state(tmp_path, [
+        (chat, role, content, calls, kind, at)
+        for chat in ("watched", "reported")
+        for _, role, content, calls, kind, at in _EARLIER
+    ] + [
+        ("watched", "user", "A watch matched.", None, "internal_notification", 500.5),
+        ("reported", "user", cron, None, "internal_notification", 520.0),
+    ], sessions=[("watched", None, None), ("reported", None, None)],
+        leases=[("watched", 500.0, 4e12), ("reported", 500.0, 4e12)])
+
+    found, _ = _last_visible(home, ["watched", "reported"])
+    assert found == {"watched": 110.0, "reported": 520.0}
