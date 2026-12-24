@@ -275,7 +275,8 @@ async def post_pc_asks(request: Request, response: Response, profile: Optional[s
             if exc.code in ("invalid", "no_preview", "no_title"):
                 raise core.TokenError(400, str(exc))
             return {"id": ""}
-        _wake_phone(prompt["id"], str(prompt.get("title") or title), text("summary", 200))
+        _wake_phone(prompt["id"], str(prompt.get("title") or title),
+                    text("summary", 200) or module.first_line(str(prompt.get("preview") or ""))[:200])
         return {"id": prompt["id"]}
 
     return await _pc_route(profile, response, keep, "asks", acquired=True)
