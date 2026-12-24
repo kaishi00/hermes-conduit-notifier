@@ -10669,21 +10669,24 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
         # The plugin's own word leads, ahead of what the workstreams report.
         said = CHECK_HEAD.format(lines="\n".join(line for line in lines if line in checks)) + CHECK_TAIL
         text = said + ("\n\n" + text if text else " " + LINK_RULE)
+    answer_block = ""
     if answers:
         # The user's tapped yes leads, then whatever else came in with it.
-        said = work_coord.ANSWER_HEAD.format(lines="\n".join(line for line in lines if line in answers))
+        answer_block = work_coord.ANSWER_HEAD.format(lines="\n".join(line for line in lines if line in answers))
         tail=work_coord.ANSWER_TAIL
         if work_runtime.enabled(home):
             tail=("Check current scope and prior handling first. Apply only outstanding, still-compatible decisions once; "
                   "Undo incompatible provisional work when required. Delivery order is not decision order. "+work_intent.RULE+" Then tell them "+tail.split('Then tell them ',1)[-1])
-        text = said + tail + ("\n\n" + text if text else " " + LINK_RULE)
+        text = answer_block + tail + ("\n\n" + text if text else " " + LINK_RULE)
     item = ""
     sent = False
     outcome = ""
     told = False
     marked_before: Optional[list[str]] = None
     try:
-        item = store.outbox_add("", "wake", coordinator, text)
+        # Only this producer knows which lines the user answered. Keep the boundary
+        # with the wake, not in its text: a report can quote any of our headings.
+        item = store.outbox_add("", "wake", coordinator, text, wake_answer_chars=len(answer_block))
         if asks or answers:
             # Theirs to have acted on: not a turn the Bot Chat started itself.
             marked_before = work_coord.ask_wake_sent(store, item)

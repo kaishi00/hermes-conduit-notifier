@@ -669,6 +669,7 @@ def _private_guest_memory(home: Any, session_id: Any) -> bool:
 
 # A Private guest's turns and chats reach no memory provider (room_memory guards Hermes' MemoryManager).
 room_memory.private_guest = _private_guest_memory
+room_memory.compaction_ancestors = lambda session_id, home=None: _compaction_ancestors(session_id, home=home)
 
 
 _ledger_warned = False
@@ -1014,8 +1015,22 @@ def _post_llm_call(**kwargs: Any) -> None:
     # project): a room's name already says it.
     where = "" if quiet or pulse_turn or room else push_place.place(
         session_id, task_id=kwargs.get("task_id"), turn_id=kwargs.get("turn_id"))
+    # A quick reply in a chat Hermes Desktop has selected: the user most
+    # likely watched it arrive there (#87); so did one in a chat Conduit has
+    # on screen, on any device (chat_on_screen.py). A reply to a message sent
+    # from a source the user turned off (Desktop, a messaging app…) arrives
+    # there (#115). A chat the user muted in Conduit stays quiet until the
+    # mute ends (chat_mute.py). While Conduit for desktop is in use, a chat's
+    # reply notifies there instead (chat_on_screen.computer_in_use); Pulse's
+    # pushes and a scheduled job's run are the phone's own, so they still go.
+    unsent = not quiet and (
+        _desktop_watched(session_id, started) or _conduit_watched(session_id, started)
+        or (not pulse_turn and not _cron_run(session_id, kwargs.get("task_id")) and _computer_in_use())
+        or not _source_notifies(kwargs.get("platform"), session_id) or _chat_muted(session_id))
     # The desktop reads the place with the decision, for its own notification.
-    _note_quiet_turn(session_id, quiet, where, kwargs.get("turn_id"))
+    # A reply no phone is pushed is marked, so a phone catching up isn't
+    # handed it later.
+    _note_quiet_turn(session_id, quiet, where, kwargs.get("turn_id"), unsent=unsent)
     # Worked out whether or not a push goes: it learns which job a run's
     # chat belongs to, for a background task that reports later.
     slot = _slot(session_id, kwargs.get("task_id"), headline.key if headline and not pulse_turn else "",
@@ -1046,17 +1061,7 @@ def _post_llm_call(**kwargs: Any) -> None:
         slot=slot,
         place=where,
     )
-    # A quick reply in a chat Hermes Desktop has selected: the user most
-    # likely watched it arrive there (#87); so did one in a chat Conduit has
-    # on screen, on any device (chat_on_screen.py). A reply to a message sent
-    # from a source the user turned off (Desktop, a messaging app…) arrives
-    # there (#115). A chat the user muted in Conduit stays quiet until the
-    # mute ends (chat_mute.py). While Conduit for desktop is in use, a chat's
-    # reply notifies there instead (chat_on_screen.computer_in_use); Pulse's
-    # pushes and a scheduled job's run are the phone's own, so they still go.
-    send = (ready is not None and not _desktop_watched(session_id, started) and not _conduit_watched(session_id, started)
-            and not (not pulse_turn and not _cron_run(session_id, kwargs.get("task_id")) and _computer_in_use())
-            and _source_notifies(kwargs.get("platform"), session_id) and not _chat_muted(session_id))
+    send = ready is not None and not unsent
     # A scheduled run's own turn: what its push comes to is the run's outcome (issue 1490).
     if cron_runs.job_id(None, kwargs.get("task_id")) is not None:
         _note_run_push(session_id, kwargs.get("task_id"), ready if send else None,
@@ -1342,6 +1347,7 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
             # A call rang in its place; its fallback push, if it goes, decides again.
             if ready is not None and send:
                 _run_push_held(ready, "call")
+                _hold_catch_up(session_id)
             return
         if ready is not None and send:
             enqueue(ready)
@@ -1438,14 +1444,20 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
             del _continuable_settled[done]
         _continuable_settled[session_id] = now
     if dropped:
+        # Its turn, which Hermes named no id for, failed or stopped: ended()
+        # had nothing to mark it by.
+        with _in_session_home(session_id):
+            _hold_catch_up(session_id)
         return
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
             _run_push_held(routed, "call")
+            _hold_catch_up(session_id)
             return
         if destination_allowed:
             enqueue(routed)
         else:
+            _hold_catch_up(session_id)
             _run_push_held(routed, held_reason, outcome="muted")
 
 
@@ -1599,7 +1611,8 @@ def _computer_in_use() -> bool:
         return False
 
 
-def _note_quiet_turn(session_id: str, quiet: bool, place: str = "", turn_id: Any = "") -> None:
+def _note_quiet_turn(session_id: str, quiet: bool, place: str = "", turn_id: Any = "", *,
+                     unsent: bool = False) -> None:
     """Keeps this reply's push decision for Conduit for desktop
     (quiet_turns.py), with the chat's place (push_place) for its title and
     the turn, so its end can mark it unanswered; a store that can't be
@@ -1607,9 +1620,18 @@ def _note_quiet_turn(session_id: str, quiet: bool, place: str = "", turn_id: Any
     if not session_id:
         return
     try:
-        quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet, place, turn_id)
+        quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet, place, turn_id, unsent=unsent)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: couldn't keep the reply's push decision", exc_info=True)
+
+
+def _hold_catch_up(session_id: str) -> None:
+    """The reply's push was settled without one going out, after its decision
+    was kept: a phone catching up isn't handed it (quiet_turns.held)."""
+    try:
+        quiet_turns.QuietTurnStore(get_hermes_home()).held(session_id)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't mark the reply as not pushed", exc_info=True)
 
 
 def _note_unanswered_turn(session_id: str, turn_id: Any) -> None:

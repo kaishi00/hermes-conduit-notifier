@@ -2183,6 +2183,14 @@ and every bot's own setting too:
   line, or stay silent when the reply only pointed at earlier work. If the
   check can't be read (provider error, timeout, or unparseable output), it
   fails closed and skips waking the Bot Chat (plugin 0.240.0+).
+- At the end of a Bot Chat turn, memory providers that accept Hermes' `turn_author`
+  get Conduit as the author of an automatic work update, not you. When your
+  answer to a card arrives with reports, only the answer block goes to the
+  provider as your message. The bot still sees the whole update. This needs
+  a matching hidden message and a Work outbox entry for this chat from the
+  last day. If a message arrives mid-turn, the user's correction stays theirs.
+  This applies to `sync_turn`, not to plugins saving the prompt at turn start
+  or reading the whole session separately.
 - A work update stays hidden through the Bot Chat's compactions. A context
   engine that hands back the rows it keeps without their display kind
   (LCM-X 0.30.4) turned every work update it carried into what looked like
