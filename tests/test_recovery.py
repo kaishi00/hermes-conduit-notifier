@@ -263,6 +263,64 @@ def test_words_from_before_new_work_dont_settle_it(runtime,on,home,hermes,alerts
     says(on,'Helvetica then');assert settle('Helvetica')['ok']
 
 
+# Told to answer only [SILENT], a model adds a line to it
+
+NOTED='[SILENT] The build is running; more when it ends.'
+
+
+def test_a_line_beside_silent_is_still_a_wait(runtime,on,home,hermes):
+    assign(on,hermes);launch(runtime,JOB,61);end(runtime,NOTED,None)
+    assert snapshot(on)['state']=='waiting' and on.get('W1').status=='running'  # as after a bare one
+    assert on.get('W1').last_result=='The build is running; more when it ends.'
+    assert not runtime.messages[BOT_CHAT]
+
+
+def test_a_line_beside_silent_with_nothing_to_wait_for_is_told_without_it(runtime,on,hermes,monkeypatch):
+    told=[];monkeypatch.setattr(work,'_report',lambda home,w,line,**k:told.append(line))
+    assign(on,hermes);end(runtime,'[SILENT] — waiting for the tests.',None)
+    assert snapshot(on)['state']!='waiting' and len(told)==1 and 'waiting for the tests.' in told[0] and '[SILENT]' not in told[0]
+
+
+def test_a_finished_report_never_carries_the_marker(runtime,on,hermes):
+    assign(on,hermes);end(runtime,'[SILENT] The answer is 42.','completed')
+    assert snapshot(on)['state']=='completed' and on.get('W1').last_result=='The answer is 42.'
+    line=on.outbox_rows('W1','line')[-1]['text'];assert 'The answer is 42.' in line and '[SILENT]' not in line
+    told=[m['content'] for m in runtime.messages[BOT_CHAT]];assert any('The answer is 42.' in x for x in told) and not any('[SILENT]' in x for x in told)
+
+
+@pytest.mark.parametrize('said,shown',[('[SILENT] — waiting for the tests.','waiting for the tests.'),('[SILENT]\nDone.','Done.'),
+    ('[SILENT]','[SILENT]'),('[SILENT] ','[SILENT]'),('[SILENT].','[SILENT]'),('[SILENT] —','[SILENT]'),('[SILENT] -','[SILENT]'),
+    ('Done.\n[SILENT]','Done.\n[SILENT]'),('`[SILENT]` is the marker.','`[SILENT]` is the marker.'),('',''),
+    ('[SILENT] - 5 left','5 left'),('[SILENT] -5 left','-5 left'),('[SILENT]\n- a\n- b','- a\n- b')])
+def test_what_a_turn_wrote_without_silent(said,shown):assert rt.unmarked(said)==shown
+
+
+@pytest.mark.parametrize('said',['[SILENT].','[SILENT] —'])
+def test_silent_with_only_punctuation_is_a_wait(runtime,on,hermes,said):
+    assign(on,hermes);launch(runtime,JOB,61);end(runtime,said,None)
+    assert snapshot(on)['state']=='waiting' and '[SILENT]' not in on.get('W1').last_result and not runtime.messages[BOT_CHAT]
+
+
+def test_a_result_kept_with_the_marker_before_the_update_still_arrives(runtime,on,home,hermes,monkeypatch):
+    assign(on,hermes)
+    with monkeypatch.context() as m:  # the version before, its Bot Chat in a turn
+        m.setattr(rt,'unmarked',lambda body:body);m.setattr(work,'_coordinator_busy',lambda *_:True);m.setattr(work.work_broker.Broker,'wake',lambda *_:'queued')
+        end(runtime,'[SILENT] The answer is 42.','completed')
+    assert on.get('W1').last_result.startswith('[SILENT]') and not runtime.messages[BOT_CHAT]
+    row=next(r for r in on.outbox_rows('W1','line') if r['id'].startswith('result-'))
+    with on._db() as con:con.execute("UPDATE outbox SET outcome='' WHERE id=?",(row['id'],))
+    assert rt.deliver(on,BOT_CHAT,row['id'],row['text'])=='stored'
+    assert any('The answer is 42.' in m['content'] for m in runtime.messages[BOT_CHAT])
+
+
+@pytest.mark.parametrize('stopped',[True,False])
+def test_a_cut_off_turns_last_words_carry_no_marker(runtime,on,hermes,stopped):
+    assign(on,hermes)
+    if stopped:on.update('W1',status='stopped')
+    work.turn_ended(WORKER,'[SILENT] Half done.');work.turn_finished(WORKER,failed=False,interrupted=True)
+    assert on.get('W1').status==('stopped' if stopped else 'interrupted') and on.get('W1').last_result=='Half done.'
+
+
 # Questions, settings and the rest
 
 @pytest.mark.parametrize('how',['refused','lost','expired','dropped','queued'])

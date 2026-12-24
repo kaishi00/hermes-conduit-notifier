@@ -72,6 +72,18 @@ def test_the_guard_puts_a_kept_rows_display_back() -> None:
     assert conversation_compression._resolve_compress_call is own
 
 
+def test_a_gateway_turns_history_keeps_its_rows_display(known_failure: Any) -> None:
+    """The history a turn starts from is rebuilt row by row. A hidden row has to stay one, or the next compaction
+    stores it as the user's own message; meanwhile the guard finds its display in the store by the uid."""
+    from gateway.run import _build_replay_entry
+
+    row = {"role": "user", "content": WAKE, "message_uid": "u1", "display_kind": "hidden", "display_metadata": {"conduit": "wake"}}
+    entry = _build_replay_entry("user", WAKE, row, preserve_timestamp=True)
+    assert entry["message_uid"] == "u1"
+    known_failure(entry.get("display_kind") == "hidden", "rebuilt without its display kind",
+                  f"rebuilt without its display kind: {sorted(entry)}")
+
+
 def test_the_display_columns_are_outside_a_rows_version() -> None:
     from persistence.sqlite.conversation._store import transcript_repair
 

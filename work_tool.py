@@ -7618,7 +7618,7 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
         # What the user wrote in its chat during the turn reaches the watch
         # now, not at the next board read (notifier 673).
         _notice_user_words(home, store, work, began)
-        _stopped_report(home, store, work, text, failed=failed, interrupted=interrupted)
+        _stopped_report(home, store, work, work_runtime.unmarked(text), failed=failed, interrupted=interrupted)
         return True
     if work.status not in _SETTLES:
         return True  # already settled: the same end reported again
@@ -7640,7 +7640,7 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
         with _wake_lock:
             began = _turn_began.pop(_began_key(home, work.ref), None)
         _notice_user_words(home, store, work, began)
-        store.update(work.ref, status="interrupted", last_result=text, only_if=_SETTLES)
+        store.update(work.ref, status="interrupted", last_result=work_runtime.unmarked(text), only_if=_SETTLES)
         return True
     with _wake_lock:
         owner_turn=_turn_began.get(_began_key(home,work.ref))
@@ -7654,6 +7654,7 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
             _turn_began.pop(_began_key(home,work.ref),None)
             _process_receipts.pop((str(home),work.ref),None)
         return True
+    text = work_runtime.unmarked(text)
     # Check only the precise prior wait, outside the wake lock. A marked
     # "Still working." can stand for it as it can for a fresh launch (notifier
     # issue 1878); an unmarked one is an ordinary report.
