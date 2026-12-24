@@ -257,6 +257,15 @@ def test_a_running_turns_progress_notes_do_not_count(tmp_path):
     assert unread.latest_preview(home, ["chat"])["chat"]["text"] == "Still going."
 
 
+def test_a_turn_hermes_resumes_after_an_interruption_waits_too(tmp_path):
+    home = _turn_state(tmp_path, _EARLIER + [
+        ("chat", "user", "[System: resuming the interrupted turn]", None, "auto_continue", 500.1),
+        ("chat", "assistant", "Picking it up.", _CALL, None, 510.0),
+    ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert _last_visible(home, ["chat"]) == ({"chat": 110.0}, {"chat"})
+
+
 def test_a_running_turn_leaves_earlier_turns_and_the_users_own_message_counted(tmp_path):
     home = _turn_state(tmp_path, [
         # A turn whose answer was written beside its last tool call.

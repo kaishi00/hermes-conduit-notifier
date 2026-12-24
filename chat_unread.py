@@ -38,7 +38,7 @@ NEWEST_ROWS = 1000
 # A turn's opening row can be stamped a moment before its lease is taken.
 TURN_START_SLACK = 5.0
 # User rows Hermes writes to start a turn on its own.
-_MACHINE_KINDS = ("process_complete", "async_delegation_complete")
+_MACHINE_KINDS = ("process_complete", "async_delegation_complete", "auto_continue")
 
 
 def _visible_rows() -> str:
