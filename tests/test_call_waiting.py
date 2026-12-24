@@ -69,6 +69,17 @@ def test_a_listed_only_question_is_no_calls_with_alert_calls_on(store):
     assert store.waiting_list() == []
 
 
+def test_a_listed_only_question_takes_no_written_answer(tmp_path):
+    # Nothing polls for it: taken here, the user's words would reach nobody.
+    calls = CallStore(tmp_path)
+    calls.note_waiting("s1", "question", request_id="conduit-push-a", questions=BATCH, listed_only=True)
+    assert CallStore(tmp_path).answer_in_writing("s1", "prod") is False
+    assert len(calls.waiting_list()) == 1
+    # One a push went out for still takes them, alert calls on or off.
+    calls.note_waiting("s1", "question", request_id="conduit-push-b", questions=BATCH)
+    assert calls.answer_in_writing("s1", "prod") is True
+
+
 def test_a_full_list_drops_a_listed_wait_before_one_a_call_may_answer(tmp_path):
     from calls_store import MAX_WAITING
     calls = CallStore(tmp_path)

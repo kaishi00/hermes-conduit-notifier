@@ -166,6 +166,27 @@ def test_two_asked_together_wait_apart(runtime,on,home,hermes,alerts,sent):
     assert '«Skylark»' in tap(runtime,home,hermes,sent,name['id'],coord.APP_WORDS,text='Skylark') and snapshot(on)['talk'] and not open_here(on)
 
 
+@pytest.mark.parametrize('no_push',['unpaired','dropped','failed'])
+def test_one_no_push_went_out_for_waits_here_too_once_it_ran_out(runtime,on,home,hermes,alerts,monkeypatch,no_push):
+    assign(on,hermes);turn(runtime)
+    def enqueue(event):
+        if no_push=='failed':raise RuntimeError('no worker')
+        return False
+    monkeypatch.setattr(loop.client,'load_state',lambda:None if no_push=='unpaired' else {'credential':'x'})
+    monkeypatch.setattr(loop.client,'enqueue',enqueue)
+    listed=[]
+    monkeypatch.setattr(loop.calls,'note_waiting',lambda *a,**k:listed.append(k['listed_only']))
+    monkeypatch.setattr(loop.calls,'cancel_alerts',lambda *a:listed.append('gone'))
+    def ask(outcome):
+        reply={'outcome':outcome,'responses':[{'question':'Which colour?','status':'unanswered','user_response':None}]}
+        args={'questions':[{'question':'Which colour?','choices':['Blue','Green']}]}
+        return json.loads(loop.middleware(tool_name='clarify',args=args,session_id=WORKER,next_call=lambda _:json.dumps(reply)))
+    assert 'notice' not in ask('cancelled') and not open_here(on)  # stopped, not run out
+    told=ask('timed_out')
+    row,=open_here(on)
+    assert row['id'] in told['notice'] and work.work_store.proposal_choices(row)==['Blue','Green'] and listed==[True,'gone']*2
+
+
 def test_nothing_changes_without_the_runtime(runtime,on,home,hermes,alerts):
     assign(on,hermes);(home/'conduit'/'assignment-v1').write_text('off')
     assert ran_out(on)['notice']=='[user did not respond within 1m]' and not open_here(on)

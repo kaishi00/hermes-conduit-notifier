@@ -233,13 +233,15 @@ def _native_listed(next_call: Any, args: dict[str, Any], session_id: str, reques
                    batch: list[dict[str, Any]]) -> Any:
     """The original path alone, for a question no push went out for, on
     Conduit's "Needs you" list while it waits. Only listed: nothing polls for
-    an answer from a call here, so none is offered."""
+    an answer from a call here, so none is offered. One that runs out
+    unanswered stays on the list, as a pushed one does."""
     calls.note_waiting(session_id, "question", request_id=request_id, questions=batch,
                        title=chat_title(session_id), listed_only=True)
     try:
-        return next_call(args)
+        result = next_call(args)
     finally:
         calls.cancel_alerts(session_id, "question")
+    return keep_unanswered(result, session_id=session_id, batch=batch, request_id=request_id)
 
 
 # A question that ran out unanswered is kept as one that waits on the user

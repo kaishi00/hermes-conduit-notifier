@@ -4089,7 +4089,10 @@ and the dashboard routes under one file lock, so they survive restarts:
   in its chat (cut off by a restart or a stop, or asking for the bot's
   screen) is a row of its own, `kind: "workstream"` with its `reason`
   (`interrupted`, `screen` or `needs_you`), which an older Conduit skips. A
-  wait goes once it's answered anywhere or Hermes gave up on it. An
+  wait goes once it's answered anywhere or Hermes gave up on it. A question
+  no push went out for (no phone paired, or its push dropped before it was
+  sent) is listed too, with no `decision`: only its chat takes the answer,
+  and a reply to its workstream goes into the workstream's turn. An
   approval is answered on its chat's card, or from its notification through `/waiting/approval` (0.216.0+). A `decision` card is answered
   through the relay on a phone, and on a computer, which no notification
   reaches, one question at a time through `/waiting/answer` (0.215.0+): the
