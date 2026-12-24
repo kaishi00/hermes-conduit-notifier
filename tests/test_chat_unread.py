@@ -212,3 +212,138 @@ def test_a_summary_folded_into_the_newest_row_is_not_its_preview(tmp_path):
     found = unread.latest_preview(home, ["prior", "ended"])
     assert found["prior"]["text"] == "Wiring all three now."
     assert found["ended"] == {"role": "user", "text": "What about j3?", "at": 3.0}
+
+
+def _turn_state(home, rows, *, sessions=(), leases=()):
+    """A state.db with ``rows``: (session, role, content, tool_calls, display_kind, timestamp);
+    ``sessions``: (id, parent, end_reason); ``leases``: (conversation, acquired_at, expires_at)."""
+    with sqlite3.connect(home / "state.db") as conn:
+        conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, "
+                     "content TEXT, tool_calls TEXT, display_kind TEXT, timestamp REAL, "
+                     "active INTEGER NOT NULL DEFAULT 1)")
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, end_reason TEXT, "
+                     "model_config TEXT, source TEXT)")
+        conn.execute("CREATE TABLE session_turn_leases (conversation_id TEXT PRIMARY KEY, holder TEXT, "
+                     "acquired_at REAL, expires_at REAL)")
+        conn.executemany("INSERT INTO messages (session_id, role, content, tool_calls, display_kind, timestamp) "
+                         "VALUES (?, ?, ?, ?, ?, ?)", rows)
+        for session in sessions:
+            conn.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?)", (*session, None, None)[:5])
+        conn.executemany("INSERT INTO session_turn_leases VALUES (?, 'turn', ?, ?)", leases)
+    return home
+
+
+_CALL = '[{"id": "call_1"}]'
+_EARLIER = [
+    ("chat", "user", "first ask", None, None, 100.0),
+    ("chat", "assistant", "First reply.", None, None, 110.0),
+]
+
+
+def _last_visible(home, ids):
+    running = set()
+    return unread.last_visible(home, ids, running), running
+
+
+def test_a_running_turns_progress_notes_do_not_count(tmp_path):
+    home = _turn_state(tmp_path, _EARLIER + [
+        ("chat", "user", "[IMPORTANT: background process finished]", None, "process_complete", 499.9),
+        ("chat", "assistant", "Checking the result.", _CALL, None, 510.0),
+        ("chat", "assistant", "Still going.", _CALL, None, 520.0),
+    ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert _last_visible(home, ["chat"]) == ({"chat": 110.0}, {"chat"})
+    # The preview line still shows the newest note.
+    assert unread.latest_preview(home, ["chat"])["chat"]["text"] == "Still going."
+
+
+def test_a_turn_hermes_resumes_after_an_interruption_waits_too(tmp_path):
+    home = _turn_state(tmp_path, _EARLIER + [
+        ("chat", "user", "[System: resuming the interrupted turn]", None, "auto_continue", 500.1),
+        ("chat", "assistant", "Picking it up.", _CALL, None, 510.0),
+    ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert _last_visible(home, ["chat"]) == ({"chat": 110.0}, {"chat"})
+
+
+def test_a_running_turn_leaves_earlier_turns_and_the_users_own_message_counted(tmp_path):
+    home = _turn_state(tmp_path, [
+        # A turn whose answer was written beside its last tool call.
+        ("chat", "user", "first ask", None, None, 100.0),
+        ("chat", "assistant", "Done, saved to memory.", _CALL, None, 110.0),
+        ("chat", "user", "and another", None, None, 500.0),
+        ("chat", "assistant", "On it.", _CALL, None, 510.0),
+    ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert _last_visible(home, ["chat"]) == ({"chat": 500.0}, {"chat"})
+
+
+def test_the_last_words_count_once_the_turn_is_over(tmp_path):
+    rows = _EARLIER + [("chat", "assistant", "The answer, beside a tool call.", _CALL, None, 510.0)]
+    # No lease, then a lease left behind by a turn that died.
+    for name, leases in (("ended", []), ("expired", [("chat", 500.0, 1.0)])):
+        home = tmp_path / name
+        home.mkdir()
+        _turn_state(home, rows, sessions=[("chat", None, None)], leases=leases)
+        assert _last_visible(home, ["chat"]) == ({"chat": 510.0}, set())
+
+
+def test_a_compacted_chats_new_segment_finds_the_turn_but_a_branch_does_not(tmp_path):
+    home = _turn_state(tmp_path, [
+        ("tip", "assistant", "Reply.", None, None, 110.0),
+        ("tip", "assistant", "Working.", _CALL, None, 510.0),
+        ("branch", "assistant", "Reply in the branch.", _CALL, None, 510.0),
+    ], sessions=[("root", None, "compression"), ("tip", "root", None), ("branch", "tip", None)],
+        leases=[("root", 500.0, 4e12)])
+
+    assert _last_visible(home, ["tip", "branch"]) == ({"tip": 110.0, "branch": 510.0}, {"tip"})
+
+
+def test_only_a_request_that_asks_holds_a_running_turn_back(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _turn_state(tmp_path, _EARLIER + [("chat", "assistant", "A note.", _CALL, None, 510.0)],
+                sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert api.chat_unread.read_last_visible({"ids": ["chat"], "hold_running": True}) == {
+        "sessions": {"chat": 110.0}, "running": ["chat"]}
+    # An app that doesn't know ``running`` would keep a held-back answer as a read.
+    assert api.chat_unread.read_last_visible({"ids": ["chat"]}) == {"sessions": {"chat": 510.0}}
+
+
+def test_a_compacted_segments_branches_and_subagents_are_chats_of_their_own(tmp_path):
+    ids = ["tip", "branch", "delegate", "reset", "tool"]
+    home = _turn_state(tmp_path, [(chat, "assistant", "Answered.", _CALL, None, 510.0) for chat in ids], sessions=[
+        ("root", None, "compression"),
+        ("tip", "root", None),
+        ("branch", "root", None, '{"_branched_from": "root"}'),
+        ("delegate", "root", None, '{"_delegate_from": "root"}'),
+        ("reset", "root", None, '{"_reset_from": "root"}'),
+        ("tool", "root", None, None, "tool"),
+    ], leases=[("root", 500.0, 4e12)])
+
+    _, running = _last_visible(home, ids)
+    assert running == {"tip"}
+
+
+def test_a_queued_follow_up_leaves_the_turn_before_its_answer(tmp_path):
+    home = _turn_state(tmp_path, _EARLIER + [
+        ("chat", "assistant", "That turn's answer, beside a tool call.", _CALL, None, 498.0),
+    ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert _last_visible(home, ["chat"]) == ({"chat": 498.0}, {"chat"})
+
+
+def test_a_notice_that_starts_a_background_turn_waits_but_a_cron_report_counts(tmp_path):
+    cron = '[Cron job "news" report: shown in the chat, no reply asked for]\nAll quiet.'
+    home = _turn_state(tmp_path, [
+        (chat, role, content, calls, kind, at)
+        for chat in ("watched", "reported")
+        for _, role, content, calls, kind, at in _EARLIER
+    ] + [
+        ("watched", "user", "A watch matched.", None, "internal_notification", 500.5),
+        ("reported", "user", cron, None, "internal_notification", 520.0),
+    ], sessions=[("watched", None, None), ("reported", None, None)],
+        leases=[("watched", 500.0, 4e12), ("reported", 500.0, 4e12)])
+
+    found, _ = _last_visible(home, ["watched", "reported"])
+    assert found == {"watched": 110.0, "reported": 520.0}

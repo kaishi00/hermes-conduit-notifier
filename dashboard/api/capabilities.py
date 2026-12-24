@@ -64,6 +64,9 @@ ROUTE_CAPABILITIES = (
     # POST /sessions/last-visible: when each chat last got a row it shows, so
     # hidden rows don't make a chat unread (hermes-conduit#3594).
     "last-visible",
+    # POST /sessions/last-visible takes `hold_running`: a running turn's
+    # progress notes are left out and its chat named (hermes-conduit#5359).
+    "last-visible-running",
     # POST /sessions/latest-preview: each chat's newest shown message, for
     # the chat list's preview line (hermes-conduit#3717).
     "latest-preview",
