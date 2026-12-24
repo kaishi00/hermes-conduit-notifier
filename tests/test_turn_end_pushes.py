@@ -977,7 +977,7 @@ def test_an_unnamed_turns_waiting_push_keeps_the_jobs_call_for_itself(pushed, ru
 
 
 @pytest.mark.parametrize("end", [{"failed": True, "interrupted": False}, {"failed": False, "interrupted": True}])
-def test_an_unnamed_turn_that_fails_drops_its_waiting_push(pushed, runs, monkeypatch, end):
+def test_an_unnamed_turn_that_fails_drops_its_waiting_push(pushed, runs, tmp_path, monkeypatch, end):
     # Hermes runs the reply hook for a turn that failed with text: its
     # explanation is no reply, so the waiting push never goes.
     outcomes = []
@@ -990,6 +990,8 @@ def test_an_unnamed_turn_that_fails_drops_its_waiting_push(pushed, runs, monkeyp
     work()
     assert outcomes == ["stopped" if end["interrupted"] else "failed"], "the end answers the job's call"
     assert all(event["session_id"] != "origin-chat" for event in pushed), "the waiting reply was dropped"
+    (row,) = plugin.quiet_turns.QuietTurnStore(tmp_path).since()
+    assert row["unsent"] is True, "nor is it handed to a phone catching up"
     assert plugin._continuable_ends == {}
 
 

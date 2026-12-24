@@ -1444,6 +1444,10 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
             del _continuable_settled[done]
         _continuable_settled[session_id] = now
     if dropped:
+        # Its turn, which Hermes named no id for, failed or stopped: ended()
+        # had nothing to mark it by.
+        with _in_session_home(session_id):
+            _hold_catch_up(session_id)
         return
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
