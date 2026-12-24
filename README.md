@@ -4061,6 +4061,7 @@ and the dashboard routes under one file lock, so they survive restarts:
 | `decides` (Hermes decides when to call, 0.14+) | off | |
 | `alerts` (approval, question and failure calls, 0.14+) | off | |
 | `quiet_at_screen` (alert calls wait while I'm at a screen, 0.122+) | on | |
+| `ring_near_expiry` (an approval's call rings shortly before it expires) | off | |
 | `min_gap_s` (time between calls) | 120 s | 30–3600 s |
 | `per_hour` | 6 | 1–30 |
 | `per_day` | 20 | 1–60 |
@@ -4344,6 +4345,15 @@ With `alerts` on, Hermes also calls when it waits on you:
 
 Alert calls count against the same limits. In the call, Conduit can read the
 approval out and answer it by voice.
+
+With `ring_near_expiry` on (off by default), an unanswered approval doesn't
+ring a minute after it's raised: it rings five minutes before Hermes gives it
+up (`approvals.timeout`), and never sooner than it would with the setting off,
+so a timeout of six minutes or less changes nothing. A call can't answer an
+approval older than two hours, so with a longer timeout it rings 1 h 50 min
+after the approval was raised. Questions are unchanged. A notification still
+goes at once. If Hermes restarts while the call is waiting, the approval and
+its call are both gone.
 
 With `quiet_at_screen` on (the default, 0.122+), a turn the user is following
 on a screen doesn't ring after a minute: its message came from Hermes Desktop

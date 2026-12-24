@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: pr-desktop-${{ github.event.pull_request.number }}
@@ -21,7 +22,8 @@ jobs:
   desktop:
     name: Desktop section
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Room for the hint at the end to stall without failing the check.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -32,3 +34,32 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 .github/scripts/check_pr_desktop.py
+      - name: Get hermes-conduit's feature map
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/checkout@v6
+        with:
+          repository: kaishi00/hermes-conduit
+          path: .feature-map
+          sparse-checkout: |
+            docs/FEATURE_MAP.md
+            scripts/affected-features.py
+            scripts/check-feature-map.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # A hint for the author, in this run's summary and as a notice: the map's
+      # entries the changed paths point at. It never fails the job.
+      - name: List the likely affected features
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)') \
+            && env -u GH_TOKEN python3 .feature-map/scripts/affected-features.py --prefix notifier/ <<<"$files" \
+            || echo "Couldn't list them. Nothing depends on it."
