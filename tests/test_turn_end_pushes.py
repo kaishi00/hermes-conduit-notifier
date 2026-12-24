@@ -784,7 +784,9 @@ def test_only_the_newest_written_notifications_are_kept(paired, monkeypatch):
 
 @pytest.fixture
 def runs(monkeypatch):
-    """No turn's slot left over from another test."""
+    """No turn's slot left over from another test, nor its word that Hermes marks where turns start: with it, an
+    end naming no turn counts as the close of a chat an earlier test ended."""
+    monkeypatch.setattr(plugin.pulse, "turns_marked", False)
     monkeypatch.setattr(plugin, "_turn_slots", {})
     monkeypatch.setattr(plugin, "_job_runs", {})
     monkeypatch.setattr(plugin, "_job_run_chats", {})

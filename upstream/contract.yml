@@ -1010,9 +1010,12 @@ imports:
   agent:
     optional: ["background_review"]
   agent.auxiliary_client:
+    required: ["_resolve_task_provider_model", "resolve_provider_client"]
     optional: ["scoped_runtime_main"]
   agent.background_review:
     optional: ["_digest_history", "_record_review_usage_to_parent", "_snapshot_review_usage", "build_cache_parity_fork", "finish_background_review_run"]
+  agent.completion_notices.rendering:
+    required: ["format_process_notification"]
   agent.delegation_context:
     optional: ["is_delegated_child_context"]
   agent.memory_manager:
@@ -1061,9 +1064,14 @@ imports:
     optional: ["is_autonomous_silence_response", "is_intentional_silence_response", "strip_trailing_silence_marker"]
   gateway.restart:
     optional: ["DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT", "parse_restart_after_turn_timeout"]
+  gateway.run_notifications:
+    required: ["completion_event_scope_or_refuse"]
+  gateway.session_authorities:
+    required: ["active_authority"]
   gateway.session_controls:
     required: ["AuthorityConnection"]
   gateway.session_finite:
+    required: ["held_for_finite_turn"]
     optional: ["finite_turn_required"]
   gateway.session_policy:
     optional: ["SURFACES"]
@@ -1239,6 +1247,7 @@ module_paths:
   - agent
   - agent/auxiliary_client
   - agent/background_review
+  - agent/completion_notices/rendering
   - agent/delegation_context
   - agent/memory_manager
   - agent/memory_provider
@@ -1263,6 +1272,8 @@ module_paths:
   - gateway/platforms/base
   - gateway/response_filters
   - gateway/restart
+  - gateway/run_notifications
+  - gateway/session_authorities
   - gateway/session_controls
   - gateway/session_finite
   - gateway/session_policy
@@ -1685,4 +1696,5 @@ routes:
   - POST /workstreams/call-ended
   - GET /workstreams/settings
   - POST /workstreams/settings
+  - POST /workstreams/test-model
   - POST /workstreams/{ref}/{action}

@@ -73,10 +73,10 @@ SCHEMA = {"type": "object", "properties": {"flag": {}, "between": {}, "why": {}}
 # A turn's end ("ended", with its report) counts: workers often report only
 # there, and two copywriting workstreams that promised a feature a test
 # workstream then found broken wrote no line (Tribbie, 2026-12-01).
-KINDS = ("found", "assumes", "changed", "user", "ended")
+KINDS = ("found", "assumes", "changed", "decided", "user", "ended")
 _CURSOR = "watch_at"
 _CAP_SAID = "watch_cap_said"
-_SAID = {"found": "found", "assumes": "relies on", "changed": "changed", "user": "was told by the user in its chat",
+_SAID = {"decided": "was settled with the user", "found": "found", "assumes": "relies on", "changed": "changed", "user": "was told by the user in its chat",
          "ended": "finished a turn, reporting"}
 
 INSTRUCTIONS = (
@@ -234,20 +234,27 @@ def _run(home: Path) -> None:
 
 
 def _ask(home: Path, instructions: str, text: str) -> tuple[Any, int]:
+    result = _read(home, instructions, text, SCHEMA)
+    usage = getattr(result, "usage", None)
+    return getattr(result, "parsed", None), int(getattr(usage, "total_tokens", 0) or 0)
+
+
+def _read(home: Path, instructions: str, text: str, schema: dict) -> Any:
     """One read by the watch's helper model, under the bot's own profile
     (inside the read's copied context, so a gateway serving several profiles
     doesn't answer it as the launch one)."""
     llm = getattr(_ctx, "llm", None)
     if llm is None:
         raise RuntimeError("this Hermes gives plugins no model access")
+    from . import work_decision
     from .pulse import closed_schema  # a failure's text is logged by _run
+    # A model that only decides can't write a read's answer: Hermes' own helper does.
+    own = _task and not work_decision.only_decides(home)
     with _profile_scope(home):
-        result = llm.complete_structured(
-            instructions=instructions, input=[{"type": "text", "text": text}], json_schema=closed_schema(SCHEMA),
-            task=TASK if _task else None, purpose="conduit work watch", timeout=CALL_TIMEOUT_S,
+        return llm.complete_structured(
+            instructions=instructions, input=[{"type": "text", "text": text}], json_schema=closed_schema(schema),
+            task=TASK if own else None, purpose="conduit work watch", timeout=CALL_TIMEOUT_S,
             max_tokens=MAX_TOKENS)
-    usage = getattr(result, "usage", None)
-    return getattr(result, "parsed", None), int(getattr(usage, "total_tokens", 0) or 0)
 
 
 def _profile_scope(home: Path) -> Any:
@@ -306,10 +313,22 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         if found is not None and not found.closed_at and _watched(found):
             works[ref] = found
     new = [event for event in fresh if event["ref"] in works]
+    from . import work_runtime, work_routes
+    if work_runtime.enabled(home):
+        try:work_routes.batch(store,new,works,last)
+        finally:
+            store.set_meta(_CURSOR,str(last))
+            if more:noticed(home,'')
+        return None
     # Work still at it, and work that settled lately: what a running
     # workstream reports can break what one that just finished built.
     opened = [work for work in works.values() if work.active or work.updated_at >= now - SETTLED_AGE_S]
     opened = sorted(opened, key=lambda work: (not work.active, -work.updated_at))[:OPEN_WORK]
+    from . import work_passive
+    if work_passive.enabled(home):
+        # These are control markers, not cross-project facts. Do not discard
+        # findings, decision records, user words or any mixed text.
+        new = [e for e in new if not (e['kind']=='ended' and e['text'] in ('[SILENT]','Still working.'))]
     sources = {event["ref"] for event in new}
     if not new or not any(work.ref not in sources for work in opened) and len(sources) < 2:
         store.set_meta(_CURSOR, str(last))  # nothing else it could matter to
@@ -343,8 +362,15 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
         store.set_meta(_CURSOR, str(last))
         return None
     flags = store.ledger(since=now - 3600.0, kinds=("flag",), limit=8)
-    page = _page(store, new, opened, works, flags, now)
-    parsed, tokens = (ask or functools.partial(_ask, home))(INSTRUCTIONS, page)
+    from . import work_evidence
+    focused, links = work_evidence.scope(store, works, new, opened, KINDS)
+    page = _page(store, new, focused, works, flags, now)
+    rules = INSTRUCTIONS
+    if links is not None:
+        rules += (" Require a concrete shared artifact or direct dependency, not just similar topics or timing. "
+                  "For uncertain impact quote distinct exact phrases of 8-120 characters from each side "
+                  "inside «» in why. A shared bot, workflow or status is not evidence.")
+    parsed, tokens = (ask or functools.partial(_ask, home))(rules, page)
     parsed = parsed if isinstance(parsed, dict) else {}
     why = work_coord._short(parsed.get("why"), WHY_CHARS)
     between = []
@@ -357,6 +383,16 @@ def check(home: Path, words: Any = (), ask: Optional[Callable[[str, str], tuple[
     source = next((event["ref"] for event in new if event["ref"] in between), "")
     others = [ref for ref in between if ref != source][:3]
     flagged = parsed.get("flag") is True and bool(why) and bool(source) and bool(others)
+    if flagged and links is not None:
+        # Retain an ungrounded hypothesis for inspection, but do not page the
+        # coordinator on that alone. An unresolved assumption still escalates.
+        explicit = (any(x['kind'] in ('assumes','user') and x['ref'] in between for x in new)
+                    or any(store.events(ref, since=now-work_coord.BOARD_AGE_S, kinds=('assumes',), limit=1)
+                           for ref in others))
+        if not explicit and not work_evidence.supported(store,new,source,others,links,why):
+            store.event_add(source,'unconfirmed_overlap','watch',why,source='events:'+str(last),
+                            detail=json.dumps({'with':others}),key='unconfirmed:'+key)
+            flagged=False
     store.finish_watch_read(row, tokens, flagged)
     logger.info("conduit_push: work watch read %d line(s) of %s: %s (%d tokens)", len(new), ", ".join(sorted(sources)),
                 "flagged " + ", ".join([source, *others]) if flagged else "nothing to flag", tokens)
@@ -421,8 +457,10 @@ def _page(store: work_store.Store, new: list[dict], opened: list[work_store.Work
     fresh = {event["id"] for event in new}
     for work in opened:
         status = "the user kept the Bot Chat out of it, " if work.left_alone_at else ""
+        from . import work_intent
+        scope='Scope updated; original brief is historical' if work_intent.handoff(store,work) else work.goal
         lines.append(f"- {_named(work)} ({status}{work.status.replace('_', ' ')}). Its task: "
-                     f"«{work_coord._short(work.goal, GOAL_CHARS)}»")
+                     f"«{work_coord._short(scope, GOAL_CHARS)}»")
         had = [event for event in store.events(work.ref, since=now - work_coord.BOARD_AGE_S, kinds=KINDS,
                                                limit=WORK_LINES + len(new)) if event["id"] not in fresh]
         lines += [f"    it {_SAID[event['kind']]}, {_ago(event['at'])}: «{event['text']}»" for event in had[-WORK_LINES:]]

@@ -1,6 +1,7 @@
 """Tools that only Conduit can act on are offered once a Conduit uses the profile (notifier#1476)."""
 import importlib
 import sqlite3
+import sys
 import types
 
 import pytest
@@ -46,6 +47,8 @@ def test_conduit_tools_follow_the_pairing_or_a_desktop_that_exchanged(conduit, p
 
 def test_a_desktop_that_exchanged_on_an_unpaired_profile_gets_the_tools(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    # Another file's stand-in for Hermes may still be loaded, naming its own home.
+    monkeypatch.setitem(sys.modules, "hermes_constants", types.SimpleNamespace(get_hermes_home=lambda: tmp_path))
     monkeypatch.setattr(plugin.client, "load_state", lambda: None)
     assert plugin.conduit_here.available() is False
     plugin.PresentStore(tmp_path).exchange({"installation_id": "desktop-install-1", "device": "Conduit for desktop",

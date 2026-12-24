@@ -516,6 +516,10 @@ ROUTE_CAPABILITIES = (
     # settings this plugin takes (`policies`), running at once, after a
     # restart, the workstreams' approvals).
     "bot-work-settings",
+    # The same route takes `managed_work` (on or off, this bot's own pick of the
+    # new way of working) and `managed_work_host` (on, what a TestFlight Conduit
+    # sends: every bot that never picked, unless this Hermes already has one).
+    "managed-work",
     # POST /workstreams/adopt: a voice call's job kept in its bot's registry,
     # in the Work panel marked as a call's (Bot workstreams M5).
     "work-adopt",

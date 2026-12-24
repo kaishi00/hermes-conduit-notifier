@@ -43,6 +43,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import hidden_silence
+
 logger = logging.getLogger(__name__)
 
 RPC_TIMEOUT_S = 30.0
@@ -422,6 +424,7 @@ class Broker:
                 told = True
             if yolo is not None:
                 self._set_yolo(runtime_id, yolo, self._dispatch)
+            hidden_silence.sent(stored or runtime_id, self.home)
             self._dispatch("prompt.submit", {"session_id": runtime_id, "text": prompt})
             stored = stored or self._stored_id(runtime_id)
             if not stored:
@@ -588,6 +591,7 @@ class Broker:
         if model_for is not None and not running:
             # Only for words that start a turn: a running one keeps the model it runs on.
             self._follow_model(call, runtime_id, opened, model_for, model_set)
+        hidden_silence.sent(tip, self.home)
         alone = text
         if compose is not None:
             text, how, alone = compose(runtime_id, bool(running))
@@ -742,6 +746,10 @@ class Broker:
         gateway's queue keeps this turn to across retries, as a request a
         call's chat passed on names it (notifier issue 1785); left out, the
         gateway mints a fresh one for each send."""
+        from . import work_runtime, work_store
+        if work_runtime.enabled(self.home):
+            work_runtime.log_route(work_store.Store(self.home),'wake-admission',
+                                   origin=sys._getframe(1).f_code.co_name,identity=work_runtime.token(text))
         authority = on_authority(self.api)
         methods = {"prompt.submit": None} if authority else self.api._methods
         found = None if authority else self.live(chat_id)

@@ -97,6 +97,11 @@ def _current_profile() -> str:
 
 
 def _tool_execution(**kwargs: Any) -> Any:
+    from . import work_cells
+    return work_cells.observe(kwargs, lambda: _existing_execution(**kwargs))
+
+
+def _existing_execution(**kwargs: Any) -> Any:
     """The plugin's ``tool_execution`` middleware (the manifest declares one): a look at the shared
     browser's page has its picture handed to Hermes' vision and an upload into it the app's note
     (browser_look), and a clarify gets a card a backgrounded device can answer (clarify_loop)."""
@@ -772,7 +777,9 @@ class _ReviewHost(show_tool.ReviewHost):
         return review_store.KeptReviews(room_identity.root_home(get_hermes_home()))
 
     def in_workstream(self, session: str) -> bool:
-        return work_tool.in_workstream(session)
+        # Its Bot Chat shows its reviews, unless the user is working with it in its own chat: they mark them there.
+        from . import work_questions
+        return work_tool.in_workstream(session) and not work_questions.with_user(get_hermes_home(), session)
 
     def is_bot_chat(self, session: str) -> bool:
         return work_tool.is_bot_chat(session)
@@ -2448,6 +2455,8 @@ def _post_api_request(**kwargs: Any) -> None:
         return
     usage = kwargs.get("usage")
     if isinstance(usage, dict):
+        from . import work_routes
+        _quietly(work_routes.api, Path(get_hermes_home()), session_id, kwargs)
         _quietly(live_activity.reporter.context_used, session_id, usage.get("prompt_tokens"),
                  kwargs.get("context_length"))
     # The reply's speed (reply_speed.py): this call's tokens and writing time
@@ -2878,6 +2887,15 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # Pulse holds a fork of its home chat as it holds the chat's turns:
         # only one that started after its attempt (pulse._held_home_turn).
         _quietly(pulse.note_started, session_id, kwargs.get("turn_id"))
+    from . import work_prereqs
+    if not child and not forks.inside() and work_prereqs.defer(work_tool._home(),kwargs):
+        return {'action':'block','message':'[SILENT]'}
+    if not child and not forks.inside() and work_tool.work_runtime.routine_ack(
+            work_tool._home(),session_id,kwargs.get('user_message')):
+        return {'action':'block','message':'[SILENT]'}
+    if not child and not forks.inside() and work_tool.work_runtime.peer_receipt(
+            work_tool._home(),session_id,kwargs.get('user_message')):
+        return {'action':'block','message':'[SILENT]'}
     pulse_note = None if child else _pulse_note(session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
     if (session_id and not child and not forks.inside()
             and _has_user_message(kwargs.get("user_message"))
@@ -2928,6 +2946,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     # left out (standing_notes, notifier#1476).
     told = _told(kwargs.get("conversation_history"))
     steps = [
+        ("prerequisites", None if child or forks.inside() else (lambda: work_prereqs.context(work_tool._home(),session_id))),
         ("outcome", None if child else (lambda: calls.outcome_note(session_id))),
         ("turn_surface", None if child else (lambda: _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id, told))),
         ("voice", lambda: _voice_persona_note(kwargs.get("conversation_history"))),
@@ -2946,6 +2965,9 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         ("own_room", lambda: _own_room_note(session_id, kwargs.get("user_message"))),
         # What linked people answered this chat's asks since (link_ask_tool), once.
         ("link_answers", None if child else (lambda: _link_answers_note(session_id))),
+        # Same-session direction before the work board, including on automatic worker turns.
+        ("direction", None if child or forks.inside() else (lambda: work_tool.work_intent.note(
+            work_tool._home(),session_id,kwargs.get('conversation_history')))),
         # A coordinator Bot Chat's open work (work_tool).
         ("work_digest", None if child else (lambda: _work_digest(session_id, told, kwargs.get("conversation_history")))),
         # Another chat's own questions that still wait on the user (work_tool).

@@ -274,20 +274,23 @@ def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]]
     if not unanswered or not _card_asks_instead(session_id):
         return result
     try:
-        from . import work_coord, work_store, work_tool
+        from . import work_coord, work_questions, work_store, work_tool
 
         home = work_tool._home()
         if home is None or work_tool.policy(home) == "off":
             return result
-        # A workstream asks the user through its Bot Chat, and couldn't
-        # withdraw a question of its own: its clarify isn't kept.
-        if work_tool._workstream(session_id, home)[1] is not None:
-            return result
         store = work_store.Store(home)
+        # A workstream's own waits in its chat, where the user works with it
+        # (work_questions). One run through its Bot Chat alone isn't kept: it
+        # couldn't withdraw a question of its own.
+        work = work_tool._workstream(session_id, home)[1]
+        there = work_questions.chat_of(store, work) if work is not None else ""
+        if work is not None and not there:
+            return result
         # The Bot Chat's own questions are stored with no chat, as its
         # work_propose stores them, so they're on its board and it can
         # withdraw or reword them.
-        chat = "" if session_id == work_tool._bot_chat_of(home) else session_id
+        chat = there or ("" if session_id == work_tool._bot_chat_of(home) else session_id)
         ids = []
         waiting = [row for row in work_coord.open_questions(store) if (row.get("chat") or "") == chat]
         for entry in unanswered:
@@ -309,13 +312,15 @@ def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]]
                 recommended=work_coord._short(recommended, work_coord.CHOICE_CHARS) if pick and recommended else "",
                 source="clarify", source_id=request_id))
             waiting.append({"text": text})
+        if there:
+            work_questions.kept(store, there, ids)
     except Exception:  # noqa: BLE001 — the timed-out result still stands
         logger.warning("conduit_push: couldn't keep an unanswered question", exc_info=True)
         return result
     if not ids:
         return result
     what = "it stays" if len(ids) == 1 else "they stay"
-    note = KEPT_NOTICE.format(what=what, ids=", ".join(ids))
+    note = (work_questions.KEPT if there else KEPT_NOTICE).format(what=what, ids=", ".join(ids))
     parsed["notice"] = f"{parsed['notice']} {note}" if parsed.get("notice") else note
     return json.dumps(parsed, ensure_ascii=False)
 

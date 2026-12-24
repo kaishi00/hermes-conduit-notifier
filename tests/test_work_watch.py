@@ -940,3 +940,24 @@ def test_catch_up_does_not_schedule_a_read_when_hourly_call_cap_is_reached(on, h
     monkeypatch.setattr(watch, "noticed", lambda *args, **kwargs: scheduled.append(args))
     assert watch.catch_up(home) is False
     assert scheduled == []
+
+
+@pytest.mark.parametrize("slot, own", [
+    ("provider: opencode-go\n    model: jev-1.16", False),
+    ("provider: custom\n    model: gpt-decide\n    base_url: https://api.example.com/v1/decisions", False),
+    ("provider: stepfun\n    model: step-3.7-flash", True),
+    ("", True),
+])
+def test_a_model_that_only_decides_is_never_asked_to_write_a_read(home, monkeypatch, slot, own):
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(f"auxiliary:\n  conduit_work_watch:\n    {slot}\n" if slot else "{}\n", encoding="utf-8")
+    asked = []
+
+    class Llm:
+        def complete_structured(self, **kwargs):
+            asked.append(kwargs["task"])
+
+    monkeypatch.setattr(watch, "_ctx", type("Ctx", (), {"llm": Llm()})())
+    monkeypatch.setattr(watch, "_task", True)
+    watch._read(home, "Read this.", "x", {"type": "object", "properties": {}})
+    assert asked == [watch.TASK if own else None]

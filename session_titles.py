@@ -7,6 +7,7 @@ a title the relay's generic copy stays in place.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from typing import Any
@@ -29,6 +30,9 @@ _names: dict[str, tuple[float, str]] = {}
 # bot's chat carries it and can't be renamed. A push from one is titled with
 # the bot's name instead, so it says which bot replied (#650).
 BOT_CHAT_TITLE = "Bot Chat"
+# Hermes keeps workstreams of one name apart by a code after it ("Login bug ·
+# 6e69f0b9322f"), which says nothing in a notification.
+_WORK_CODE = re.compile(r" · [0-9a-f]{12}$")
 # Hermes caps a profile's display name at 64 characters.
 BOT_NAME_MAX = 64
 _cache_lock = threading.Lock()
@@ -51,7 +55,7 @@ def title(key: Any) -> str:
             return hit[1]
         if hit:
             del _cache[entry]
-    value = _read(home, key)
+    value = _WORK_CODE.sub("", _read(home, key))
     if value == BOT_CHAT_TITLE:
         value = _bot_name(home)
     if value:
