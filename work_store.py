@@ -446,6 +446,34 @@ def exists(home: Path) -> bool:
 # with `hermes conduit-push work on|off --default`; a bot's own pick wins.
 HOST_DEFAULTS_FILE = "conduit-host-defaults.json"
 
+# What the user's last tap on Restart Now (Conduit's update and restart screens)
+# stops, in the root home: when, and the chats that were running. The app then
+# stops each of those itself, which ends its turn just as their own Stop does.
+RESTART_ASKED_FILE = "conduit-restart-asked"
+RESTART_ASKED_S = 120.0
+
+
+def note_restart_asked(home: Path, chats: list[str]) -> None:
+    path = host_root(home) / RESTART_ASKED_FILE
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps({"at": time.time(), "chats": chats}), encoding="utf-8")
+    temp.replace(path)
+
+
+def forget_restart_asked(home: Path) -> None:
+    (host_root(home) / RESTART_ASKED_FILE).unlink(missing_ok=True)
+
+
+def restart_asked(home: Path, chat: str, began: float) -> float:
+    """When Restart Now was tapped, if that's what just stopped this chat's
+    turn (one that ran at the tap, a moment ago), else 0."""
+    try:
+        kept = json.loads((host_root(home) / RESTART_ASKED_FILE).read_text(encoding="utf-8"))
+        at, chats = float(kept["at"]), kept["chats"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return 0.0
+    return at if began <= at <= time.time() <= at + RESTART_ASKED_S and isinstance(chats, list) and chat in chats else 0.0
+
 
 def host_root(home: Path) -> Path:
     """The root Hermes home ``home`` belongs to: Hermes' own answer where it
@@ -1129,21 +1157,27 @@ class Store:
             con.executemany("UPDATE work SET seen_at = ? WHERE ref = ?", [(now, ref) for ref in refs])
 
     def interrupt_running(self, live_session_ids: set[str], *, before: Optional[float] = None,
-                          hosted_elsewhere: Optional[Callable[[str], bool]] = None) -> list[str]:
+                          hosted_elsewhere: Optional[Callable[[str], bool]] = None,
+                          host_gone: Optional[Callable[[str], bool]] = None) -> list[str]:
         """Rows that say they're running on a session this process doesn't
         have live: a restart stopped them. Marked interrupted (never
         continued here: that's the restart sweep's call), their refs back.
         With ``before``, only rows made before then (when the live set was
         read), so a start made since isn't caught. With ``hosted_elsewhere``,
         a row whose ``host`` it says is another live process is left alone:
-        that process runs it, and no restart stopped it (notifier#744)."""
+        that process runs it, and no restart stopped it (notifier#744). With
+        ``host_gone``, a row whose process has ended was stopped even if its
+        chat is open here: Hermes opens local chats again as it starts, and
+        an app does by showing one, with no turn running in either."""
         if not self.path.is_file():
             return []
         with self._db() as con:
             rows = con.execute("SELECT ref, session_id, host FROM work WHERE kind = 'workstream' AND closed_at = 0 "
                                "AND status IN ('starting', 'running', 'needs_you') AND created_at < ?",
                                (before if before is not None else float("inf"),)).fetchall()
-            stopped = [row["ref"] for row in rows if row["session_id"] not in live_session_ids
+            stopped = [row["ref"] for row in rows
+                       if (row["session_id"] not in live_session_ids
+                           or (host_gone is not None and host_gone(row["host"])))
                        and not (hosted_elsewhere is not None and hosted_elsewhere(row["host"]))]
             now = time.time()
             con.executemany("UPDATE work SET status = 'interrupted', updated_at = ? WHERE ref = ?",

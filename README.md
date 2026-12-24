@@ -2574,6 +2574,11 @@ and every bot's own setting too:
   in Edit Bot > Work or with `--max-running`; a bot with a saved number keeps it. The registry is
   `<profile>/conduit/workstreams.db`, with a journal of each workstream's
   tool steps and an outbox of every turn sent into a chat.
+- Background jobs end with Hermes, and their notice with them. A workstream that
+  waited for one goes on after the restart with a turn that names those jobs, to
+  check where things stand and start again only what's still needed. Work that
+  Restart Now in Conduit stopped goes on the same way; what you stopped yourself
+  stays stopped.
 - After a restart, a clean one or a crash, work that was running is marked
   interrupted and sorted by its journal, once the dashboard is up. (A clean
   restart's own stop isn't taken for yours, and a step it cut off counts as

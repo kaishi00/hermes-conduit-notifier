@@ -1278,8 +1278,11 @@ def test_the_gateway_work_route_answers_and_restart_now_sets_the_flag(monkeypatc
     client = TestClient(app)
     answer = client.get("/self/gateway-work")
     assert answer.status_code == 200 and answer.json()["count"] == 0
+    noted = []
+    monkeypatch.setattr(api.self_update, "_note_restart_asked", lambda: noted.append(api.self_update._restart_now.is_set()))
     assert client.post("/self/gateway-work/restart-now").json() == {"ok": True, "forced": False}
     assert api.self_update._restart_now.is_set()
+    assert noted == [False]  # before anything is stopped
     assert "gateway-work" in api.capabilities.ROUTE_CAPABILITIES
 
 
@@ -2210,3 +2213,71 @@ def test_a_done_update_with_stashed_edits_says_so_in_its_notification(monkeypatc
     assert sent[0]["title"] == "Conduit plugin updated"
     assert sent[0]["body"].endswith(api.self_update.STASHED_EDITS_NOTE)
     assert "stash" not in sent[1]["body"]
+
+
+def _restart_now_app(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from fastapi import FastAPI
+    unit = api.self_update
+    store = unit.core._plugin_package_module("work_store")
+    monkeypatch.setattr(unit, "_restart_now", unit.threading.Event())
+    other = tmp_path.parent / "other"  # a second Hermes home the same gateway serves
+    other.mkdir(exist_ok=True)
+    monkeypatch.setattr(unit, "_hermes_homes", lambda: [tmp_path])
+    monkeypatch.setattr(unit, "_gateway_homes", lambda: [tmp_path, other])
+    monkeypatch.setattr(store, "host_root", lambda home: other if other in (home, *pathlib.Path(home).parents) else tmp_path)
+    monkeypatch.setattr(unit, "_session_row", lambda home, key: {"id": f"condensed-{home.name}"} if home.parent.name == "profiles" else {})
+    monkeypatch.setattr(unit, "_gateway_live_work", lambda: (
+        [{"kind": "chat", "session": "agent:herta:local:dm:local-1", "_home": tmp_path}, {"kind": "cron", "job_id": "x"},
+         {"kind": "chat"}, {"kind": "chat", "session": "agent:main:local:dm:local-9", "_home": other}], 4))
+    app = FastAPI()
+    app.include_router(api.router)
+    return TestClient(app), store
+
+
+def test_restart_now_notes_the_chats_that_run(monkeypatch, tmp_path):
+    client, store = _restart_now_app(monkeypatch, tmp_path)
+    assert client.post("/self/gateway-work/restart-now").status_code == 200
+    other = tmp_path.parent / "other"
+    assert store.restart_asked(tmp_path, "local-1", 1.0) and store.restart_asked(tmp_path, "condensed-herta", 1.0)
+    assert not store.restart_asked(tmp_path, "local-2", 1.0)
+    # Each home's bots read their own: the same chat id in the other is another chat.
+    assert store.restart_asked(other, "local-9", 1.0)
+    assert not store.restart_asked(tmp_path, "local-9", 1.0) and not store.restart_asked(other, "local-1", 1.0)
+
+
+def test_a_refused_forced_restart_takes_the_note_back(monkeypatch, tmp_path):
+    client, store = _restart_now_app(monkeypatch, tmp_path)
+    client.post("/self/gateway-work/restart-now")
+
+    def refuse():
+        raise api.core.TokenError(501, "not a service")
+
+    monkeypatch.setattr(api.self_update, "force_gateway_restart", refuse)
+    assert client.post("/self/gateway-work/restart-now?force=true").status_code == 501
+    assert not store.restart_asked(tmp_path, "local-1", 1.0)
+    assert not store.restart_asked(tmp_path.parent / "other", "local-9", 1.0)
+
+
+def test_restart_now_goes_on_when_the_chats_cant_be_noted(monkeypatch, tmp_path):
+    client, _ = _restart_now_app(monkeypatch, tmp_path)
+    monkeypatch.setattr(api.self_update, "_gateway_live_work", lambda: 1 / 0)
+    assert client.post("/self/gateway-work/restart-now").json() == {"ok": True, "forced": False}
+
+
+def test_a_restart_an_earlier_load_refuses_takes_the_note_back(monkeypatch, tmp_path):
+    client, store = _restart_now_app(monkeypatch, tmp_path)
+    answers = []
+
+    async def restart_now(request, response, force=False):
+        answers.append(bool(store.restart_asked(tmp_path, "local-1", 1.0)))
+        if len(answers) == 2:
+            raise api.self_update.HTTPException(status_code=409, detail="managed")
+        return {"ok": True, "forced": False}
+
+    monkeypatch.setattr(api.self_update, "_read_self_update", lambda path: None)
+    monkeypatch.setattr(api.self_update, "_registered_earlier_load", lambda: {"restart_now": restart_now})
+    assert client.post("/self/gateway-work/restart-now").status_code == 200
+    assert store.restart_asked(tmp_path, "local-1", 1.0)
+    assert client.post("/self/gateway-work/restart-now").status_code == 409
+    assert answers == [True, True] and not store.restart_asked(tmp_path, "local-1", 1.0)

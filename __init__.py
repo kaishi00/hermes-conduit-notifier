@@ -2974,6 +2974,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     told = _told(kwargs.get("conversation_history"))
     steps = [
         ("prerequisites", None if child or forks.inside() else (lambda: work_prereqs.context(work_tool._home(),session_id))),
+        ("lost_jobs", None if child or forks.inside() else (lambda: work_tool.work_runtime.lost_note(work_tool._home(), session_id))),
         ("outcome", None if child else (lambda: calls.outcome_note(session_id))),
         ("turn_surface", None if child else (lambda: _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id, told))),
         ("voice", lambda: _voice_persona_note(kwargs.get("conversation_history"))),

@@ -66,9 +66,13 @@ def get(con,ref):
     return json.loads(row[0]) if row else None
 
 
+def put(con,a):
+    con.execute('INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)',(PREFIX+a['ref'],json.dumps(a)))
+
+
 def save(con,a,state,reason,**facts):
     a['state']=state
-    con.execute('INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)',(PREFIX+a['ref'],json.dumps(a)))
+    put(con,a)
     trace(con,a['ref'],reason,state=state,turn=a['turn'],generation=a['id'],**facts)
 
 
@@ -200,6 +204,7 @@ def begin(store,w,began):
         a.update(turn=began,intent='',until=began+LIMIT)
         owner=current(con,a)
         if owner:
+            after_restart(store,con,a)
             if a.get('uncertain') and accounted(store.home,a):
                 del a['uncertain'];trace(con,w.ref,'launches-accounted')
             from . import work_retired
@@ -307,6 +312,93 @@ def started_in(a,entry):
 CELL='cell-child:'  # the call ID of a step inside a code cell (work_cells)
 
 
+def told(home,sid,name,entry):
+    """What became of the notice for a job whose process record is gone: delivered, pending (Hermes still has it to
+    give) or missing. The same receipt ``admission`` takes, its route read from the job's launch where that was kept."""
+    started=entry['started']
+    key=json.dumps(['completion',name,started],separators=(',',':'))
+    found='missing'
+    with closing(sqlite3.connect((home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+        for rid,principal,status,outcome,payload in db.execute("SELECT request_id,principal_id,status,outcome,payload_json FROM session_admissions WHERE target_session_id=? AND instr(payload_json,?)>0",(sid,name)):
+            obj=json.loads(payload);info=obj.get('local_automation_v1') or obj.get('native_text_v1',{}).get('automation',{})
+            route=info.get('route')
+            if (key not in info.get('identities',[info.get('identity')]) or info.get('owner')!=sid or info.get('target')!=sid or info.get('identity')!=rid
+                    or info.get('display_kind')!='process_complete' or not route or principal!='automation:'+route or entry.get('route',route)!=route):continue
+            if status=='terminal' and outcome=='completed':return 'delivered'
+            if status!='terminal':found='pending'
+    return found
+
+
+def left_behind(home,a,name,j):
+    """For a job of a Hermes that has ended, what became of its notice (``told``). '' for any other: one of this process,
+    of another that runs, or one this Hermes picked up again, whose end it tells of itself."""
+    from . import work_tool
+    began=float(work_store.host_stamp().partition(':')[2] or 0)
+    if not (work_tool._host_gone(j['host']) if j.get('host') else j['started']<began):return ''
+    reg=registry();job=reg.get(name) if reg else None
+    if not reg or job and (job.exited is not True or job.pid is not None):return ''
+    return told(home,started_in(a,j),name,j)
+
+
+def after_restart(store,con,a):
+    """Settles the jobs a restart took. Hermes ends them on its way out and keeps their result, but the notice dies with
+    the process and is never sent later, so waiting for one never ends (W71, W80 and W81, 2026-12-24). The names of those
+    the owner has to be told of, kept in ``lost`` until a turn that was told of them ended. A job that lived on, one whose
+    notice is still to come and anything that can't be read stay as they are; ``reconcile`` looks again."""
+    gone=[]
+    try:
+        for name,j in a['jobs'].items():
+            if j['seen']:continue
+            word=left_behind(store.home,a,name,j)
+            if word not in ('delivered','missing'):continue
+            j['seen']=True
+            if word=='missing':gone.append(name)
+    except Exception:
+        log.warning('assignment: jobs from before the restart not read',exc_info=True)
+    if gone:
+        a['lost']=[*a.get('lost',[]),*gone]
+        trace(con,a['ref'],'jobs-lost-in-restart',handles=gone)
+    return gone
+
+
+LOST=('Hermes restarted, and these background jobs of yours ended with it or had their notice lost: {jobs}. No notice of them will come. '
+      "Read what each saved (process_manage log) and check the current state of what it was for. Start again only what's still needed, "
+      "and nothing at all if this turn was asked to change nothing: then only report them.")
+
+
+def lost(store,ref):
+    with store._db(write=False) as con:
+        a=get(con,ref)
+    return (a or {}).get('lost') or []
+
+
+def lost_note(home,sid):
+    """That, for the turn after the restart, whoever starts it, and the next if that one was cut off."""
+    from . import work_tool
+    if not sid or not enabled(home):return ''
+    try:
+        owner,w=work_tool._workstream(sid)
+        if owner!=home or not w:return ''
+        store=work_store.Store(home)
+        with store._db() as con:
+            a=get(con,w.ref)
+            if not a or not a.get('lost') or not current(con,a):return ''
+            jobs=a['lost'];a['lost_told']=a['turn'];put(con,a)
+        return LOST.format(jobs=', '.join(jobs))
+    except Exception:
+        log.warning('assignment: lost jobs not presented',exc_info=True)
+        return ''
+
+
+def heard(store,ref):
+    """The turn that was told of them ended on its own."""
+    if not lost(store,ref):return
+    with store._db() as con:
+        a=get(con,ref)
+        if a and a.get('lost') and a.get('lost_told')==a['turn']:
+            del a['lost'],a['lost_told'];put(con,a)
+
+
 def accounted(home,a):
     """Whether an earlier launch that couldn't be recorded can be forgotten: every process of this chat that the
     assignment doesn't know has ended, and Hermes told the chat, or it was stopped on purpose."""
@@ -360,7 +452,7 @@ def record(store,w,data,call=''):
             a['uncertain']=True
             save(con,a,'working','unverified-launch')
             return
-        a['jobs'][name]=dict(identity=identity(job),started=job.started_at,tries=0,next=0,seen=False,call=call)
+        a['jobs'][name]=dict(identity=identity(job),started=job.started_at,tries=0,next=0,seen=False,call=call,host=work_store.host_stamp(),route=job.session_key)
         if call.startswith(CELL):a['jobs'][name]['pid']=job.pid  # its launch has no message of its own to read this from
         save(con,a,'working','job:'+name)
 
@@ -582,9 +674,9 @@ def escalate(store,a,reason):
 def reconcile(store,ref,generation):
     """Bounded native producer recovery. Never submit a substitute prompt or re-run a command."""
     from . import work_tool
-    if not enabled(store.home) or _stopped:return
+    if not enabled(store.home) or _stopped or work_tool._is_shutting_down():return  # Hermes ends every job on its way out: no failure of theirs
     now=time.time()
-    reason=None
+    reason=None;stranded=False
     with store._db() as con:
         a=get(con,ref)
         if not a or a['id']!=generation or a['state'] not in ('waiting','recovering'):return
@@ -599,6 +691,10 @@ def reconcile(store,ref,generation):
                 waiting=pending_asks(con,a,waiting_home=store.home)
                 for name,j in a['jobs'].items():
                     if j['seen']:continue
+                    word=left_behind(store.home,a,name,j)
+                    if word=='pending':waiting.append(name);continue  # Hermes still gives it, after its restart
+                    if word=='missing':stranded=True;break
+                    if word=='delivered':j['seen']=True;continue
                     job,status=inspect_job(store.home,a,name,j)
                     if status=='failure':
                         status=failure_delivery(store.home,con,a,name,job)
@@ -632,8 +728,12 @@ def reconcile(store,ref,generation):
                 reason='recovery read limit reached'
             except Exception:
                 reason='job or dependency ownership uncertain'
-        if not reason:
+        if not reason and not stranded:
             save(con,a,'recovering' if replay else 'waiting','retry-native' if replay else 'reconciled')
+    if stranded:
+        # Its notice was lost after all: unreadable as Hermes started, or queued and never given. Recovered as then.
+        if store.update(ref,status='interrupted',only_if=('running',)):work_tool._recover(store.home,store,work_tool.work_broker.Broker(store.home),[ref])
+        return
     if reason:
         escalate(store,a,reason);return
     for name,job in replay:
@@ -755,6 +855,9 @@ def restore(store,w,mode,gap):
         if not a or a['state'] not in ('waiting','recovering') or not current(con,a):return False
         if con.execute(f'SELECT COUNT(*) FROM work WHERE {work_store._RUNNING}').fetchone()[0]>=store.max_running():return False
         if con.execute('SELECT 1 FROM steps WHERE ref=? AND ended_at=0',(w.ref,)).fetchone():return False
+        if after_restart(store,con,a) or a.get('lost'):
+            put(con,a)
+            return False  # what it waited for is gone: it goes on with a turn, which is told so
         con.execute("UPDATE work SET status='running',host=? WHERE ref=?",(work_store.host_stamp(),w.ref))
         save(con,a,'recovering','restart')
     schedule(store,a,GRACE)
