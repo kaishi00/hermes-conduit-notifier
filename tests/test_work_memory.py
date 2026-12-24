@@ -58,6 +58,22 @@ def test_only_the_card_answer_goes_to_memory_as_the_users(wake, home, extra):
     assert all(line in text and line not in saved for _, line in extra)
 
 
+def test_the_new_way_of_working_keeps_only_the_users_answer(wake, home):
+    work.work_passive.pick(home, "on")
+    text = wake(("answer", "- The user picked Friday"), ("work", "- Try Sunday"))
+    assert "Check current scope" in text  # the new way's own words after the answer
+    saved, _, author = sync(home, text)
+    assert author is None and "picked Friday" in saved and "Sunday" not in saved and "Check current scope" not in saved
+
+
+@pytest.mark.parametrize("kind", ["work", "tell", "ask", "check"])
+def test_the_new_way_of_working_names_conduit_for_a_report_alone(wake, home, kind):
+    work.work_passive.pick(home, "on")
+    text = wake((kind, "- Try Monday"))
+    saved, _, author = sync(home, text)
+    assert saved == text and "Try Monday" in text and author["is_bot"]
+
+
 def test_no_guess_from_hidden_kind_or_text_alone(wake, home, tmp_path):
     text = wake(("work", "- Try Sunday"))
     assert sync(home, text, kind=None)[2] is None
