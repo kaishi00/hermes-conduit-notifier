@@ -105,7 +105,7 @@ def test_the_route_answers_per_chat(route_home):
     _state(route_home, [("bot", "assistant", "Hi.", None, 10.0), ("bot", "user", "wake", "hidden", 20.0)])
     response = _http().post(f"{BASE}/sessions/last-visible?profile=work", json={"ids": ["bot", "gone"]})
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
-    assert response.json() == {"ok": True, "sessions": {"bot": 10.0, "gone": None}, "running": []}
+    assert response.json() == {"ok": True, "sessions": {"bot": 10.0, "gone": None}}
 
 
 def test_the_route_refuses_bad_requests_and_says_when_hermes_cant_be_read(route_home):
@@ -221,12 +221,14 @@ def _turn_state(home, rows, *, sessions=(), leases=()):
         conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, "
                      "content TEXT, tool_calls TEXT, display_kind TEXT, timestamp REAL, "
                      "active INTEGER NOT NULL DEFAULT 1)")
-        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, end_reason TEXT)")
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, end_reason TEXT, "
+                     "model_config TEXT, source TEXT)")
         conn.execute("CREATE TABLE session_turn_leases (conversation_id TEXT PRIMARY KEY, holder TEXT, "
                      "acquired_at REAL, expires_at REAL)")
         conn.executemany("INSERT INTO messages (session_id, role, content, tool_calls, display_kind, timestamp) "
                          "VALUES (?, ?, ?, ?, ?, ?)", rows)
-        conn.executemany("INSERT INTO sessions VALUES (?, ?, ?)", sessions)
+        for session in sessions:
+            conn.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?)", (*session, None, None)[:5])
         conn.executemany("INSERT INTO session_turn_leases VALUES (?, 'turn', ?, ?)", leases)
     return home
 
@@ -288,8 +290,35 @@ def test_a_compacted_chats_new_segment_finds_the_turn_but_a_branch_does_not(tmp_
     assert _last_visible(home, ["tip", "branch"]) == ({"tip": 110.0, "branch": 510.0}, {"tip"})
 
 
-def test_the_route_names_the_chats_still_running(tmp_path, monkeypatch):
+def test_only_a_request_that_asks_holds_a_running_turn_back(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _turn_state(tmp_path, _EARLIER, sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+    _turn_state(tmp_path, _EARLIER + [("chat", "assistant", "A note.", _CALL, None, 510.0)],
+                sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
 
-    assert api.chat_unread.read_last_visible({"ids": ["chat"]}) == {"sessions": {"chat": 110.0}, "running": ["chat"]}
+    assert api.chat_unread.read_last_visible({"ids": ["chat"], "hold_running": True}) == {
+        "sessions": {"chat": 110.0}, "running": ["chat"]}
+    # An app that doesn't know ``running`` would keep a held-back answer as a read.
+    assert api.chat_unread.read_last_visible({"ids": ["chat"]}) == {"sessions": {"chat": 510.0}}
+
+
+def test_a_compacted_segments_branches_and_subagents_are_chats_of_their_own(tmp_path):
+    ids = ["tip", "branch", "delegate", "reset", "tool"]
+    home = _turn_state(tmp_path, [(chat, "assistant", "Answered.", _CALL, None, 510.0) for chat in ids], sessions=[
+        ("root", None, "compression"),
+        ("tip", "root", None),
+        ("branch", "root", None, '{"_branched_from": "root"}'),
+        ("delegate", "root", None, '{"_delegate_from": "root"}'),
+        ("reset", "root", None, '{"_reset_from": "root"}'),
+        ("tool", "root", None, None, "tool"),
+    ], leases=[("root", 500.0, 4e12)])
+
+    _, running = _last_visible(home, ids)
+    assert running == {"tip"}
+
+
+def test_a_queued_follow_up_leaves_the_turn_before_its_answer(tmp_path):
+    home = _turn_state(tmp_path, _EARLIER + [
+        ("chat", "assistant", "That turn's answer, beside a tool call.", _CALL, None, 498.0),
+    ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert _last_visible(home, ["chat"]) == ({"chat": 498.0}, {"chat"})

@@ -25,9 +25,11 @@ def read_last_visible(body: Any) -> Dict[str, Any]:
     from hermes_constants import get_hermes_home
 
     try:
-        running: set = set()
+        # Only a client that reads ``running`` can be given answers with a
+        # running turn held back: another would keep one as a read.
+        running: Optional[set] = set() if body.get("hold_running") is True else None
         sessions = module.last_visible(get_hermes_home(), body["ids"], running)
-        return {"sessions": sessions, "running": sorted(running)}
+        return {"sessions": sessions} if running is None else {"sessions": sessions, "running": sorted(running)}
     except hermes.HermesUnreadable:
         raise core.TokenError(503, "Hermes' chats can't be read right now")
 
@@ -37,8 +39,9 @@ async def post_last_visible(request: Request, response: Response, profile: Optio
     """Per chat id in ``ids``, when it last got a row the chat shows (seconds
     since the epoch, the host's clock), or null when it has none; a chat it
     can't tell for (past 200 ids, an odd row, newest 1,000 shown rows that are
-    all silence markers) is left out. ``running`` lists the chats whose turn is
-    running, answered without what that turn has written so far."""
+    all silence markers) is left out. With ``hold_running`` true in the body,
+    ``running`` lists the chats whose turn is running, answered without what
+    that turn has written so far."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, CHAT_UNREAD_MAX_BODY_BYTES)
     profile = await core._conduit_route_profile_no_store(request, profile)

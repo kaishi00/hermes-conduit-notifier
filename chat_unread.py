@@ -19,6 +19,7 @@ like any row: some turns leave their answer beside a tool call.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import time
@@ -138,17 +139,48 @@ def _is_note(row: Any) -> bool:
     return kind == NOTE_KIND or _CRON_NOTE.match(content.lstrip()) is not None
 
 
-def _turn_start(conn: sqlite3.Connection, chat_id: str) -> Optional[float]:
-    """When the turn now running in the chat took its lease, or None. Hermes
-    keys the lease by the chat a compaction continued, so this walks back
-    through compactions only: a branch is a chat of its own."""
+def _session(conn: sqlite3.Connection, session_id: str) -> Any:
+    return conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+
+
+def _is_own_chat(row: Any, parent_id: str) -> bool:
+    """Whether a child of ``parent_id`` is a chat of its own, not the parent
+    carried on: a branch, a reset, a subagent's run or a tool's session."""
+    keys = row.keys()
+    if "source" in keys and row["source"] == "tool":
+        return True
     try:
+        config = json.loads((row["model_config"] if "model_config" in keys else None) or "{}")
+    except ValueError:
+        config = {}
+    return isinstance(config, dict) and any(
+        config.get(marker) == parent_id for marker in ("_branched_from", "_delegate_from", "_reset_from"))
+
+
+def _lease_ids(conn: sqlite3.Connection, chat_id: str) -> list[str]:
+    """The chat's id and the ones it carries on after compactions: Hermes keys
+    a turn's lease by the first of them."""
+    ids = [chat_id]
+    row = _session(conn, chat_id)
+    while row is not None and row["parent_session_id"] and len(ids) < 100:
+        parent_id = row["parent_session_id"]
+        if parent_id in ids or _is_own_chat(row, parent_id):
+            break
+        row = _session(conn, parent_id)
+        if row is None or row["end_reason"] != "compression":
+            break
+        ids.append(parent_id)
+    return ids
+
+
+def _turn_start(conn: sqlite3.Connection, chat_id: str) -> Optional[float]:
+    """When the turn now running in the chat took its lease, or None."""
+    try:
+        ids = _lease_ids(conn, chat_id)
         row = conn.execute(
-            "WITH RECURSIVE up(id, parent) AS (SELECT id, parent_session_id FROM sessions WHERE id = ? "
-            "UNION SELECT s.id, s.parent_session_id FROM up JOIN sessions s ON s.id = up.parent "
-            "WHERE s.end_reason = 'compression') "
-            "SELECT MIN(acquired_at) AS at FROM session_turn_leases "
-            "WHERE expires_at > ? AND conversation_id IN (SELECT id FROM up)", (chat_id, time.time())).fetchone()
+            f"SELECT MIN(acquired_at) AS at FROM session_turn_leases "
+            f"WHERE expires_at > ? AND conversation_id IN ({', '.join('?' for _ in ids)})",
+            (time.time(), *ids)).fetchone()
     except sqlite3.OperationalError as error:
         # A Hermes without turn leases: no chat reads as running.
         if "no such" not in str(error):
@@ -160,11 +192,11 @@ def _turn_start(conn: sqlite3.Connection, chat_id: str) -> Optional[float]:
 def _written_on_the_way(row: Any, started: float) -> bool:
     """Whether the running turn wrote this row before its answer."""
     at = _seconds(row["timestamp"])
-    if at is None or at < started - TURN_START_SLACK:
+    if at is None:
         return False
     if row["role"] == "user":
-        return row["display_kind"] in _MACHINE_KINDS
-    return row["tool_calls"] not in (None, "", "[]")
+        return row["display_kind"] in _MACHINE_KINDS and at >= started - TURN_START_SLACK
+    return at >= started and row["tool_calls"] not in (None, "", "[]")
 
 
 def _newest_shown(home: Path, ids: Iterable[Any], *, text_only: bool,
