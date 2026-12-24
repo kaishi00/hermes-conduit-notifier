@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.0 (2026-12-24)
+
+### New and improved
+
+- A new call setting, `ring_near_expiry` (off by default): an approval's call rings five minutes before the approval
+  times out instead of a minute after it's raised (#1883).
+
 ## 0.342.2 (2026-12-24)
 
 ### Fixes
