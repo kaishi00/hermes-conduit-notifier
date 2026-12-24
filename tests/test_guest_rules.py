@@ -201,6 +201,10 @@ def test_a_guest_runs_no_commands_code_or_jobs_unless_the_owner_turns_it_on(ledg
     for name in ("terminal", "process_manage", "execute_code", "cronjob_manage", "computer_use"):
         result = _tool("api_priv_a", name, {"command": "ls"})
         assert _blocked(result) and result["message"] == f"{name} {COMMANDS_OFF}", name
+    # The names an older Hermes gives the same tools.
+    for name in ("process", "cronjob"):
+        assert _blocked(_tool("api_priv_a", name, {"action": "list"})), name
+        assert _blocked(_tool("api_priv_a", "tool_call", {"name": name, "arguments": {}})), name
     # Through the Tool Search bridge too.
     bridged = _tool("api_priv_a", "tool_call", {"name": "cronjob_manage", "arguments": {"action": "create"}})
     assert _blocked(bridged) and "cronjob_manage" in bridged["message"]
@@ -209,7 +213,7 @@ def test_a_guest_runs_no_commands_code_or_jobs_unless_the_owner_turns_it_on(ledg
 
     records = sys.modules["conduit_push.guest_records"].GuestRecords(tmp_path, profile_names=set)
     records.update("g-a", commands=True)
-    for name in ("terminal", "execute_code", "cronjob_manage"):
+    for name in ("terminal", "execute_code", "cronjob_manage", "process", "cronjob"):
         assert not _blocked(_tool("api_priv_a", name, {"command": "ls"})), name
 
 

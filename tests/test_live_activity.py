@@ -76,6 +76,14 @@ def test_tool_names_become_coarse_categories():
     assert live.tool_category("conduit_user_computer") == "tool"
 
 
+@pytest.mark.parametrize("new, old, category", [("todo_list", "todo", "planning"),
+                                                ("cronjob_manage", "cronjob", "schedule"),
+                                                ("process_manage", "process", "terminal")])
+def test_a_tool_hermes_renamed_keeps_its_category(new, old, category):
+    """Newer Hermes renamed these three; an older one still sends the old name."""
+    assert live.tool_category(new) == live.tool_category(old) == category
+
+
 def test_the_first_report_waits_a_moment_then_carries_the_turn(reporter, relay, clock):
     reporter.turn_started("s-1")
     reporter.tool_started("s-1", "terminal")

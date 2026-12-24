@@ -5604,6 +5604,29 @@ def test_only_bridged_reads_open_is_continued(on, hermes, monkeypatch):
     assert len(submitted_to(hermes, WORKER_1)) == 1
 
 
+@pytest.mark.parametrize("tool, args", [
+    ("todo", {"todos": [{"id": "1", "content": "Build", "status": "in_progress"}]}),
+    ("todo_list", {"todos": [{"id": "1", "content": "Build", "status": "in_progress"}]}),
+    ("tool_call", {"calls": [{"name": "todo_list", "arguments": {"todos": []}}]}),
+])
+def test_an_open_task_list_update_is_continued(on, hermes, monkeypatch, tool, args):
+    """Hermes' own task list is the chat's, under its old name and its new one (todo_list, mostly bridged)."""
+    start()
+    work.turn_started(WORKER_1)
+    work.step_started(WORKER_1, tool, args, tool_call_id="t1")
+    assert len(on.steps("W1", open_only=True)) == 1
+    restart(hermes, monkeypatch)
+    call("work_list")
+    assert len(submitted_to(hermes, WORKER_1)) == 1 and on.get("W1").status == "running"
+
+
+def test_an_open_schedule_or_process_change_is_still_uncertain(on, hermes, monkeypatch):
+    """The other renamed tools change things outside the chat."""
+    for tool in ("cronjob_manage", "process_manage"):
+        assert not work._reads_only(tool) and not work._reads_only(f"tool_call:{tool}")
+        assert not work._reads_only(f"tool_call:todo_list,{tool}")
+
+
 def test_a_step_the_journal_missed_counts_as_uncertain(on, hermes, monkeypatch):
     start()
     work.turn_started(WORKER_1)

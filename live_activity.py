@@ -102,10 +102,12 @@ _UNSET: Any = object()
 ENDS = {"done", "failed", "stopped"}
 
 # Tool name -> category Conduit names on the Lock Screen. Exact names first,
-# then prefixes; anything else is just "tool".
+# then prefixes; anything else is just "tool". A tool Hermes renamed keeps its
+# old name beside the new one, for the older Hermes that still sends it.
 _TOOL_CATEGORIES = {
     "terminal": "terminal",
     "process": "terminal",
+    "process_manage": "terminal",
     "execute_code": "code",
     "read_file": "files",
     "write_file": "files",
@@ -121,7 +123,9 @@ _TOOL_CATEGORIES = {
     "image_generate": "images",
     "text_to_speech": "audio",
     "todo": "planning",
+    "todo_list": "planning",
     "cronjob": "schedule",
+    "cronjob_manage": "schedule",
     "send_message": "messages",
     "message_agent": "messages",
     "skill_view": "skills",
