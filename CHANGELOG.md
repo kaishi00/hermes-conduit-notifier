@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.341.1 (2026-12-24)
+
+### Fixes
+
+- Conduit for Android on Direct Connection no longer loses replies and
+  scheduled reports when the phone is offline for more than about ten
+  minutes: when it's back, within a day, it hears of the newest one in each
+  chat.
+- Memory plugins could mistake a workstream report or another bot's note for your own words. Plugins that read the author when saving a completed turn can now tell them apart.
+
 ## 0.341.0 (2026-12-24)
 
 ### New and improved
