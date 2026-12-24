@@ -7874,7 +7874,7 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
             work_replay.remember_report(home, settled, line + options, included)
         _report(home, work, line, kind="call" if _call_of(work) else "work", bot_chat_extra=options,
                 collect=_collectable(store, work, failed=failed, interrupted=interrupted, screen=bool(screen),
-                                     ready=ready or fields["status"] != "done"))
+                                     ready=ready or fields["status"] != "done" or bool(options or shown)))
         if shown:
             _shown_named(store, work.ref, shown_turn)
 
@@ -7883,7 +7883,7 @@ def _collectable(store: work_store.Store, work: work_store.Work, *, failed: bool
                  ready: bool) -> bool:
     """Whether a settled turn's report may wait for others (collect_reports): only a plain finish of
     a workstream the Bot Chat coordinates. A failure, a stop, a wait on the user, work marked ready
-    for them, a call's job and work for another bot's ask (that bot waits on the answer) never wait."""
+    for them, a report with options or cards to show them, a call's job and work for another bot's ask (that bot waits on the answer) never wait."""
     if failed or interrupted or screen or ready or _call_of(work) or not _watched(work):
         return False
     try:
@@ -8664,7 +8664,8 @@ def app_settings(home: Path) -> dict:
     (off, strict, lookups or open; ``policies`` lists them, so an app
     offers only what this plugin takes), ``quick_steps`` (how many steps a
     lookups turn does in the Bot Chat; ``quick_steps_choices`` lists what
-    this plugin takes), ``coordination`` (off, ask or auto;
+    this plugin takes), ``collect_reports`` (minutes a finished report waits
+    for others, 0 off; ``collect_reports_choices``), ``coordination`` (off, ask or auto;
     ``coordinations``), ``watch_budget`` (hourly reads and wakeups), ``max_running`` (with ``max_running_limit``),
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), the bot's own approval mode in Hermes (``chat_approvals``),
@@ -10427,7 +10428,7 @@ def _line_tracked(home: Path, item: str) -> bool:
     ``_wake_lock``."""
     if not item:
         return False
-    if item in _wake_sending:
+    if item in _wake_sending or (str(home), item) in _alone:
         return True
     if any(key[0] == str(home) and item in kept for key, kept in _wake_items.items()):
         return True
@@ -10444,7 +10445,7 @@ def _collect_window(home: Path) -> float:
 
 
 def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", item: str = "",
-                ref: str = "", collect: bool = False) -> None:
+                ref: str = "", collect: bool = False, alone: bool = True) -> None:
     """A line for a Bot Chat's next work update, batched; ``kind`` "ask"
     for an ask from another bot (its turn says how to answer), "answer" for
     the user's yes tapped on a question's card (its turn is theirs), "call" for
@@ -10460,7 +10461,10 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
     window counts from the first such line and later ones don't extend it;
     any other line queued meanwhile sends the batch in WAKE_BATCH_S, with
     everything collected. A replayed row isn't collected again: its wait
-    was lost with the process, so it goes out a few seconds after the load."""
+    was lost with the process, so it goes out a few seconds after the load.
+    A verified managed result (a ``result-`` row) is written into the chat
+    without a turn, so while reports are collected it goes by itself
+    (``_queue_alone``); ``alone`` False is one that couldn't be written in."""
     key = (str(home), coordinator)
     if kind == "ask" or (kind == "tell" and ref):
         # Another bot's own ask or note (one names its sender): that bot tells the user, so the Bot Chat's
@@ -10498,6 +10502,14 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
         except Exception:  # noqa: BLE001 — the digest still carries the work
             logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
             item = ""
+    if alone and item.startswith("result-") and _collect_window(home) > 0:
+        with _wake_lock:
+            if _line_tracked(home, item):
+                return
+            _queue_alone(home, coordinator, line, item)
+        work_runtime.log_route(work_store.Store(home), 'history-candidate', kind=kind, source=sys._getframe(1).f_code.co_name,
+                               work_ref=ref, identity=work_runtime.token(line))
+        return
     with _wake_lock:
         if _line_tracked(home, item):
             return  # replayed and handed on both: one copy of the line
@@ -10536,6 +10548,51 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
     if work_runtime.enabled(home):
         work_runtime.log_route(work_store.Store(home),'history-candidate' if item.startswith('result-') else 'wake-line',kind=kind,source=sys._getframe(1).f_code.co_name,
                                work_ref=ref,identity=work_runtime.token(line))
+
+
+def _queue_alone(home: Path, coordinator: str, line: str, item: str, held_since: Optional[float] = None,
+                 delay: Optional[float] = None) -> None:
+    """A verified managed result on its own timer, leaving the reports being
+    collected to their wait (issue 1877). Taken under ``_wake_lock``."""
+    timer = threading.Timer(WAKE_BATCH_S if delay is None else delay, _timed_alone, args=(home, item))
+    timer.daemon = True
+    _alone[(str(home), item)] = (coordinator, line, held_since, timer)
+    timer.start()
+
+
+def _timed_alone(home: Path, item: str) -> None:
+    """_send_alone from its timer, counted like a batch's send."""
+    global _timed_sending
+    with _timed_sends:
+        _timed_sending += 1
+    try:
+        _send_alone(home, item)
+    finally:
+        with _timed_sends:
+            _timed_sending -= 1
+            _timed_sends.notify_all()
+
+
+def _send_alone(home: Path, item: str) -> None:
+    with _wake_lock:
+        if (str(home), item) not in _alone:
+            return
+        coordinator, line, held_since, _timer = _alone.pop((str(home), item))
+        _wake_sending.add(item)
+    action = None
+    try:
+        action = work_runtime.deliver(work_store.Store(home), coordinator, item, line)
+    except Exception:  # noqa: BLE001 — it takes the ordinary route below
+        logger.warning('assignment: history route uncertain', exc_info=True)
+    with _wake_lock:
+        _wake_sending.discard(item)
+        if action == 'stored':
+            return
+        if action == 'busy' and (held_since is None or time.monotonic() - held_since < WAKE_BUSY_MAX_S):
+            _queue_alone(home, coordinator, line, item, held_since or time.monotonic(), WAKE_BUSY_RETRY_S)
+            return
+    # It can't be written in: an ordinary update, which goes now with any reports waiting.
+    _queue_wake(home, coordinator, line, item=item, alone=False)
 
 
 def _check_call_hold(home: Path, coordinator: str, first: bool = False) -> None:
@@ -10928,6 +10985,9 @@ _finished: set[str] = set()
 _wake_held: dict[tuple[str, str], float] = {}
 # (home, coordinator) -> when the collected finished reports go (monotonic), while their timer is the long one.
 _collect_until: dict[tuple[str, str], float] = {}
+# Verified managed results on their own timers while reports are collected, by (home, row):
+# (Bot Chat, line, when first found busy, timer).
+_alone: dict[tuple[str, str], tuple[str, str, Optional[float], Any]] = {}
 # Line rows an update is sending right now (_send_wake), so a hand-off from
 # another copy's unload doesn't queue them a second time (take_lines).
 _wake_sending: set[str] = set()
@@ -10991,6 +11051,12 @@ def stop() -> None:
             if key[0] != own:
                 handed.setdefault(key[0], []).extend(_wake_items.get(key, []))
                 handed[key[0]].extend(item for _line, item in _call_held.get(key, []) if item)
+        for other, item in _alone:
+            if other != own:
+                handed.setdefault(other, []).append(item)
+        for *_, timer in _alone.values():
+            timer.cancel()
+        _alone.clear()
         pending = list(_wakes.values())
         _wakes.clear()
         _wake_held.clear()
@@ -11064,6 +11130,11 @@ def stop() -> None:
 
 def flush_wakes() -> None:
     """Sends every batched wake now (tests)."""
+    with _wake_lock:
+        alone = list(_alone.items())
+    for (home, item), (*_, timer) in alone:
+        timer.cancel()
+        _send_alone(Path(home), item)
     with _wake_lock:
         pending = list(_wakes.items())
     for (home, coordinator), (_, timer) in pending:

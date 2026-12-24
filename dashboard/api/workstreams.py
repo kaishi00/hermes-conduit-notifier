@@ -141,7 +141,8 @@ async def get_workstreams_settings(request: Request, response: Response, profile
     lookups or open), ``policies`` (the ones this plugin takes, so an app
     offers only those), ``quick_steps`` (how many steps a lookups turn does
     in the Bot Chat before the rest goes to a workstream) and
-    ``quick_steps_choices``, ``coordination`` and ``coordinations``,
+    ``quick_steps_choices``, ``collect_reports`` (minutes a finished report waits for others, 0 off)
+    and ``collect_reports_choices``, ``coordination`` and ``coordinations``,
     ``watch_budget`` (rolling hour: reads 1–240, wakeups 1–120), ``max_running`` and ``max_running_limit``,
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), ``chat_approvals`` (the bot's approval mode in Hermes),
@@ -162,7 +163,7 @@ async def get_workstreams_settings(request: Request, response: Response, profile
 @core.follows_chats
 async def post_workstreams_settings(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     """The user's change from Edit Bot > Work: any of ``policy``,
-    ``quick_steps``, ``coordination``, ``watch_budget`` (both reads and wakeups as integers),
+    ``quick_steps``, ``collect_reports``, ``coordination``, ``watch_budget`` (both reads and wakeups as integers),
     ``max_running``, ``after_restart``, ``workstream_approvals`` and
     ``workstream_model`` (null for the bot's own; new workstreams, and new
     work sent to one whose model the user didn't change in its chat). The

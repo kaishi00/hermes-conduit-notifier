@@ -1,7 +1,11 @@
 """The collect_reports setting: finished reports wait for each other (notifier issue 1877)."""
+import json
+from pathlib import Path
+import time
 import pytest
 
-from test_work import (BOT_CHAT, call, hermes, home, on, restart, start, submitted_to, work)  # noqa: F401
+from test_work import (BOT_CHAT, bots, call, hermes, home, on, plugin, restart, start, submitted_to, work)  # noqa: F401
+from test_assignment_runtime import assign, runtime  # noqa: F401 — a fixture
 
 KEY_OF = lambda home: (str(home), BOT_CHAT)  # noqa: E731
 W1, W2 = "20261031_work_1", "20261031_work_2"
@@ -153,3 +157,116 @@ def test_an_unknown_stored_value_means_off(on):
     assert on.collect_reports() == 0
     on.set_meta("collect_reports", "soon")
     assert on.collect_reports() == 0
+
+
+# A report the Bot Chat is told to put on a card for the user doesn't wait (review of #1964).
+def two_pages(folder):
+    """Two real files, since only files on this host count as options."""
+    paths = [folder / "a.html", folder / "b.html"]
+    for path in paths:
+        path.write_text("<p>concept</p>")
+    return " and ".join(str(path) for path in paths)
+
+
+def test_a_report_with_options_to_review_is_not_delayed(collecting, tmp_path):
+    finish(W1, text=f"Two concepts are ready: {two_pages(tmp_path)}")
+    assert waiting(collecting)[1] == 7.0
+
+
+def test_a_turn_that_showed_cards_is_not_delayed(collecting):
+    work.turn_started(W1)
+    work.card_shown(W1, "conduit_show", {}, json.dumps({"ok": True, "cards": [{"type": "text", "text": "Draft"}]}))
+    work.turn_ended(W1, "Done it.")
+    work.turn_finished(W1, failed=False, interrupted=False)
+    assert waiting(collecting)[1] == 7.0
+
+
+# With managed work on, a verified result is written into the Bot Chat without a turn (work_runtime.deliver).
+# It goes on its own short timer: it neither waits with the collected reports nor ends their wait.
+@pytest.fixture
+def clean_wakes():
+    yield
+    for _lines, timer in list(work._wakes.values()):
+        if timer is not None:
+            timer.cancel()
+    for *_, timer in list(work._alone.values()):
+        timer.cancel()
+    work._wakes.clear()
+    work._alone.clear()
+    work._collect_until.clear()
+
+
+def managed(on, hermes, monkeypatch):
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 7.0)
+    work._collect_until.clear()
+    on.set_collect_reports(3)
+    assign(on, hermes)
+    result = call("work_progress", {"assignment": "completed"}, W1)
+    assert result["ok"], result
+    hermes.messages = None
+    return on.path.parent.parent
+
+
+def managed_end(runtime, body):
+    runtime.messages[W1].append(dict(role="assistant", id=10 + len(runtime.messages[W1]), timestamp=time.time(), content=body))
+    work.turn_ended(W1, body)
+    work.turn_finished(W1, failed=False, interrupted=False)
+
+
+def waiting_report(home):
+    work._queue_wake(home, BOT_CHAT, "- W9 finished. Earlier report.", collect=True)
+    return work._collect_until[KEY_OF(home)], work._wakes[KEY_OF(home)][1]
+
+
+def still_waiting(home, deadline, timer):
+    lines = work._wakes[KEY_OF(home)][0]
+    return (lines == ["- W9 finished. Earlier report."] and work._wakes[KEY_OF(home)][1] is timer
+            and work._collect_until[KEY_OF(home)] == deadline)
+
+
+def send_result():
+    (key, (*_, timer)), = work._alone.items()
+    assert timer.interval == 7.0
+    timer.cancel()
+    work._send_alone(Path(key[0]), key[1])
+
+
+def test_a_managed_result_goes_at_once_and_leaves_the_waiting_reports(runtime, on, hermes, monkeypatch, clean_wakes):
+    home = managed(on, hermes, monkeypatch)
+    deadline, timer = waiting_report(home)
+    managed_end(runtime, "The answer is 42.")
+    assert still_waiting(home, deadline, timer)
+    send_result()
+    note, = runtime.messages[BOT_CHAT]
+    assert "42" in note["content"] and not work._alone
+    assert still_waiting(home, deadline, timer) and not submitted_to(hermes, BOT_CHAT)
+
+
+def test_a_report_after_a_managed_result_still_waits(runtime, on, hermes, monkeypatch, clean_wakes):
+    home = managed(on, hermes, monkeypatch)
+    managed_end(runtime, "The answer is 42.")
+    assert KEY_OF(home) not in work._wakes
+    deadline, timer = waiting_report(home)
+    assert timer.interval == 180 and still_waiting(home, deadline, timer)
+
+
+def test_a_managed_result_that_finds_the_chat_busy_retries_by_itself(runtime, on, hermes, monkeypatch, clean_wakes):
+    home = managed(on, hermes, monkeypatch)
+    deadline, timer = waiting_report(home)
+    managed_end(runtime, "The answer is 42.")
+    monkeypatch.setattr(work.work_runtime, "deliver", lambda *args: "busy")
+    send_result()
+    (_coordinator, line, held_since, retry), = work._alone.values()
+    assert "42" in line and held_since and retry.interval == work.WAKE_BUSY_RETRY_S
+    assert still_waiting(home, deadline, timer)
+
+
+def test_a_managed_result_that_cannot_be_written_in_takes_the_waiting_reports(runtime, on, hermes, monkeypatch, clean_wakes):
+    home = managed(on, hermes, monkeypatch)
+    waiting_report(home)
+    managed_end(runtime, "The answer is 42.")
+    monkeypatch.setattr(work.work_runtime, "deliver", lambda *args: None)
+    send_result()
+    lines, timer = work._wakes[KEY_OF(home)]
+    assert len(lines) == 2 and "42" in lines[1] and timer.interval == 7.0
+    assert not work._alone and KEY_OF(home) not in work._collect_until
