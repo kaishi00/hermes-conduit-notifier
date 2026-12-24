@@ -26,7 +26,7 @@ _lock = threading.RLock()
 _alarms = {}
 _stopped = False
 BRIEF = ("Assignment runtime: never spend a step on work_progress alone: send it alongside your next tool call, and a last "
-         "report inside the completed or needs_input one. After launching notified jobs or asks just reply [SILENT]: the "
+         "report inside the completed or needs_input one. After launching notified jobs or asks reply exactly [SILENT], no words with it: the "
          "wait is recorded for you, no polling (assignment=waiting only to add exit_only). assignment=needs_input for review or a decision, blocked for internal failure. "
          "Steps, found, assumes, changed and decided may accompany a transition. When the user settles or changes something "
          "with you here, record it as decided in one line; they never need to repeat it to the coordinator. "
@@ -688,6 +688,14 @@ def restore(store,w,mode,gap):
     schedule(store,a,GRACE)
     return True
 
+def unmarked(body):
+    """What a turn wrote after a [SILENT] it opened with, or '' for one that opened with none. Told to answer only that, a
+    model still adds a line («[SILENT] The build is running.»; Eric, 2026-12-24): it means the same, and
+    the marker isn't for reading."""
+    text=body.strip()
+    return re.sub(r'^\s*(?:(?:[:.,;–—]+|-+(?=\s))\s*)?','',text[len('[SILENT]'):]) if text.startswith('[SILENT]') else ''
+
+
 def yielded(store,w,began,said=False):
     """A bare [SILENT] with verified work outstanding is a wait. Saves the call that only said so; every wait gate still runs.
     ``said``: it wrote where it stands on another bot's request instead, while its own job provably runs."""
@@ -737,7 +745,8 @@ def _settle(store,w,body,began,failed):
         here=work_routes.reading(store.home,w.session_id,began)
         work_coord.check_deliveries(store.home,store,w,t._in_transcript)
         # Never when the user wrote this turn: silence isn't an answer to them.
-        if body=='[SILENT]' and not failed and not wrote:yielded(store,w,began)
+        note=unmarked(body)
+        if (body=='[SILENT]' or note) and not failed and not wrote:yielded(store,w,began)
         elif owed and body.strip() and not (failed or wrote or w.error):
             from . import work_stall
             if work_stall.on_job(store,w,ending=True):yielded(store,w,began,said=True)
@@ -802,7 +811,7 @@ def _settle(store,w,body,began,failed):
                     if chatting:continue
                     save(con,a,'blocked','delivery-refused');return False
                 else:waiting.append(name)
-            if intent=='waiting' and body=='[SILENT]':body=''
+            if intent=='waiting' and (body=='[SILENT]' or note):body=note
             if chatting:
                 # Read here: no coordinator turn, and not a completion.
                 a.update(intent='',**({'talk':True} if talk else {}))

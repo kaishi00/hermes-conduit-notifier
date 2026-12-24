@@ -56,8 +56,8 @@ def _history():
     ]
 
 
-def _compress(carried, messages):
-    agent = types.SimpleNamespace(compress=carried.lossy)
+def _compress(carried, messages, session_id=None, engine=None):
+    agent = types.SimpleNamespace(compress=engine or carried.lossy, session_id=session_id)
     compress, options = carried.compression._resolve_compress_call(
         agent, approx_tokens=900, focus_topic=None, force=False, memory_context="", bypass_cooldown=False)
     return compress(messages, **options)
@@ -184,6 +184,29 @@ def test_stored_rows_a_compaction_unhid_are_hidden_again_once(carried, tmp_path)
     assert _kinds(db)[10][0] is None
 
 
+def test_archived_rows_are_drawn_too_and_rewound_ones_arent(carried, tmp_path):
+    _store(tmp_path / "state.db")
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("ALTER TABLE messages ADD COLUMN compacted INTEGER DEFAULT 0")
+    conn.execute("INSERT INTO messages VALUES (30, 'child', 'user', ?, 0, NULL, NULL, 'u1', 1)", (WAKE,))
+    conn.commit()
+    conn.close()
+    assert carried.repair_once(tmp_path) == 2
+    kinds = _kinds(tmp_path / "state.db")
+    assert (kinds[10][0], kinds[30][0], kinds[14][0]) == ("hidden", "hidden", None)
+
+
+def test_a_reply_hidden_while_it_was_held_stays_shown(carried, tmp_path):
+    _store(tmp_path / "state.db")
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.executemany("INSERT INTO messages VALUES (?, ?, 'assistant', 'The answer.', ?, ?, NULL, 'u9')",
+                     [(20, "parent", 0, "hidden"), (21, "child", 1, None)])
+    conn.commit()
+    conn.close()
+    carried.repair_once(tmp_path)
+    assert _kinds(tmp_path / "state.db")[21] == (None, None)
+
+
 def test_a_profile_without_a_store_or_the_columns_is_left_alone(carried, tmp_path):
     assert carried.repair_once(tmp_path / "none") is None
     old = tmp_path / "old"
@@ -287,3 +310,55 @@ def test_the_count_is_what_was_written(carried, tmp_path, monkeypatch):
     monkeypatch.setattr(carried.sqlite3, "connect", lambda *a, **k: Racing(real_connect(*a, **k)))
     assert carried.repair_once(home) == 0
     assert _kinds(db)[10][0] == "internal_notification"
+
+
+@pytest.fixture
+def chat(carried, tmp_path, monkeypatch):
+    """A chat's store, and the history a turn on Hermes' gateway starts from: rebuilt with no display fields."""
+    constants = types.ModuleType("hermes_constants")
+    constants.get_hermes_home = lambda: tmp_path
+    monkeypatch.setitem(sys.modules, "hermes_constants", constants)
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, active INTEGER, "
+                 "display_kind TEXT, display_metadata TEXT, message_uid TEXT)")
+    conn.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+        (1, "bot-chat", "user", "old ask", 1, None, None, "u0"),
+        (2, "bot-chat", "user", WAKE + "\n", 0, "hidden", json.dumps(META), "u1"),
+        (3, "bot-chat", "user", WAKE + "\n", 1, None, None, "u1"),  # an earlier compaction had unhidden it
+        (4, "bot-chat", "assistant", "Build 297 is shipped.", 1, None, None, "u2"),
+        (5, "bot-chat", "user", "thanks", 1, None, None, "u3"),
+        (6, "bot-chat", "user", "go left", 1, "steer", None, "u4"),
+        (7, "bot-chat", "user", WAKE, 1, "hidden", None, "u5"),
+        (8, "bot-chat", "assistant", "held", 1, "hidden", None, "u6"),
+        (9, "another", "user", "mine", 1, "hidden", None, "u3"),
+        (10, "bot-chat", "user", "It finished", 1, "process_complete", "not json", "u7"),
+    ])
+    conn.commit()
+    conn.close()
+    assert carried.install()
+    return [{"role": role, "content": content, "message_uid": uid} for role, content, uid in (
+        ("user", "old ask", "u0"), ("user", WAKE, "u1"), ("assistant", "Build 297 is shipped.", "u2"), ("user", "thanks", "u3"),
+        ("user", "go left", "u4"), ("user", WAKE + "\n\nand my own words", "u5"), ("assistant", "held", "u6"), ("user", "It finished", "u7"))]
+
+
+def test_a_history_rebuilt_without_display_fields_gets_them_from_the_chats_store(carried, chat):
+    kept = {row.get("message_uid"): row for row in _compress(carried, chat, "bot-chat")}
+    assert (kept["u1"]["display_kind"], kept["u1"]["display_metadata"], kept["u1"]["content"]) == ("hidden", META, WAKE)
+    assert kept["u7"]["display_kind"] == "process_complete" and "display_metadata" not in kept["u7"]
+    # The user's own words, a steer, a row joined with their words and a reply stay as the engine returned them.
+    assert [kept[uid].get("display_kind") for uid in ("u2", "u3", "u4", "u5", "u6")] == [None] * 5
+
+
+def test_a_compaction_that_changed_nothing_is_left_as_it_is(carried, chat):
+    same = lambda messages, current_tokens=None, focus_topic=None: [dict(row, _db_persisted=True) for row in messages]  # noqa: E731
+    assert not any("display_kind" in row for row in _compress(carried, chat, "bot-chat", same))
+
+
+@pytest.mark.parametrize("session_id", [None, "", "gone"])
+def test_a_chat_the_store_doesnt_have_compacts_as_before(carried, chat, session_id):
+    assert not any("display_kind" in row for row in _compress(carried, chat, session_id))
+
+
+def test_a_store_that_cant_be_read_leaves_the_compaction_as_it_is(carried, chat, tmp_path):
+    (tmp_path / "state.db").write_text("not a database")
+    assert [row.get("message_uid") for row in _compress(carried, chat, "bot-chat")] == [None, *(f"u{n}" for n in range(1, 8))]

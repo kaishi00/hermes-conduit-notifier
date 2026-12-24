@@ -263,6 +263,29 @@ def test_words_from_before_new_work_dont_settle_it(runtime,on,home,hermes,alerts
     says(on,'Helvetica then');assert settle('Helvetica')['ok']
 
 
+# Told to answer only [SILENT], a model adds a line to it
+
+NOTED='[SILENT] The build is running; more when it ends.'
+
+
+def test_a_line_beside_silent_is_still_a_wait(runtime,on,home,hermes):
+    assign(on,hermes);launch(runtime,JOB,61);end(runtime,NOTED,None)
+    assert snapshot(on)['state']=='waiting' and on.get('W1').status=='running'  # as after a bare one
+    assert on.get('W1').last_result=='The build is running; more when it ends.'
+    assert not runtime.messages[BOT_CHAT]
+
+
+def test_a_line_beside_silent_with_nothing_to_wait_for_is_told_without_it(runtime,on,hermes,monkeypatch):
+    told=[];monkeypatch.setattr(work,'_report',lambda home,w,line,**k:told.append(line))
+    assign(on,hermes);end(runtime,'[SILENT] — waiting for the tests.',None)
+    assert snapshot(on)['state']!='waiting' and len(told)==1 and 'waiting for the tests.' in told[0] and '[SILENT]' not in told[0]
+
+
+@pytest.mark.parametrize('said,shown',[('[SILENT] — waiting for the tests.','waiting for the tests.'),('[SILENT]\nDone.','Done.'),('[SILENT]',''),
+                                       ('[SILENT] ',''),('Done.\n[SILENT]',''),('`[SILENT]` is the marker.',''),('',''),('[SILENT] - 5 left','5 left'),('[SILENT] -5 left','-5 left')])
+def test_what_a_turn_wrote_after_silent(said,shown):assert rt.unmarked(said)==shown
+
+
 # Questions, settings and the rest
 
 @pytest.mark.parametrize('how',['refused','lost','expired','dropped','queued'])

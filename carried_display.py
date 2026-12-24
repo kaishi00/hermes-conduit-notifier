@@ -13,17 +13,26 @@ summary compactions came back as a plain user row: Raiden's Bot Chat showed
 67 of them as the user's own messages after three compactions in 72 seconds
 (Eric, 2026-12-06). Hermes' built-in compressor keeps them.
 
+A turn on Hermes' gateway loses them earlier: the history it starts from is
+rebuilt from the store without them (``gateway.run._build_replay_entry``),
+keeping only the ``message_uid``. The engine was never given them, so
+comparing its answer with what it got found nothing to put back, and 60 of
+Raiden's work updates and cross-bot asks showed as the user's own (Eric,
+2026-12-24). The stored row still has them.
+
 Two parts:
 
 - ``install`` wraps Hermes' ``_resolve_compress_call``, reached by name in
   ``agent.conversation_compression``, so the engine's ``compress`` it hands
   back puts each kept row's display fields back from the row it was: the same
-  ``message_uid``, role and content. A row the engine changed keeps what it
-  returned. Any engine, any display kind but a /steer row's (the user's own
+  ``message_uid``, role and content, as the engine was given it or, for a
+  user row given without them, as this chat's store has it. A row the engine
+  changed keeps what it returned, and so does an answer that changed nothing
+  (Hermes tells one by comparing). Any engine, any display kind but a /steer row's (the user's own
   words, which Hermes shows as it decides); the model sees no difference,
   since Hermes strips display fields from every request.
 - ``repair_once`` puts them back on rows already stored that way, once per
-  profile: an active row with no display kind takes the display fields of a
+  profile (again since the store is asked): a row the chat draws, live or archived, with no display kind takes the display fields of a
   row in the same store with the same ``message_uid``, role and content. The
   display columns are outside the row version a compaction's commit checks
   (``transcript_row_snapshot``), and Hermes' own triggers redraw the row's
@@ -62,7 +71,7 @@ _GUARD_FLAG = "__conduit_carried_display__"
 ON_DUTY = "conduit_push_carried_display_guards"
 STATE_DB = "state.db"
 # Written in the profile's conduit folder once its stored rows were put right.
-REPAIRED = "carried-display-repaired-1"
+REPAIRED = "carried-display-repaired-2"
 ROLES = ("user", "assistant")
 # A /steer row is the user's own words (Hermes' STEER_DISPLAY_KIND): Hermes decides how it shows.
 STEER = "steer"
@@ -112,11 +121,63 @@ def restore(before: Any, after: Any) -> int:
     return len(changes)
 
 
-def _carrying(compress: Callable[..., Any]) -> Callable[..., Any]:
+def stored(db_path: Path, session_id: str, kept: Any) -> list[dict]:
+    """The rows this chat's store shows some way for the user rows of ``kept`` that have no display kind, as
+    ``restore`` reads them. A history is rebuilt without a row's outer blank space, so that never tells two apart."""
+    texts = {_uid(row): row["content"] for row in kept if _uid(row) and row.get("role") == "user"
+             and not row.get("display_kind") and isinstance(row.get("content"), str)}
+    if not texts or not session_id or not db_path.is_file():
+        return []
+    found = []
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    try:
+        for uids in _chunks(list(texts)):
+            for uid, content, kind, metadata in conn.execute(
+                    "SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? "
+                    f"AND message_uid IN ({','.join('?' * len(uids))}) AND role = 'user' AND display_kind IS NOT NULL "
+                    "AND display_kind != ? ORDER BY id", (session_id, *uids, STEER)):
+                if not isinstance(content, str) or content.strip() != texts[uid].strip():
+                    continue
+                try:
+                    shown = json.loads(metadata) if metadata else None
+                except ValueError:
+                    shown = None
+                found.append({"message_uid": uid, "role": "user", "content": texts[uid], "display_kind": kind,
+                              "display_metadata": shown if isinstance(shown, dict) else None})
+    finally:
+        conn.close()
+    return found
+
+
+def _store_of(agent: Any) -> Optional[tuple[Path, str]]:
+    """The store and the chat ``agent`` compacts, or None outside Hermes."""
+    session_id = getattr(agent, "session_id", None)
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    try:
+        return Path(importlib.import_module("hermes_constants").get_hermes_home()) / STATE_DB, session_id
+    except Exception:  # noqa: BLE001 - the rows the engine was given are still compared
+        return None
+
+
+def _unchanged(messages: Any, kept: list) -> bool:
+    """Whether the engine answered with the rows it was given, Hermes' own bookkeeping aside (its ``_`` keys)."""
+    def plain(rows: list) -> list:
+        return [{key: value for key, value in row.items() if not str(key).startswith("_")} if isinstance(row, dict) else row
+                for row in rows]
+
+    return kept is messages or (isinstance(messages, list) and len(kept) == len(messages) and plain(kept) == plain(messages))
+
+
+def _carrying(compress: Callable[..., Any], store: Optional[tuple[Path, str]] = None) -> Callable[..., Any]:
     def carried(messages: Any, *args: Any, **kwargs: Any) -> Any:
         kept = compress(messages, *args, **kwargs)
         try:
+            if not isinstance(kept, list) or _unchanged(messages, kept):
+                return kept
             restored = restore(messages, kept)
+            if store is not None:
+                restored += restore(stored(*store, kept), kept)
         except Exception:  # noqa: BLE001 - the compaction goes on as the engine returned it
             logger.debug("conduit_push: couldn't put back carried rows' display fields", exc_info=True)
         else:
@@ -133,7 +194,7 @@ def _guard(own: Callable[..., Any]) -> Callable[..., Any]:
     def resolve(*args: Any, **kwargs: Any) -> Any:
         resolved = own(*args, **kwargs)
         if isinstance(resolved, tuple) and len(resolved) == 2 and callable(resolved[0]):
-            return (_carrying(resolved[0]), resolved[1])
+            return (_carrying(resolved[0], _store_of(args[0] if args else None)), resolved[1])
         return resolved
 
     functools.update_wrapper(resolve, own)
@@ -189,24 +250,28 @@ def _digest(content: Any) -> str:
 
 
 def repair(db_path: Path) -> int:
-    """Puts back the display fields of active rows a compaction stored
+    """Puts back the display fields of the rows a chat draws that a compaction stored
     without them, in the store at ``db_path``. How many rows it changed."""
     conn = sqlite3.connect(str(db_path), timeout=10.0)
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
         if not {"id", "message_uid", "display_kind", "display_metadata", "active", "role", "content"} <= columns:
             return 0
+        # Scrolling up draws the rows a compaction archived as well.
+        drawn = "active = 1 OR compacted = 1" if "compacted" in columns else "active = 1"
         # The rows that were shown some way: by uid, each role and content (as a digest) it was shown with.
         shown: dict[str, dict[tuple[str, str], tuple[str, Any]]] = {}
         for uid, role, content, kind, metadata in conn.execute(
                 "SELECT message_uid, role, content, display_kind, display_metadata FROM messages "
                 "WHERE display_kind IS NOT NULL AND display_kind != ? AND message_uid IS NOT NULL AND role IN (?, ?) "
+                # A reply is hidden while Hermes holds it and shown once it's settled, so a hidden copy proves nothing.
+                "AND NOT (role = 'assistant' AND display_kind = 'hidden') "
                 "ORDER BY id", (STEER, *ROLES)):
             shown.setdefault(uid, {}).setdefault((role, _digest(content)), (kind, metadata))
         if not shown:
             return 0
         candidates = [row_id for row_id, uid in conn.execute(
-            "SELECT id, message_uid FROM messages WHERE active = 1 AND display_kind IS NULL "
+            f"SELECT id, message_uid FROM messages WHERE ({drawn}) AND display_kind IS NULL "
             "AND message_uid IS NOT NULL AND role IN (?, ?)", ROLES) if uid in shown]
         changes: list[tuple[str, Any, int]] = []
         for ids in _chunks(candidates):
@@ -219,12 +284,11 @@ def repair(db_path: Path) -> int:
                     changes.append((was[0], was[1], row_id))
         if not changes:
             return 0
-        before = conn.total_changes
         with conn:
-            conn.executemany("UPDATE messages SET display_kind = ?, display_metadata = COALESCE(display_metadata, ?) "
-                             "WHERE id = ? AND display_kind IS NULL", changes)
+            written = conn.executemany("UPDATE messages SET display_kind = ?, display_metadata = COALESCE(display_metadata, ?) "
+                             "WHERE id = ? AND display_kind IS NULL", changes).rowcount
         # What was written: a row a writer gave a display kind meanwhile is left as it is.
-        return conn.total_changes - before
+        return written
     finally:
         conn.close()
 
