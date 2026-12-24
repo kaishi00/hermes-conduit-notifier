@@ -826,3 +826,97 @@ def test_a_computers_ask_that_cant_be_read_raises_rather_than_reading_as_gone(tm
         present.pc_ask(prompt["id"])
     monkeypatch.undo()
     assert present.pc_ask(prompt["id"])["status"] == "waiting"
+
+
+# --- Run on this computer's ask, kept for the phone by the computer (notifier#1748) ---
+
+RUN_ASK = {"computer": PC, "name": "Asuka", "request": "host-1-request-7", "bot": "Furina",
+           "session": SESSION, "call": "call_abc123", "summary": "Run `ls ~/Downloads`", "detail": "ls ~/Downloads"}
+
+
+def test_run_ask_reaches_a_phone_that_answers_them_and_its_allow_once_comes_back(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(api.core, "_plugin_package_module", _titled(api.core._plugin_package_module))
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("pc-asks", "run-asks"))
+    woke = []
+    monkeypatch.setattr(api.pc_control, "_wake_phone", lambda *args: woke.append(args))
+    made = client.post(f"{BASE}/pc/asks", json=RUN_ASK).json()
+    assert made["ok"] is True and made["id"]
+    shown = _phone(present, features=("pc-asks", "run-asks"))["prompts"][0]
+    assert shown["pc"] == {"computer": PC, "name": "Asuka", "bot": "Furina", "kind": "run"}
+    assert shown["title"] == "Allow Furina to work on Asuka?" and shown["session_id"] == SESSION
+    assert shown["preview"] == "Chat: Tidy my downloads\n\nRun `ls ~/Downloads`\n\nls \\~/Downloads"
+    assert woke and woke[0][0] == made["id"]
+    # device_asks' plain notice stays quiet beside it.
+    assert present.run_ask_for("call_abc123") and not present.run_ask_for("call_other")
+    ask = lambda: client.get(f"{BASE}/pc/ask", params={"computer": PC, "id": made["id"]}).json()
+    assert ask()["status"] == "waiting"
+    _phone(present, features=("pc-asks", "run-asks"),
+           results=[{"id": made["id"], "outcome": "confirmed", "scope": "once"}])
+    assert ask() == {"ok": True, "status": "allowed", "scope": "once"}
+    # The computer's late answer can't overturn it, and hears what stands.
+    late = client.post(f"{BASE}/pc/ask", json={"computer": PC, "id": made["id"], "answer": "denied"}).json()
+    assert late == {"ok": True, "status": "allowed", "scope": "once"}
+
+
+def test_run_ask_skips_a_phone_that_only_shows_control_asks(client, tmp_path, monkeypatch):
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("pc-asks",))
+    monkeypatch.setattr(api.pc_control, "_wake_phone", lambda *args: pytest.fail("no phone answers it"))
+    assert client.post(f"{BASE}/pc/asks", json=RUN_ASK).json() == {"ok": True, "id": ""}
+    # And a Control from Hermes ask still reaches it.
+    present.ask_pc("Allow?", "Chat: A", pc={"computer": PC, "request": "request-0001", "name": "Asuka"})
+    assert len(_phone(present, features=("pc-asks",))["prompts"]) == 1
+
+
+def test_run_ask_answered_on_the_computer_and_withdrawn(client, tmp_path, monkeypatch):
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("run-asks",))
+    monkeypatch.setattr(api.pc_control, "_wake_phone", lambda *args: None)
+    first = client.post(f"{BASE}/pc/asks", json=RUN_ASK).json()["id"]
+    once = client.post(f"{BASE}/pc/ask", json={"computer": PC, "id": first, "answer": "allowed", "scope": "once"})
+    assert once.json() == {"ok": True, "status": "allowed", "scope": "once"}
+    second = client.post(f"{BASE}/pc/asks", json={**RUN_ASK, "request": "host-1-request-8"}).json()["id"]
+    chat = client.post(f"{BASE}/pc/ask", json={"computer": PC, "id": second, "answer": "allowed"}).json()
+    assert chat == {"ok": True, "status": "allowed"}
+    third = client.post(f"{BASE}/pc/asks", json={**RUN_ASK, "request": "host-1-request-9"}).json()["id"]
+    # Hermes withdrew it: it leaves the phone; another computer can't take it back.
+    assert client.delete(f"{BASE}/pc/ask", params={"computer": "someone-else-1", "id": third}).json()["status"] == "gone"
+    assert client.delete(f"{BASE}/pc/ask", params={"computer": PC, "id": third}).json()["status"] == "closed"
+    assert _phone(present, features=("run-asks",))["prompts"] == []
+    assert client.post(f"{BASE}/pc/ask", json={"computer": PC, "id": third, "answer": "allowed",
+                                                 "scope": "ever"}).status_code == 400
+
+
+def test_run_ask_scope_once_only_on_an_allow_and_only_for_run_asks(tmp_path):
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("pc-asks", "run-asks"))
+    control = present.ask_pc("Allow?", "Chat: A", pc={"computer": PC, "request": "request-0001", "name": "Asuka"})
+    run = present.ask_run("Allow?", "ls", session_id=SESSION, pc={"computer": PC, "request": "request-0002"})
+    declined = present.ask_run("Allow?", "ls", session_id=SESSION, pc={"computer": PC, "request": "request-0003"})
+    _phone(present, features=("pc-asks", "run-asks"), results=[
+        {"id": control["id"], "outcome": "confirmed", "scope": "once"},
+        {"id": run["id"], "outcome": "confirmed", "scope": "once"},
+        {"id": declined["id"], "outcome": "declined", "scope": "once"}])
+    assert "scope" not in present.pc_ask(control["id"])
+    assert present.pc_ask(run["id"])["scope"] == "once"
+    assert "scope" not in present.pc_ask(declined["id"])
+    # It survives a reload from disk.
+    assert present_mod.PresentStore(tmp_path).pc_ask(run["id"])["scope"] == "once"
+
+
+def test_run_preview_shows_what_it_runs_as_typed_and_fits_the_prompt():
+    tricky = "rm *.log _tmp_ &amp;\n```\n" + "x" * 5000
+    preview = api.pc_control._run_preview("Run a script", tricky, "A chat")
+    assert len(preview) <= 2000 and preview.endswith("x…")
+    assert "rm \\*\\.log \\_tmp\\_ \\&amp;\n\\`\\`\\`\n" in preview
+    assert api.pc_control._run_preview("same", "same", "") == "same"
+
+
+def _titled(real):
+    def find(name):
+        module = real(name)
+        if name != "session_titles":
+            return module
+        return types.SimpleNamespace(title=lambda key: "Tidy my downloads" if key == SESSION else "")
+    return find

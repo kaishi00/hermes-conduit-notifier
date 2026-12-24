@@ -1512,8 +1512,10 @@ routes:
   - POST /pair
   - POST /pair/main
   - POST /pair/remove
+  - DELETE /pc/ask
   - GET /pc/ask
   - POST /pc/ask
+  - POST /pc/asks
   - DELETE /pc/computer
   - GET /pc/next
   - POST /pc/result

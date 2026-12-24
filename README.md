@@ -5433,13 +5433,15 @@ typed or seen); requests and answers are deleted once the tool reads them.
 | POST | `/api/plugins/conduit_push/pc/result?profile=` | `{computer, id, result}` | `{ok, taken}`: `result` is `{ok, grant?: allowed\|denied, code?: denied\|stopped\|off\|declined\|..., message?, image?, mime?, width?, height?, window_title?, elements?: [{index, role, label, bounds}], apps?, windows?, effect?, route?, delivery?, escalation?: {target, reason}, hint?}`; at most 12 MB |
 | POST | `/api/plugins/conduit_push/pc/stop?profile=` | `{computer}` | `{ok, stopped}`: the user pressed Stop for that computer, there or on the phone; an open `/pc/next` then answers `stopped: true` |
 | DELETE | `/api/plugins/conduit_push/pc/computer?computer=&profile=` | | `{ok}`: control turned off there |
-| GET | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status}`: the phone's copy of a request's ask (its `ask`): `waiting`, `allowed`, `denied`, `closed` or `gone` |
-| POST | `/api/plugins/conduit_push/pc/ask?profile=` | `{computer, id, answer: allowed\|denied}` | `{ok, status}`: the computer's own answer; the first answer counts, so the one that stands comes back |
+| GET | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status, scope?}`: the phone's copy of a request's ask (its `ask`), or of Run on this computer's ask: `waiting`, `allowed`, `denied`, `closed` or `gone`; `scope: once` for Run on this computer's Allow Once |
+| POST | `/api/plugins/conduit_push/pc/ask?profile=` | `{computer, id, answer: allowed\|denied, scope?: once}` | `{ok, status, scope?}`: the computer's own answer; the first answer counts, so the one that stands comes back |
+| POST | `/api/plugins/conduit_push/pc/asks?profile=` | `{computer, name, request, bot, session, call, summary, detail}` | `{ok, id}`: Run on this computer's ask kept for the phone (below); `id` is "" when no Conduit that answers these exchanged lately |
+| DELETE | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status}`: Run on this computer's ask taken back (Hermes withdrew it) |
 | GET | `/api/plugins/conduit_push/pc/state?profile=` | | `{ok, controlling: [{computer, name, session, chat, used}]}`: the chats that acted on a computer in the last minute |
 
 `/pc/next`'s requests carry `ask` (the prompt's id) when the phone was asked
-too, and its answer `stopped`. Capabilities `pc-control` and, from 0.205,
-`pc-asks`.
+too, and its answer `stopped`. Capabilities `pc-control`, from 0.205
+`pc-asks`, and `run-asks` for Run on this computer's asks.
 
 ## Asks on the user's computer reach the phone
 
@@ -5449,11 +5451,18 @@ before a bot's first `device="user"` action, with a card only that app shows.
 When that ask is still open after a few seconds, the plugin pushes Input
 needed for the chat, naming the computer and what the bot asks to do
 ("Waiting for your Allow on Agriass-Air: Run a command: ls"), and the chat's
-step waits on the user until the computer answers. The answer itself stays on
-the computer: the app there mints the grant every command carries and refuses
-any other. An ask the computer answers at once (an agent already allowed, a
-chat it already allowed) pushes nothing. In Hermes Desktop, turning the
-agent's This computer switch on ahead of time means it never asks.
+step waits on the user until the computer answers. An ask the computer answers
+at once (an agent already allowed, a chat it already allowed) pushes nothing.
+
+Conduit for desktop's ask can be answered on the phone too: the desktop keeps
+a copy with the bot's plugin when its window opens (`POST /pc/asks`), and the
+phone shows it with the same answers, Allow Once, Allow in This Chat and
+Don't Allow. The first answer counts, wherever it's given: the desktop follows
+the copy on `GET /pc/ask` and closes its window when the phone answers, and
+its own answer settles the copy on `POST /pc/ask`. That copy's notification
+replaces the Input needed push. Hermes Desktop's ask stays on the computer,
+since that app mints the grant every command carries and refuses any other;
+turning the agent's This computer switch on ahead of time means it never asks.
 
 ## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+; suggest 0.264+; need 0.265+; Plan pages 0.269+; shot list and prompts 0.270+; films on the host 0.271+)
 

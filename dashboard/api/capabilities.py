@@ -537,6 +537,11 @@ ROUTE_CAPABILITIES = (
     # a confirm prompt too (first answer counts), and the phone shows which
     # chat is controlling which computer, with Stop (Control from Hermes).
     "pc-asks",
+    # POST /pc/asks, DELETE /pc/ask, scope on /pc/ask: Run on this
+    # computer's ask (Hermes' device.authorize) kept for the phone by the
+    # computer, answered there with Allow Once, Allow in This Chat or Don't
+    # Allow; the first answer counts (notifier#1748).
+    "run-asks",
     # GET /studio/next, POST /studio/result, GET/POST /studio/blob, DELETE
     # /studio/computer: Conduit for desktop runs a bot's conduit_studio calls
     # against a production on the user's computer (Conduit Studio).
