@@ -5435,7 +5435,7 @@ typed or seen); requests and answers are deleted once the tool reads them.
 | DELETE | `/api/plugins/conduit_push/pc/computer?computer=&profile=` | | `{ok}`: control turned off there |
 | GET | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status, scope?}`: the phone's copy of a request's ask (its `ask`), or of Run on this computer's ask: `waiting`, `allowed`, `denied`, `closed` or `gone`; `scope: once` for Run on this computer's Allow Once |
 | POST | `/api/plugins/conduit_push/pc/ask?profile=` | `{computer, id, answer: allowed\|denied, scope?: once}` | `{ok, status, scope?}`: the computer's own answer; the first answer counts, so the one that stands comes back |
-| POST | `/api/plugins/conduit_push/pc/asks?profile=` | `{computer, name, request, bot, session, call, summary, detail}` | `{ok, id}`: Run on this computer's ask kept for the phone (below); `id` is "" when no Conduit that answers these exchanged lately |
+| POST | `/api/plugins/conduit_push/pc/asks?profile=` | `{computer, name, request, bot, session, call, summary, detail}` | `{ok, id}`: Run on this computer's ask kept for the phone (below); `id` is "" when no Conduit that answers these exchanged lately; 400 when there is nothing to show (no summary, detail or chat name) |
 | DELETE | `/api/plugins/conduit_push/pc/ask?computer=&id=&profile=` | | `{ok, status}`: Run on this computer's ask taken back (Hermes withdrew it) |
 | GET | `/api/plugins/conduit_push/pc/state?profile=` | | `{ok, controlling: [{computer, name, session, chat, used}]}`: the chats that acted on a computer in the last minute |
 

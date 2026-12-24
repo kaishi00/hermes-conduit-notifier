@@ -242,7 +242,7 @@ _MARKS = frozenset("\\`*_{}[]()#+-.!|~<>&")
 async def post_pc_asks(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     """Run on this computer's ask, kept for the phone while the computer's dialog is up: ``{computer, name,
     request, bot, session, call, summary, detail}``. Its id, or "" when no Conduit that answers these
-    exchanges here (the computer still asks). The phone hears it at once."""
+    exchanges here (the computer still asks); a 400 when there is nothing to show. The phone hears it at once."""
     await core._scoped_acquire(_pc_limiter, profile)
     body = await core._read_json_body(request, PC_ASK_MAX_BYTES)
     if not isinstance(body, dict):
@@ -276,7 +276,7 @@ async def post_pc_asks(request: Request, response: Response, profile: Optional[s
                 raise core.TokenError(400, str(exc))
             return {"id": ""}
         _wake_phone(prompt["id"], str(prompt.get("title") or title),
-                    text("summary", 200) or module.first_line(str(prompt.get("preview") or ""))[:200])
+                    text("summary", 200) or " ".join(detail.split())[:200] or chat[:120])
         return {"id": prompt["id"]}
 
     return await _pc_route(profile, response, keep, "asks", acquired=True)

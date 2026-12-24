@@ -877,6 +877,15 @@ def test_run_ask_with_nothing_to_show_is_the_callers_to_fix(client, tmp_path, mo
     assert client.post(f"{BASE}/pc/asks", json=bare).status_code == 400
 
 
+def test_run_ask_with_no_summary_alerts_with_its_preview(client, tmp_path, monkeypatch):
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("pc-asks", "run-asks"))
+    woke = []
+    monkeypatch.setattr(api.pc_control, "_wake_phone", lambda *args: woke.append(args))
+    made = client.post(f"{BASE}/pc/asks", json={**RUN_ASK, "session": "", "summary": "", "detail": "rm old.log"}).json()
+    assert woke == [(made["id"], "Allow Furina to work on Asuka?", "rm old.log")]
+
+
 def test_run_ask_answered_on_the_computer_and_withdrawn(client, tmp_path, monkeypatch):
     present = present_mod.PresentStore(tmp_path)
     _phone(present, features=("run-asks",))
