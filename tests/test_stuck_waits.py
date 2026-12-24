@@ -59,6 +59,18 @@ def test_four_hours_without_one_alert_once(runtime,on,hermes):
     assert snapshot(on)['state']=='blocked' and sum('deadline reached' in t for t in alerts(on))==1
 
 
+def test_a_turn_longer_than_that_can_still_wait(runtime,on,hermes):
+    assign(on,hermes);launch(runtime,NAMES[0],61);edit(on,until=time.time()-1)
+    end(runtime,'[SILENT]',None);a=snapshot(on);assert a['state']=='waiting' and a['until']>time.time()+rt.LIMIT-60
+
+
+@pytest.mark.parametrize('ago,state',[(60,'waiting'),(rt.LIMIT+60,'blocked')])
+def test_a_wait_from_before_the_update_gets_its_own_four_hours(runtime,on,hermes,ago,state):
+    assign(on,hermes);launch(runtime,NAMES[0],61);end(runtime,'[SILENT]',None)
+    on.update('W1',turn_at=time.time()-ago);edit(on,turn=on.get('W1').turn_at,until=time.time()-1)
+    rt.recover(on);rt.reconcile(on,'W1',snapshot(on)['id']);assert snapshot(on)['state']==state
+
+
 # The list of jobs
 
 def test_ended_jobs_make_room(runtime,on,hermes,monkeypatch):
@@ -75,6 +87,15 @@ def test_jobs_still_out_dont(runtime,on,hermes):
     for n,name in enumerate(NAMES[:rt.JOBS+1]):launch(runtime,name,100+n)
     a=snapshot(on);assert len(a['jobs'])==rt.JOBS and a['uncertain']
     end(runtime,'[SILENT]',None);assert snapshot(on)['state']=='blocked'
+
+
+def test_the_job_that_takes_an_ended_ones_place_is_tracked(runtime,on,hermes):
+    """All 32 are out, one ends, and its own turn starts the next before that turn is settled."""
+    assign(on,hermes)
+    jobs=[launch(runtime,name,100+n) for n,name in enumerate(NAMES[:rt.JOBS])];end(runtime,'[SILENT]',None)
+    admit(runtime,jobs[0]);turn(on);new=launch(runtime,NAMES[rt.JOBS],200)
+    a=snapshot(on);assert 'uncertain' not in a and set(a['jobs'])=={j.id for j in jobs[1:]}|{new.id}
+    end(runtime,'[SILENT]',None);assert snapshot(on)['state']=='waiting'
 
 
 def test_a_retained_prerequisite_keeps_its_place(runtime,on,hermes):
@@ -99,15 +120,19 @@ def test_an_unrecorded_start_is_forgotten_once_all_is_accounted_for(runtime,on,h
 
 
 @pytest.mark.parametrize('how,state',[('running','blocked'),('ended, not told','blocked'),('ended, told','waiting'),('ended, read','waiting'),
-                                      ('stopped','waiting'),('ended, not to be told','waiting'),('another chat','waiting')])
+                                      ('stopped','waiting'),('killed by something else','blocked'),('its notice cancelled','blocked'),('its notice queued','blocked'),('ended, not to be told','waiting'),('another chat','waiting')])
 def test_what_became_of_it(runtime,on,hermes,hermes_has,monkeypatch,how,state):
     assign(on,hermes);stray=launch(runtime,NAMES[0],61);edit(on,jobs={},uncertain=True)
     if how=='another chat':stray.parent_session_id='elsewhere'
-    elif how=='ended, told':admit(runtime,stray)
+    elif how=='ended, told' or how.startswith('its notice'):
+        admit(runtime,stray)
+        with sqlite3.connect(runtime.db) as db:
+            if how=='its notice cancelled':db.execute("UPDATE session_admissions SET outcome='cancelled'")
+            if how=='its notice queued':db.execute("UPDATE session_admissions SET status='queued',outcome=NULL")
     elif how!='running':
         stray.exited=True;stray.exit_code=0
         if how=='ended, read':monkeypatch.setattr(hermes_has,'is_completion_consumed',lambda name:name==stray.id)
-        if how=='stopped':stray.completion_reason='killed'
+        if how in ('stopped','killed by something else'):stray.completion_reason='killed';stray.termination_source='process.kill' if how=='stopped' else 'backend_lost'
         if how=='ended, not to be told':stray.notify_on_complete=False
     if stray.exited:hermes_has._finished={stray.id:runtime.jobs.pop(stray.id)}
     assert next_wait(runtime,on)==state
@@ -118,7 +143,8 @@ def test_one_from_before_the_chat_was_condensed_counts(runtime,on,hermes):
     jobs=snapshot(on)['jobs'];del jobs[NAMES[0]];jobs[NAMES[2]]['session']='before'
     stray.parent_session_id='before';edit(on,jobs=jobs,uncertain=True)
     assert not rt.accounted(on.home,snapshot(on))
-    stray.completion_reason='killed';stray.exited=True;assert rt.accounted(on.home,snapshot(on))
+    del jobs[NAMES[2]]['session'];edit(on,jobs=jobs,chats=['before']);assert not rt.accounted(on.home,snapshot(on))  # the entry that named it made room
+    stray.completion_reason,stray.termination_source,stray.exited='killed','process.kill',True;assert rt.accounted(on.home,snapshot(on))
 
 
 def test_a_registry_that_cant_be_read_forgets_nothing(runtime,on,hermes,hermes_has):
@@ -128,7 +154,7 @@ def test_a_registry_that_cant_be_read_forgets_nothing(runtime,on,hermes,hermes_h
 
 # The marker
 
-@pytest.mark.parametrize('said',['[SILENT]','[SILENT] Only the checks are left.','Only the checks are left.\n\n[SILENT]','Only the checks are left.\n [SILENT] \n'])
+@pytest.mark.parametrize('said',['[SILENT]','[SILENT] Only the checks are left.','Only the checks are left.\n\n[SILENT]','Only the checks are left.\n [SILENT] \n','Only the checks are left.\n[SILENT].','Only the checks are left.\n[SILENT]\n\n[SILENT]'])
 def test_a_wait_is_one_wherever_the_marker_stands(runtime,on,hermes,said):
     assign(on,hermes);launch(runtime,NAMES[0],61);end(runtime,said,None)
     assert snapshot(on)['state']=='waiting' and not alerts(on) and '[SILENT]' not in on.get('W1').last_result

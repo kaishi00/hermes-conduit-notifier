@@ -13,6 +13,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from . import hermes_store, work_passive, work_store, work_worker_ask
@@ -20,7 +21,7 @@ from . import hermes_store, work_passive, work_store, work_worker_ask
 log = logging.getLogger(__name__)
 PREFIX = 'assignment:v1:'
 GRACE = 45
-LIMIT = 4 * 3600  # how long one wait may go without a new turn, never the work's whole life
+LIMIT = 4 * 3600  # how long one wait may go without a new turn, never how long the work or a turn may take
 JOBS = 32  # outstanding at once
 RETRY = (60, 180)
 _lock = threading.RLock()
@@ -232,7 +233,7 @@ def intent(store,w,value,*,caller=None,exit_only=None,on_accept=None):
                     or now.progress.get('screen') or now.progress.get('ready') or now.pinned_at!=w.pinned_at
                     or token(now.goal,now.title,now.cwd,now.repo)!=a['scope']):gate='wait-scope'
             elif a['intent'] in ('blocked','completed'):gate='prior-intent'
-            elif a.get('uncertain') or time.time()>=a['until']:gate='unverified-or-expired'
+            elif a.get('uncertain'):gate='unverified'
             elif not a['jobs'] and not pending_asks(con,a,waiting_home=store.home):gate='no-owned-wait'
             elif not a['jobs'] and not work_worker_ask.allowed(store.home,sid,now,now.coordinator):gate='ask-owner'
             else:
@@ -256,7 +257,9 @@ def intent(store,w,value,*,caller=None,exit_only=None,on_accept=None):
             trace(con,w.ref,'intent-denied',gate=gate,requested=value)
             return False
         w=now
-        if wait:trace(con,w.ref,'wait-bound',jobs=len(a['jobs']),source='owner')
+        if wait:
+            a['until']=time.time()+LIMIT
+            trace(con,w.ref,'wait-bound',jobs=len(a['jobs']),source='owner')
         if value=='completed':
             if not w or held(con,w) or w.status!='running' or w.progress.get('screen') or w.progress.get('ready'):
                 trace(con,w.ref,'intent-denied',gate='pending-input');return False
@@ -305,21 +308,32 @@ CELL='cell-child:'  # the call ID of a step inside a code cell (work_cells)
 
 
 def accounted(home,a):
-    """Whether an earlier launch that couldn't be recorded can be forgotten: no process of this chat runs that the
-    assignment doesn't know, and none ended without Hermes telling the chat."""
+    """Whether an earlier launch that couldn't be recorded can be forgotten: every process of this chat that the
+    assignment doesn't know has ended, and Hermes told the chat, or it was stopped on purpose."""
     try:
         reg=registry()
         if not reg:return False
-        chats={a['session'],*(started_in(a,j) for j in a['jobs'].values())}  # condensed since, maybe
+        chats={a['session'],*a.get('chats',[]),*(started_in(a,j) for j in a['jobs'].values())}  # condensed since, maybe
         for job in [*list(reg._running.values()),*list(reg._finished.values())]:
             if job.parent_session_id not in chats or job.id in a['jobs']:continue
             if not job.exited:return False
-            if (job.notify_on_complete is True and getattr(job,'completion_reason','')!='killed' and not reg.is_completion_consumed(job.id)
-                    and admission(home,job.parent_session_id,job.id,job.started_at,job.session_key)=='missing'):return False
+            if (job.notify_on_complete is True and not stopped(job) and not reg.is_completion_consumed(job.id)
+                    and admission(home,job.parent_session_id,job.id,job.started_at,job.session_key,finishing=True,now=a['session'])!='delivered'):return False
         return True
     except Exception:
         log.warning('assignment: earlier launches not read',exc_info=True)
         return False
+
+
+def hear(home,con,a):
+    """Marks the jobs whose end the owner has been told of. One that can't be read stays as it is."""
+    for name,j in a['jobs'].items():
+        if j['seen']:continue
+        try:
+            job,status=inspect_job(home,a,name,j,finishing=True)
+            if status=='failure':status=failure_delivery(home,con,a,name,job,finishing=True)
+        except Exception:continue
+        if status=='delivered':j['seen']=True
 
 
 def record(store,w,data,call=''):
@@ -332,6 +346,7 @@ def record(store,w,data,call=''):
         a=get(con,w.ref)
         if not a or a['state']!='working' or not current(con,a) or name in a['jobs']:return
         if len(a['jobs'])>=JOBS:  # those that ended and were told make room
+            hear(store.home,con,a)
             a['jobs']={k:j for k,j in a['jobs'].items() if not j['seen'] or k in a.get('deferred',{})}
         if (not job or job.id!=name or job.parent_session_id!=w.session_id or not job.owner_task_id
                 or not job.session_key or job.detached is not False or job.pid!=data.get('pid')
@@ -448,11 +463,14 @@ def read_by_owner(home,a,name,entry,job):
     return None
 
 
+def stopped(job):
+    return job.exited is True and getattr(job,'completion_reason','')=='killed' and getattr(job,'termination_source','')=='process.kill'
+
+
 def withdrawn(a,name,entry):
     """Stopped on purpose (process_manage kill, /stop). Hermes sends no completion for it, so there's none to wait for."""
     reg=registry();job=reg.get(name) if reg else None
-    return bool(job and job.parent_session_id==started_in(a,entry) and job.started_at==entry['started'] and job.exited is True
-                and getattr(job,'completion_reason','')=='killed' and getattr(job,'termination_source','')=='process.kill')
+    return bool(job and job.parent_session_id==started_in(a,entry) and job.started_at==entry['started'] and stopped(job))
 
 
 def failure_delivery(home,con,a,name,job,*,finishing=False):
@@ -695,7 +713,13 @@ def recover(store):
                 # and only for this generation's already resolved delivery.
                 if (a['state']!='completed' or not a.get('item') or a.get('resolved_item')!=a['item']
                         or not con.execute("SELECT 1 FROM work WHERE ref=? AND session_id=? AND closed_at>0 AND resolved_by='bot' AND turn_at=?",(a['ref'],a['session'],a['turn'])).fetchone()):continue
-        if a['state'] in ('waiting','recovering') and store.get(a['ref']).host==work_store.host_stamp():schedule(store,a,GRACE)
+        if a['state'] in ('waiting','recovering') and store.get(a['ref']).host==work_store.host_stamp():
+            if a['until']<a['turn']+LIMIT:  # an older plugin counted from the work's start
+                with store._db() as con:
+                    now=get(con,a['ref'])
+                    if (now['id'],now['turn'],now['state'])!=(a['id'],a['turn'],a['state']):continue
+                    a=dict(now,until=a['turn']+LIMIT);save(con,a,a['state'],'deadline-renewed')
+            schedule(store,a,GRACE)
         elif a['state']=='completed' and a.get('item'):
             from . import work_tool
             for row in store.outbox_pending():
@@ -714,21 +738,24 @@ def restore(store,w,mode,gap):
     schedule(store,a,GRACE)
     return True
 
+_ENDS=r'[\s:.,;!?…–—-]*'
+_OPENS=re.compile(r'^\[SILENT\](?:[^\S\n]*(?:[:.,;!?…–—]+|-+(?=\s|$))\s*|\s*)')
+_CLOSES=re.compile(r'\n[^\S\n]*\[SILENT\]'+_ENDS+'$')
+
+
 def marked(body):
     text=body.strip()
-    return text.startswith('[SILENT]') or text.rpartition('\n')[2].strip()=='[SILENT]'
+    return text.startswith('[SILENT]') or bool(_CLOSES.search(text))
 
 
 def unmarked(body):
-    """What a turn wrote, without a [SILENT] it opened with or closed with on a line of its own; only the marker when no
-    words are left. Told to answer only that, a model still adds a line («[SILENT] The build is running.»; Eric,
-    2026-12-24): it means the same, and the marker isn't for reading."""
-    text=body.strip()
-    if not marked(text):return body
-    head,line,last=text.rpartition('\n')
-    if line and last.strip()=='[SILENT]':text=head.rstrip()
-    if text.startswith('[SILENT]'):text=re.sub(r'^(?:[^\S\n]*(?:[:.,;–—]+|-+(?=\s|$))\s*|\s*)','',text[len('[SILENT]'):])
-    return text if any(c.isalnum() for c in text) else '[SILENT]'
+    """What a turn wrote, without a [SILENT] it opened with or closed with on a line of its own, however often; only the
+    marker when nothing but punctuation is left. Told to answer only that, a model still adds a line («[SILENT] The build
+    is running.»; Eric, 2026-12-24): it means the same, and the marker isn't for reading."""
+    if not marked(body):return body
+    text,before=body.strip(),None
+    while text!=before:before,text=text,_OPENS.sub('',_CLOSES.sub('',text)).strip()
+    return text if any(unicodedata.category(c)[0] in 'LNS' for c in text) else '[SILENT]'
 
 
 def yielded(store,w,began,said=False):
@@ -804,8 +831,8 @@ def _settle(store,w,body,began,failed):
             asks=bool(asked or intent=='needs_input')
             chatting=bool((asked or talk and said) and intent in ('',None,'working','waiting','needs_input')
                           and not w.closed_at and coordinated(store) and store.policy(raise_unreadable=True)!='off')
-            if not chatting and (a.get('uncertain') or (intent=='waiting' and time.time()>=a['until'])):
-                save(con,a,'blocked','unknown-ownership-or-expiry');return False
+            if not chatting and a.get('uncertain'):
+                save(con,a,'blocked','unknown-ownership');return False
             try:
                 waiting=pending_asks(con,a,waiting_home=store.home if intent!='completed' else None)
             except ValueError:
@@ -853,6 +880,7 @@ def _settle(store,w,body,began,failed):
                 con.execute("UPDATE work SET last_result=?,updated_at=?"+("" if waiting else ",status='ready'" if asks else ",status='done'")+" WHERE ref=?",
                             (work_store._clip(body,work_store.KEPT_CHARS) if said else w.last_result,time.time(),w.ref))
                 if waiting:
+                    a['until']=time.time()+LIMIT
                     save(con,a,'waiting','reply-wait')
                     schedule(store,a,max(1,min(GRACE,a['until']-time.time())))
                 else:

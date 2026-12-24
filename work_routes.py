@@ -420,6 +420,7 @@ def compact(store,w,sid):
         con.execute("UPDATE proposals SET chat=? WHERE chat=? AND status='open'",(sid,w.session_id))  # what it asked waits where it goes on
         if a and a['session']==w.session_id and a['state'] in ('working','waiting','recovering','needs_input','blocked'):
             for job in a['jobs'].values():job.setdefault('session',a['session'])
+            a['chats']=[*a.get('chats',[]),a['session']]  # a process of any of them is this work's
             a['session']=sid
             rt.save(con,a,a['state'],'compression-owner')
     return True
