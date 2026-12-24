@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.6 (2026-12-24)
+
+### Fixes
+
+- An older workstream you used again could say Done while it was still working, if its Bot Chat had been condensed since it was made. It now keeps saying it's working or waiting until it's really finished.
+
 ## 0.343.5 (2026-12-24)
 
 ### Fixes
