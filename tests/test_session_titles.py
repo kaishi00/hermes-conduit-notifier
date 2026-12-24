@@ -319,3 +319,13 @@ def test_an_approval_and_a_failure_carry_the_profile_whose_home_they_ran_in(sent
     pushes = {event["type"]: event for event in sent}
     for kind in ("approval.needed", "turn.failed"):
         assert (pushes[kind]["profile"], pushes[kind]["profile_name"]) == ("yelan", "Yelan"), kind
+
+
+@pytest.mark.parametrize("kept,shown", [("Login bug · 6e69f0b9322f", "Login bug"), ("Login bug · build 6e69", "Login bug · build 6e69"),
+                                        ("6e69f0b9322f", "6e69f0b9322f")])
+def test_a_workstreams_title_leaves_out_the_code_hermes_adds(monkeypatch, kept, shown):
+    titles._cache.clear()
+    monkeypatch.setattr(titles, "_home", lambda: pathlib.Path("/h"))
+    monkeypatch.setattr(titles, "_read", lambda home, key: kept)
+    assert titles.title("work-1") == shown and titles.titled("Approval needed", "work-1") == f"Approval needed · {shown}"
+    titles._cache.clear()

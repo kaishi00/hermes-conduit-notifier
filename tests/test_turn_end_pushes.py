@@ -784,7 +784,9 @@ def test_only_the_newest_written_notifications_are_kept(paired, monkeypatch):
 
 @pytest.fixture
 def runs(monkeypatch):
-    """No turn's slot left over from another test."""
+    """No turn's slot left over from another test, nor its word that Hermes marks where turns start: with it, an
+    end naming no turn counts as the close of a chat an earlier test ended."""
+    monkeypatch.setattr(plugin.pulse, "turns_marked", False)
     monkeypatch.setattr(plugin, "_turn_slots", {})
     monkeypatch.setattr(plugin, "_job_runs", {})
     monkeypatch.setattr(plugin, "_job_run_chats", {})
@@ -909,6 +911,14 @@ def test_a_continuable_push_is_not_sent_while_its_origin_chat_is_on_screen(pushe
     assert pushed == [], "the report lands in the chat the user is looking at"
 
 
+@pytest.mark.parametrize("where", ["muted", "on_screen", "call"])
+def test_a_continuable_report_that_rang_no_phone_is_left_out_of_a_catch_up(pushed, runs, tmp_path, monkeypatch, where):
+    monkeypatch.setattr(plugin.calls, "turn_ended", lambda *args, **kwargs: where == "call")
+    _continuable_run(monkeypatch, [True], **({where: True} if where != "call" else {}))
+    (row,) = plugin.quiet_turns.QuietTurnStore(tmp_path).since()
+    assert pushed == [] and row["unsent"] is True and row["quiet"] is False
+
+
 def test_a_continuable_push_keeps_its_written_headline(pushed, paired, runs, monkeypatch):
     _continuable_run(monkeypatch, [True], headline="Morning brief ready")
     [event] = pushed
@@ -967,7 +977,7 @@ def test_an_unnamed_turns_waiting_push_keeps_the_jobs_call_for_itself(pushed, ru
 
 
 @pytest.mark.parametrize("end", [{"failed": True, "interrupted": False}, {"failed": False, "interrupted": True}])
-def test_an_unnamed_turn_that_fails_drops_its_waiting_push(pushed, runs, monkeypatch, end):
+def test_an_unnamed_turn_that_fails_drops_its_waiting_push(pushed, runs, tmp_path, monkeypatch, end):
     # Hermes runs the reply hook for a turn that failed with text: its
     # explanation is no reply, so the waiting push never goes.
     outcomes = []
@@ -980,6 +990,8 @@ def test_an_unnamed_turn_that_fails_drops_its_waiting_push(pushed, runs, monkeyp
     work()
     assert outcomes == ["stopped" if end["interrupted"] else "failed"], "the end answers the job's call"
     assert all(event["session_id"] != "origin-chat" for event in pushed), "the waiting reply was dropped"
+    (row,) = plugin.quiet_turns.QuietTurnStore(tmp_path).since()
+    assert row["unsent"] is True, "nor is it handed to a phone catching up"
     assert plugin._continuable_ends == {}
 
 

@@ -22,15 +22,19 @@ model server answers the turns, slowly enough that a steer finds one running.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import importlib.util
+import io
 import json
+import math
 import os
 import re
 import shutil
 import signal
 import sqlite3
+import struct
 import subprocess
 import threading
 import time
@@ -38,6 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -56,6 +61,10 @@ SIBLING = "second"
 
 # A user message with this in it is answered with only "[SILENT]".
 SILENT_ASK = "SILENT-ASK"
+
+
+# What the fake speech to text hears in any recording.
+HEARD = "Buy milk on the way home"
 
 
 class _FakeModel(BaseHTTPRequestHandler):
@@ -86,6 +95,10 @@ class _FakeModel(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length", 0))
+        if self.path.endswith("/audio/transcriptions"):
+            self.rfile.read(length)
+            self._json({"text": HEARD})
+            return
         request = json.loads(self.rfile.read(length) or b"{}")
         _FakeModel.seen.append({"model": request.get("model"), "messages": request.get("messages") or [],
                                 # The tools the request offers the model, by name.
@@ -386,6 +399,9 @@ def listener(tmp_path_factory: pytest.TempPathFactory):
             "webapp": {"enabled": True, "port": port},
             # A speech server to relay to, so a signed plugin socket shows it got past sign-in.
             "voice": {"speech_server": {"url": speech.url("listener")}},
+            "stt": {"enabled": True, "provider": "openai",
+                    "openai": {"model": "whisper-1", "api_key": "fake",
+                               "base_url": f"http://127.0.0.1:{model.server_address[1]}/v1"}},
             # Any switch on a chat with context asks first, so the confirm exchange can be tried.
             "model": {"default": "fake-model", "provider": "custom", "switch_context_confirm_tokens": 1,
                       "base_url": f"http://127.0.0.1:{model.server_address[1]}/v1", "api_key": "fake"},
@@ -637,6 +653,46 @@ def _ask(listener: "Listener", text: str) -> str:
         await sock.event(sid, "clarify.request" if "ASK" in text else "approval.request")
         return sid
     return listener.run(script)
+
+
+def test_a_voice_message_handed_over_goes_with_hermes_own_words(listener):
+    """voice_messages.py: one upload, then Hermes writes the message out and sends it, with nobody waiting on it."""
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as audio:
+        audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(n / 6))) for n in range(16000)))
+    message_id = str(uuid.uuid4())
+
+    async def upload(sock: ConduitSocket) -> tuple:
+        sid = (await sock.result("session.create", _create()))["session_id"]
+        staged = await sock.result("file.attach", {
+            "session_id": sid, "name": "voice-message-20261223-101500.wav",
+            "data_url": "data:audio/wav;base64," + base64.b64encode(sound.getvalue()).decode()})
+        status, taken = await asyncio.to_thread(listener.plugin_call, "voice-messages", {
+            "id": message_id, "session_id": sid, "path": staged["path"], "ref": staged["ref_text"], "seconds": 1.0})
+        assert status == 200 and taken["state"] in ("writing", "sent"), (status, taken)
+        return sid, staged["ref_text"]
+
+    # The device goes away as soon as it has handed the message over.
+    sid, ref = listener.run(upload)
+    deadline = time.monotonic() + 60
+    while (standing := listener.plugin_call(f"voice-messages/{message_id}")[1])["state"] == "writing":
+        assert time.monotonic() < deadline, standing
+        time.sleep(0.5)
+    text = f"{ref}\n\n[Voice message, 0:01. Transcript:]\n{HEARD}"
+    assert standing["state"] == "sent" and standing["text"] == text and standing["admission_id"], standing
+
+    async def read(sock: ConduitSocket) -> list:
+        while True:
+            chat = await sock.result("session.resume", _resume(sid, omit_messages=False))
+            if not chat.get("running") and any(row.get("role") == "assistant" for row in chat["messages"]):
+                return [row.get("text") or row.get("content") for row in chat["messages"] if row.get("role") == "user"]
+            assert time.monotonic() < deadline + 60, chat
+            await asyncio.sleep(0.5)
+
+    rows = listener.run(read)
+    # Hermes adds what the @file: reference is after the message's own words.
+    assert len(rows) == 1 and rows[0].startswith(text), rows
 
 
 def test_a_guarded_model_pick_asks_then_applies_with_its_token(listener):

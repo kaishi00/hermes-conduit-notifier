@@ -97,6 +97,11 @@ def _current_profile() -> str:
 
 
 def _tool_execution(**kwargs: Any) -> Any:
+    from . import work_cells
+    return work_cells.observe(kwargs, lambda: _existing_execution(**kwargs))
+
+
+def _existing_execution(**kwargs: Any) -> Any:
     """The plugin's ``tool_execution`` middleware (the manifest declares one): a look at the shared
     browser's page has its picture handed to Hermes' vision and an upload into it the app's note
     (browser_look), and a clarify gets a card a backgrounded device can answer (clarify_loop)."""
@@ -664,6 +669,7 @@ def _private_guest_memory(home: Any, session_id: Any) -> bool:
 
 # A Private guest's turns and chats reach no memory provider (room_memory guards Hermes' MemoryManager).
 room_memory.private_guest = _private_guest_memory
+room_memory.compaction_ancestors = lambda session_id, home=None: _compaction_ancestors(session_id, home=home)
 
 
 _ledger_warned = False
@@ -772,7 +778,9 @@ class _ReviewHost(show_tool.ReviewHost):
         return review_store.KeptReviews(room_identity.root_home(get_hermes_home()))
 
     def in_workstream(self, session: str) -> bool:
-        return work_tool.in_workstream(session)
+        # Its Bot Chat shows its reviews, unless the user is working with it in its own chat: they mark them there.
+        from . import work_questions
+        return work_tool.in_workstream(session) and not work_questions.with_user(get_hermes_home(), session)
 
     def is_bot_chat(self, session: str) -> bool:
         return work_tool.is_bot_chat(session)
@@ -1007,8 +1015,22 @@ def _post_llm_call(**kwargs: Any) -> None:
     # project): a room's name already says it.
     where = "" if quiet or pulse_turn or room else push_place.place(
         session_id, task_id=kwargs.get("task_id"), turn_id=kwargs.get("turn_id"))
+    # A quick reply in a chat Hermes Desktop has selected: the user most
+    # likely watched it arrive there (#87); so did one in a chat Conduit has
+    # on screen, on any device (chat_on_screen.py). A reply to a message sent
+    # from a source the user turned off (Desktop, a messaging app…) arrives
+    # there (#115). A chat the user muted in Conduit stays quiet until the
+    # mute ends (chat_mute.py). While Conduit for desktop is in use, a chat's
+    # reply notifies there instead (chat_on_screen.computer_in_use); Pulse's
+    # pushes and a scheduled job's run are the phone's own, so they still go.
+    unsent = not quiet and (
+        _desktop_watched(session_id, started) or _conduit_watched(session_id, started)
+        or (not pulse_turn and not _cron_run(session_id, kwargs.get("task_id")) and _computer_in_use())
+        or not _source_notifies(kwargs.get("platform"), session_id) or _chat_muted(session_id))
     # The desktop reads the place with the decision, for its own notification.
-    _note_quiet_turn(session_id, quiet, where, kwargs.get("turn_id"))
+    # A reply no phone is pushed is marked, so a phone catching up isn't
+    # handed it later.
+    _note_quiet_turn(session_id, quiet, where, kwargs.get("turn_id"), unsent=unsent)
     # Worked out whether or not a push goes: it learns which job a run's
     # chat belongs to, for a background task that reports later.
     slot = _slot(session_id, kwargs.get("task_id"), headline.key if headline and not pulse_turn else "",
@@ -1039,17 +1061,7 @@ def _post_llm_call(**kwargs: Any) -> None:
         slot=slot,
         place=where,
     )
-    # A quick reply in a chat Hermes Desktop has selected: the user most
-    # likely watched it arrive there (#87); so did one in a chat Conduit has
-    # on screen, on any device (chat_on_screen.py). A reply to a message sent
-    # from a source the user turned off (Desktop, a messaging app…) arrives
-    # there (#115). A chat the user muted in Conduit stays quiet until the
-    # mute ends (chat_mute.py). While Conduit for desktop is in use, a chat's
-    # reply notifies there instead (chat_on_screen.computer_in_use); Pulse's
-    # pushes and a scheduled job's run are the phone's own, so they still go.
-    send = (ready is not None and not _desktop_watched(session_id, started) and not _conduit_watched(session_id, started)
-            and not (not pulse_turn and not _cron_run(session_id, kwargs.get("task_id")) and _computer_in_use())
-            and _source_notifies(kwargs.get("platform"), session_id) and not _chat_muted(session_id))
+    send = ready is not None and not unsent
     # A scheduled run's own turn: what its push comes to is the run's outcome (issue 1490).
     if cron_runs.job_id(None, kwargs.get("task_id")) is not None:
         _note_run_push(session_id, kwargs.get("task_id"), ready if send else None,
@@ -1335,6 +1347,7 @@ def _finish_ready(session_id: str, ready: dict[str, Any] | None, send: bool, tas
             # A call rang in its place; its fallback push, if it goes, decides again.
             if ready is not None and send:
                 _run_push_held(ready, "call")
+                _hold_catch_up(session_id)
             return
         if ready is not None and send:
             enqueue(ready)
@@ -1431,14 +1444,20 @@ def _defer_continuable_cron_ready(session_id: str, ready: dict[str, Any], task_i
             del _continuable_settled[done]
         _continuable_settled[session_id] = now
     if dropped:
+        # Its turn, which Hermes named no id for, failed or stopped: ended()
+        # had nothing to mark it by.
+        with _in_session_home(session_id):
+            _hold_catch_up(session_id)
         return
     with _in_session_home(session_id):
         if calls.turn_ended(session_id, "done", profile=_current_profile(), fallback=routed):
             _run_push_held(routed, "call")
+            _hold_catch_up(session_id)
             return
         if destination_allowed:
             enqueue(routed)
         else:
+            _hold_catch_up(session_id)
             _run_push_held(routed, held_reason, outcome="muted")
 
 
@@ -1592,7 +1611,8 @@ def _computer_in_use() -> bool:
         return False
 
 
-def _note_quiet_turn(session_id: str, quiet: bool, place: str = "", turn_id: Any = "") -> None:
+def _note_quiet_turn(session_id: str, quiet: bool, place: str = "", turn_id: Any = "", *,
+                     unsent: bool = False) -> None:
     """Keeps this reply's push decision for Conduit for desktop
     (quiet_turns.py), with the chat's place (push_place) for its title and
     the turn, so its end can mark it unanswered; a store that can't be
@@ -1600,9 +1620,18 @@ def _note_quiet_turn(session_id: str, quiet: bool, place: str = "", turn_id: Any
     if not session_id:
         return
     try:
-        quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet, place, turn_id)
+        quiet_turns.QuietTurnStore(get_hermes_home()).note(session_id, quiet, place, turn_id, unsent=unsent)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: couldn't keep the reply's push decision", exc_info=True)
+
+
+def _hold_catch_up(session_id: str) -> None:
+    """The reply's push was settled without one going out, after its decision
+    was kept: a phone catching up isn't handed it (quiet_turns.held)."""
+    try:
+        quiet_turns.QuietTurnStore(get_hermes_home()).held(session_id)
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: couldn't mark the reply as not pushed", exc_info=True)
 
 
 def _note_unanswered_turn(session_id: str, turn_id: Any) -> None:
@@ -2450,6 +2479,8 @@ def _post_api_request(**kwargs: Any) -> None:
         return
     usage = kwargs.get("usage")
     if isinstance(usage, dict):
+        from . import work_routes
+        _quietly(work_routes.api, Path(get_hermes_home()), session_id, kwargs)
         _quietly(live_activity.reporter.context_used, session_id, usage.get("prompt_tokens"),
                  kwargs.get("context_length"))
     # The reply's speed (reply_speed.py): this call's tokens and writing time
@@ -2880,6 +2911,15 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # Pulse holds a fork of its home chat as it holds the chat's turns:
         # only one that started after its attempt (pulse._held_home_turn).
         _quietly(pulse.note_started, session_id, kwargs.get("turn_id"))
+    from . import work_prereqs
+    if not child and not forks.inside() and work_prereqs.defer(work_tool._home(),kwargs):
+        return {'action':'block','message':'[SILENT]'}
+    if not child and not forks.inside() and work_tool.work_runtime.routine_ack(
+            work_tool._home(),session_id,kwargs.get('user_message')):
+        return {'action':'block','message':'[SILENT]'}
+    if not child and not forks.inside() and work_tool.work_runtime.peer_receipt(
+            work_tool._home(),session_id,kwargs.get('user_message')):
+        return {'action':'block','message':'[SILENT]'}
     pulse_note = None if child else _pulse_note(session_id, kwargs.get("turn_id"), kwargs.get("user_message"))
     if (session_id and not child and not forks.inside()
             and _has_user_message(kwargs.get("user_message"))
@@ -2930,6 +2970,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     # left out (standing_notes, notifier#1476).
     told = _told(kwargs.get("conversation_history"))
     steps = [
+        ("prerequisites", None if child or forks.inside() else (lambda: work_prereqs.context(work_tool._home(),session_id))),
         ("outcome", None if child else (lambda: calls.outcome_note(session_id))),
         ("turn_surface", None if child else (lambda: _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id, told))),
         ("voice", lambda: _voice_persona_note(kwargs.get("conversation_history"))),
@@ -2948,6 +2989,9 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         ("own_room", lambda: _own_room_note(session_id, kwargs.get("user_message"))),
         # What linked people answered this chat's asks since (link_ask_tool), once.
         ("link_answers", None if child else (lambda: _link_answers_note(session_id))),
+        # Same-session direction before the work board, including on automatic worker turns.
+        ("direction", None if child or forks.inside() else (lambda: work_tool.work_intent.note(
+            work_tool._home(),session_id,kwargs.get('conversation_history')))),
         # A coordinator Bot Chat's open work (work_tool).
         ("work_digest", None if child else (lambda: _work_digest(session_id, told, kwargs.get("conversation_history")))),
         # Another chat's own questions that still wait on the user (work_tool).

@@ -210,7 +210,13 @@ def hermes(home, monkeypatch):
         timer.cancel()
     work._request_timers.clear()
     handoff.stop()
-    return fake
+    yield fake
+    # A batch whose timer just fired may still be sending: the next test's Hermes would get it.
+    for _, timer in list(work._wakes.values()):
+        if timer is not None:
+            timer.cancel()
+    with work._timed_sends:
+        work._timed_sends.wait_for(lambda: work._timed_sending == 0, timeout=10)
 
 
 def batched():
@@ -873,7 +879,7 @@ def test_a_turn_a_background_notice_started_keeps_the_report_it_followed(on, her
 def test_a_notice_turn_keeps_a_full_report_and_its_own_words_and_says_nothing_new_when_empty(on, hermes, home):
     sid = "20261215_work_notice2"
     ref = on.add("workstream", title="Audit", status="running", session_id=sid).ref
-    report = "REPORT: " + "all checked. " * 200  # past RESULT_CHARS on its own
+    report = "REPORT: " + "all checked. " * 1300  # past KEPT_CHARS on its own
     _turns_db(home, sid, [("user", "Audit the repos.", None), ("assistant", report, None)])
     _finish(sid, report)
     # Hermes' compaction row in the same gap starts no turn: still a notice turn.
@@ -882,7 +888,7 @@ def test_a_notice_turn_keeps_a_full_report_and_its_own_words_and_says_nothing_ne
                           ("assistant", "The scan is done too.", None)])
     _finish(sid, "The scan is done too.")
     kept = on.get(ref).last_result
-    assert len(kept) <= store_mod.RESULT_CHARS and kept.startswith("REPORT: all checked.")
+    assert len(kept) <= store_mod.KEPT_CHARS and kept.startswith("REPORT: all checked.")
     assert kept.endswith(work.AFTER_REPORT + "The scan is done too.")
     # A notice turn with nothing to say keeps what was there.
     _turns_db(home, sid, [("user", "[IMPORTANT: Background process proc_9 completed (exit code 0).]", None),
@@ -942,7 +948,7 @@ def test_a_quiet_notice_turn_tells_the_bot_chat_the_report_stands(on, hermes, ho
 def test_a_long_report_and_a_long_notice_reply_share_the_stored_report(on, hermes, home):
     sid = "20261215_work_notice4"
     ref = on.add("workstream", title="Audit", status="running", session_id=sid).ref
-    report = ("REPORT: " + "checked a repo. " * 100).rstrip()
+    report = ("REPORT: " + "checked a repo. " * 990).rstrip()
     _turns_db(home, sid, [("user", "Audit.", None), ("assistant", report, None)])
     _finish(sid, report)
     reply = ("The scan finished. " + "Found one thing. " * 60).rstrip()
@@ -951,7 +957,7 @@ def test_a_long_report_and_a_long_notice_reply_share_the_stored_report(on, herme
     _finish(sid, reply)
     kept = on.get(ref).last_result
     report_part, _, reply_part = kept.partition("\n\n" + work.AFTER_REPORT)
-    assert len(kept) <= store_mod.RESULT_CHARS and report_part.startswith("REPORT: checked a repo.")
+    assert len(kept) <= store_mod.KEPT_CHARS and report_part.startswith("REPORT: checked a repo.")
     assert len(reply_part) == work.AFTER_REPORT_CHARS and reply_part.startswith("The scan finished.")
 
 
@@ -1158,17 +1164,18 @@ def test_an_ask_to_a_busy_bot_chat_says_it_waits_for_the_turn(bots, hermes, monk
 
 def test_an_answer_too_long_is_refused_whole_and_the_ask_stays_open(bots, hermes, monkeypatch):
     # Issue 2395: answers were cut at 2,000 characters with ok: true.
+    most = store_mod.KEPT_CHARS
     call("work_ask", {"bot": "nahida", "text": "Summarise the outage."})
     as_bot(monkeypatch, bots, "nahida")
-    long = call("work_reply", {"ref": "A1", "text": "x" * (work.ANSWER_CHARS + 1)}, session_id=NAHIDA_CHAT)
-    assert long["error"] == "too_long" and long["chars"] == work.ANSWER_CHARS + 1 and "file" in long["note"]
+    long = call("work_reply", {"ref": "A1", "text": "x" * (most + 1)}, session_id=NAHIDA_CHAT)
+    assert long["error"] == "too_long" and long["chars"] == most + 1 and "file" in long["note"]
     nahida = store_mod.Store(bots["nahida"])
     nahida.add("workstream", title="Outage summary", status="running")
-    nahida.update("W1", status="done", last_result="y" * (work.ANSWER_CHARS - 5))
+    nahida.update("W1", status="done", last_result="y" * (most - 5))
     both = call("work_reply", {"ref": "A1", "text": "Here it is:", "from": "W1"}, session_id=NAHIDA_CHAT)
     assert both["error"] == "too_long" and "W1's report alone is" in both["note"]
     assert nahida.get("A1").status == "running" and store_mod.Store(bots["hermes"]).get("A1").status == "waiting"
-    exact = "z" * work.ANSWER_CHARS
+    exact = "z" * most
     assert call("work_reply", {"ref": "A1", "text": exact}, session_id=NAHIDA_CHAT)["ok"]
     assert store_mod.Store(bots["hermes"]).get("A1").last_result == exact
 
@@ -6373,7 +6380,8 @@ def test_the_settings_read_as_edit_bot_shows_them(home, hermes):
                         "workstream_model": None, "coordination": "ask",
                         "coordinations": ["off", "ask", "auto"], "quick_steps": 5,
                         "quick_steps_choices": [5, 10, 20], "unavailable": "",
-                        "watch_budget": {"reads": 30, "wakeups": 12}}
+                        "watch_budget": {"reads": 30, "wakeups": 12},
+                        "managed_work": "off", "managed_work_picked": False, "managed_work_host": None}
     assert not store_mod.exists(home)
     _hermes_approvals(home, "smart")
     assert work.app_settings(home)["chat_approvals"] == "smart"
@@ -8788,7 +8796,7 @@ def test_a_queue_given_up_on_says_rejected_and_expired_ones_do_too(bots, hermes,
     store.request_add("work_close", coordinator=BOT_CHAT, chat=SIDE_CHAT, receipt="queued",
                       data={"ref": "W2"}, submission_id="conduit-plugin-request-old")
     monkeypatch.setattr(work, "_PROCESS_STARTED", __import__("time").time() + 1)
-    monkeypatch.setattr(work, "REQUEST_KEEP_S", 0.001)
+    monkeypatch.setattr(work, "REQUEST_KEEP_S", -1)  # any age: in memory it is under a millisecond old
     work._replay_requests(bots["hermes"], store)
     old = store.request_get("RQ2")
     assert old["status"] == "rejected" and old["receipt"] == "rejected" and "expired" in old["note"]
@@ -11570,3 +11578,28 @@ def test_handoff_idempotency_survives_the_tui_gateway_without_submission_ids(bot
     assert len([n for n in notes if n["chat"] == NAHIDA_CHAT]) == 1
     row = store_mod.Store(bots["hermes"]).handoff_get("H1")
     assert row["idem_key"] == "k:tui1" and row["status"] == "delivered"
+
+
+@pytest.mark.parametrize("how, control", [("add", "session_steer"), ("auto", "session_redirect")])
+def test_words_a_running_turn_didnt_take_go_in_the_form_of_their_own_turn(on, hermes, monkeypatch, how, control):
+    # A voice message (issue 5291): the words alone join a turn, its recording comes with them otherwise.
+    broker = sys.modules["conduit_push.work_broker"]
+    hermes.live(NAHIDA_CHAT, running=True)
+    refusal = {"status": "rejected"}
+    monkeypatch.setattr(hermes, control, lambda params: refusal)
+    submitted = lambda: [params["text"] for _, params, _ in hermes.named("prompt.submit")]  # noqa: E731
+
+    def send():
+        return broker.Broker(hermes.home).send(NAHIDA_CHAT, "", compose=lambda _runtime, running: ("words", how, "whole"))
+
+    assert send()[0] == "queued"
+    assert submitted() == ["whole"]
+    refusal.update(authority_epoch=3, delivered=False)
+    send()
+    assert submitted() == ["whole", "whole"]
+    # Refused after it may have been delivered: never sent a second time.
+    refusal.update(delivered=None)
+    with pytest.raises(broker.BrokerError) as error:
+        send()
+    assert error.value.uncertain and error.value.submitted
+    assert submitted() == ["whole", "whole"]

@@ -43,6 +43,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from . import hidden_silence
+
 logger = logging.getLogger(__name__)
 
 RPC_TIMEOUT_S = 30.0
@@ -422,6 +424,7 @@ class Broker:
                 told = True
             if yolo is not None:
                 self._set_yolo(runtime_id, yolo, self._dispatch)
+            hidden_silence.sent(stored or runtime_id, self.home)
             self._dispatch("prompt.submit", {"session_id": runtime_id, "text": prompt})
             stored = stored or self._stored_id(runtime_id)
             if not stored:
@@ -559,7 +562,9 @@ class Broker:
     def send(self, session_id: str, text: str, how: str = "auto",
              yolo: Optional[bool] = None,
              model_for: Optional[Callable[[dict], Optional[dict]]] = None,
-             model_set: Optional[Callable[[dict], None]] = None) -> tuple[str, str]:
+             model_set: Optional[Callable[[dict], None]] = None,
+             compose: Optional[Callable[[str, bool], tuple[str, str, str]]] = None,
+             submission_id: str = "", receipt: Optional[dict] = None) -> tuple[str, str]:
         """Words into a session: ``auto`` (running: redirect, idle: a new
         turn), ``add`` (steered into the running turn) or ``after`` (queued
         behind it). Returns (what Hermes did, the stored id at the tip):
@@ -570,7 +575,12 @@ class Broker:
         "reasoning_effort"}, each "" when Hermes didn't say) and names the
         one to put it on first, or None to leave it; ``model_set``
         hears that model once Hermes took it. A switch Hermes refuses leaves
-        the session's own model: the words still go."""
+        the session's own model: the words still go. ``compose``: hears the
+        runtime id and whether a turn runs just before the words go, and
+        answers the (text, how) to send in place of the ones given, and the
+        text for a turn of its own, when the running one doesn't take them.
+        ``submission_id``: as ``wake_admission``'s. ``receipt``: filled with
+        what Hermes answered the words' own turn (its ``admission_id``)."""
         runtime_id, tip, held, running, opened = self._open(session_id)
         call = self._unbound if held else self._dispatch
         if yolo is not None:
@@ -581,8 +591,12 @@ class Broker:
         if model_for is not None and not running:
             # Only for words that start a turn: a running one keeps the model it runs on.
             self._follow_model(call, runtime_id, opened, model_for, model_set)
+        hidden_silence.sent(tip, self.home)
+        alone = text
+        if compose is not None:
+            text, how, alone = compose(runtime_id, bool(running))
         try:
-            return self._send_words(call, runtime_id, tip, text, how, running)
+            return self._send_words(call, runtime_id, tip, text, how, running, alone, submission_id, receipt)
         except BrokerError as error:
             # Only now did the words go out: a timeout from here on may
             # still have them queued, unlike one while reopening (issue 2522).
@@ -590,32 +604,54 @@ class Broker:
             raise
 
     def _send_words(self, call: Callable[..., dict], runtime_id: str, tip: str, text: str, how: str,
-                    running: bool) -> tuple[str, str]:
+                    running: bool, alone: str, submission_id: str = "",
+                    receipt: Optional[dict] = None) -> tuple[str, str]:
+        def own_turn() -> tuple[str, str]:
+            submit = {"session_id": runtime_id, "text": alone, "queued": True}
+            if submission_id and on_authority(self.api):
+                submit["submission_id"] = submission_id  # an authority-only key (wake_admission)
+            answer = call("prompt.submit", submit)
+            if receipt is not None:
+                receipt.update(answer)
+            return ("started" if answer.get("status") in RUNNING_NOW else "queued"), tip
+
         if how == "after" or (running and how not in ("auto", "add")):
-            status = call("prompt.submit", {"session_id": runtime_id, "text": text, "queued": True}).get("status")
-            return ("started" if status in RUNNING_NOW else "queued"), tip
+            return own_turn()
         if running and how == "add":
             try:
-                status = call("session.steer", {"session_id": runtime_id, "text": text}).get("status")
-                if str(status or "").lower() != "rejected":
+                answer = call("session.steer", {"session_id": runtime_id, "text": text})
+                if str(answer.get("status") or "").lower() != "rejected":
                     return "steered", tip
+                self._check_undelivered(answer)
             except BrokerError as error:
                 if not error.unsupported:
                     raise
             # Couldn't add it to the turn: it goes after it, never redirecting it.
-            status = call("prompt.submit", {"session_id": runtime_id, "text": text, "queued": True}).get("status")
-            return ("started" if status in RUNNING_NOW else "queued"), tip
+            return own_turn()
         if running:
             try:
-                status = str(call("session.redirect", {"session_id": runtime_id, "text": text}).get("status") or "")
+                answer = call("session.redirect", {"session_id": runtime_id, "text": text})
+                status = str(answer.get("status") or "")
+                if status == "rejected":
+                    self._check_undelivered(answer)
             except BrokerError as error:
                 if not error.unsupported:
                     raise
                 status = ""
             if status in ("redirected", "queued"):
                 return status, tip
-        status = call("prompt.submit", {"session_id": runtime_id, "text": text, "queued": True}).get("status")
-        return ("started" if status in RUNNING_NOW else "queued"), tip
+        return own_turn()
+
+    @staticmethod
+    def _check_undelivered(answer: dict) -> None:
+        """Raises unless a rejected steer or redirect is known not to have
+        reached the turn. The authority can refuse one after delivering it,
+        and only its ``delivered: false`` rules that out; the TUI gateway's
+        refusal, which carries none of the authority's fields, never did
+        (as watch_jobs reads them)."""
+        if answer.get("delivered") is not False and (
+                "execution_generation" in answer or "authority_epoch" in answer or answer.get("delivered") is True):
+            raise BrokerError("Hermes couldn't say whether the running turn took the words", reason=OWNER_UNCONFIRMED)
 
     def end_bypass(self, session_id: str) -> None:
         """Turns a session's own approval bypass off between turns (the
@@ -710,6 +746,10 @@ class Broker:
         gateway's queue keeps this turn to across retries, as a request a
         call's chat passed on names it (notifier issue 1785); left out, the
         gateway mints a fresh one for each send."""
+        from . import work_runtime, work_store
+        if work_runtime.enabled(self.home):
+            work_runtime.log_route(work_store.Store(self.home),'wake-admission',
+                                   origin=sys._getframe(1).f_code.co_name,identity=work_runtime.token(text))
         authority = on_authority(self.api)
         methods = {"prompt.submit": None} if authority else self.api._methods
         found = None if authority else self.live(chat_id)

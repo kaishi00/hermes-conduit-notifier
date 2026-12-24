@@ -1,0 +1,207 @@
+"""A request from another bot that nobody is working on (Raiden's A63, 2026-12-22: queued as "next" in a workstream whose
+turn then ended). Its Bot Chat is woken for it once; if it still sits idle, the user is told, once. No model reads anything."""
+import json,logging,threading,time
+
+from . import work_runtime as rt, work_store
+
+log=logging.getLogger(__name__)
+IDLE_S=300    # idle this long before the bot is woken for it
+REPORTED_S=60  # its work has reported, and the bot said nothing back
+STUCK_S=900   # still idle this long after that before the user is told
+JOB_S=3600    # its own background job is still going: left alone this long at most
+AGAIN_S=60    # the Bot Chat is mid-turn: look again
+GIVEN='ask-work:';WOKE='ask-woke:';TOLD='ask-told:'
+_lock=threading.Lock()
+_timers={}  # home: (timer, when it fires)
+
+
+def given(store,ask,ref,since=0,more=False):
+    """Which workstream a request went to. A workstream's own row names only the latest. ``since``: the words that gave it went
+    out between then and now. ``more``: only a follow-up on it."""
+    if not ask or not rt.enabled(store.home):return
+    kept=json.loads(store.get_meta(GIVEN+ask) or '{}');now=time.time()
+    if kept.get('work')!=ref:kept={}
+    sent=(kept.get('sent') or [])+([[since,now]] if since else [])
+    store.set_meta(GIVEN+ask,json.dumps({'work':ref,'at':kept['at'] if more and kept else now,**({'sent':sent[-20:]} if sent else {})}))
+
+
+def asks(store):
+    return [w for w in store.list(active_only=True,limit=500) if w.kind=='ask_in' and not w.closed_at]
+
+
+def lane(store,ask):
+    kept=store.get_meta(GIVEN+ask.ref)
+    if kept:return store.get(json.loads(kept)['work'])
+    return next((w for w in store.list(include_closed=True,limit=500) if w.kind=='workstream' and (w.requested_by or {}).get('ask')==ask.ref),None)
+
+
+KNOWS=(" {lane} did the last request for {who}'s {ref}. More of the same job goes there too (work_send with ask set to {ask}), so nothing is "
+       "learned twice. A different job goes to the workstream that already knows it, or to a new one.")
+NEW=(" None of your open workstreams has done anything for {who}'s {ref} yet. If one already knows this very job, send it there; otherwise "
+     "start a new one (work_start with ask set to {ask}), also when it's the same kind of work or the same machine.")
+
+
+def knows(store,there,asked,theirs,needs,who):
+    """For the bot that hands out this request: which of its workstreams did this work's last one, or that none has. Every request
+    went into one chat (Raiden's W62, 93 in three days) until each step in it re-read half a million tokens."""
+    to=(asked.executor or {}).get('bot');lanes=[]
+    for old in store.asks_since('ask_out',0):  # newest first
+        if old.ref==asked.ref or (old.reply_to or {}).get('ref')!=needs.ref or (old.executor or {}).get('bot')!=to:continue
+        row=there.by_ask(old.ask_id,'ask_in');w=lane(there,row) if row else None
+        if w is not None:lanes.append(w);break
+    w=lanes[0] if lanes and not lanes[0].closed_at else None
+    return (KNOWS.format(lane=w.ref,who=who,ref=needs.ref,ask=theirs.ref) if w else NEW.format(who=who,ref=needs.ref,ask=theirs.ref))
+
+
+def left(store,work,but=''):
+    """Other open requests given to this workstream, for the report that it finished one of them."""
+    if not rt.enabled(store.home):return []
+    but=(but,) if isinstance(but,str) else but
+    lanes=[(a.ref,lane(store,a)) for a in asks(store) if a.ref not in but]
+    return [ref for ref,w in lanes if w and w.ref==work.ref]
+
+
+def moved_on(store,w,ask):
+    """Whether this workstream was given the request and then other work, which its last report is about."""
+    kept=lane(store,ask) if rt.enabled(store.home) else None
+    return bool(kept and kept.ref==w.ref and (w.requested_by or {}).get('ask')!=ask.ref)
+
+
+def busy(store,w):
+    return (w.status in ('starting','running','needs_you','ready') and not w.closed_at
+            or rt.state(store,w.ref) in ('working','waiting','recovering','needs_input') and not w.closed_at)
+
+
+def idle_since(store,ask):
+    """When work on it stopped; None while something is on it. That work's own turn end looks again."""
+    if any(r['kind']=='line_ask' and r['ref']==ask.ref for r in store.outbox_pending()):return time.time()  # its Bot Chat hasn't read it yet
+    w=lane(store,ask)
+    if w is None:
+        if any(busy(store,x) for x in store.list(active_only=True,limit=500) if x.kind=='workstream'):return None  # maybe on it
+        return ask.updated_at
+    if busy(store,w):return None
+    if any(w.ref in work_store.proposal_refs(p) for p in store.proposals_open()):return None  # waits on the user's answer
+    with store._db(write=False) as con:
+        sent=con.execute("SELECT max(created_at) FROM outbox WHERE ref=? AND kind IN ('send','user_send','answer')",(w.ref,)).fetchone()[0]
+    return max(w.updated_at,w.closed_at or 0,ask.updated_at,sent or 0)
+
+
+def on_job(store,w,ending=False):
+    """Whether a background job it started is still going, or its notice is on the way: Hermes wakes it for that. Asked of
+    the job itself: Raiden's W62 said so only in words, and was chased mid-run (2026-12-22). ``ending``: asked as its turn
+    ends, when a notice that turn itself answered is no longer on the way."""
+    if not w or w.closed_at or w.status in ('failed','interrupted','stopped'):return False
+    with store._db(write=False) as con:a=rt.get(con,w.ref)
+    for name,j in ((a or {}).get('jobs') or {}).items():
+        if j.get('seen'):continue
+        try:
+            if rt.inspect_job(store.home,a,name,j,finishing=ending)[1] in ('running','pending'):return True
+        except Exception:continue  # not provably going: the usual times apply
+    return False
+
+
+def unsaid(store,w):
+    """Since when it has waited on its own job without saying it waits (rt.yielded); None otherwise."""
+    if not w or w.closed_at:return None
+    with store._db(write=False) as con:a=rt.get(con,w.ref)
+    kept=(a or {}).get('unsaid') or {}
+    return kept['at'] if kept and a['state'] in ('waiting','recovering') and kept['turn']==a['turn']==w.turn_at else None
+
+
+def reportable(store,w):
+    """Whether its last words can go on as its report: its turn is over, and nothing it started for it is still going, or it
+    said it's done. Raiden was told W62 had "no report yet" while its finished one sat there (2026-12-22)."""
+    if not w or not w.last_result:return False
+    from . import work_tool as t
+    if w.status in t._REPORTED:return True
+    if w.status!='waiting' or rt.state(store,w.ref)!='blocked':return False
+    with store._db(write=False) as con:
+        a=rt.get(con,w.ref)
+        if a.get('intent')=='completed':return True
+        try:
+            if rt.pending_asks(con,a,waiting_home=store.home):return False
+        except ValueError:pass  # can't be told here: its bot, which reads it first, judges
+    return not on_job(store,w)
+
+
+def reported(store,ask,w):
+    """Whether the work it went to has ended a turn on it, with a report to answer from."""
+    if not reportable(store,w) or w.error or w.status in ('failed','interrupted','stopped'):return False
+    kept=store.get_meta(GIVEN+ask.ref)
+    return w.turn_at>=(json.loads(kept)['at'] if kept else ask.created_at) and (w.requested_by or {}).get('ask')==ask.ref
+
+
+def claim(store,key):
+    """Once per request, whichever copy of the plugin gets here first."""
+    with store._db() as con:
+        return con.execute('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)',(key,str(time.time()))).rowcount==1
+
+
+def check(home):
+    """Wakes or tells for what is due. Seconds until the next look, or None when nothing needs one."""
+    from . import work_tool as t, work_routes
+    store=work_store.Store(home)
+    if not rt.enabled(home) or not rt.coordinated(store) or store.policy()=='off':return None
+    open_=asks(store)
+    if not open_:return None
+    chat=t._bot_chat_of(home);now=time.time();waits=[]
+    if not chat:return None
+    if t._coordinator_busy(home,chat):return AGAIN_S
+    for ask in open_:
+        if store.get_meta(TOLD+ask.ref):continue
+        w=lane(store,ask);since=idle_since(store,ask);going=on_job(store,w)
+        if since is None and going:since=unsaid(store,w)
+        if since is None:continue
+        who=t._ask_bot(ask);woke=float(store.get_meta(WOKE+ask.ref) or 0);has=reported(store,ask,w)
+        if going and now-since<JOB_S:
+            waits.append(min(IDLE_S,JOB_S-(now-since)));continue
+        due=max(since,woke)+(STUCK_S if woke else REPORTED_S if has else IDLE_S)
+        if now<due:
+            waits.append(due-now);continue
+        if not woke:
+            waits.append(STUCK_S)
+            if not claim(store,WOKE+ask.ref):continue
+            where=f" {w.ref} had it and is idle now." if w else ""
+            how=f"work_send to {w.ref}" if w and not w.closed_at else "work_start"
+            rt.log_route(store,'ask-idle',ask=ask.ref,work=w.ref if w else '',idle=round(now-since))
+            if going:line=(f"- {ask.ref}: a background job {w.ref} started for {who}'s request has been going for over an hour. Look at it "
+                           f"(work_read {w.ref}); if {who} should know, say where it stands with work_reply and open.")
+            elif has:line=(f'- {ask.ref}: {w.ref} has reported on {who}\'s request, and {who} has had no answer. Send it now: work_reply '
+                         f'{{"ref": "{ask.ref}", "from": "{w.ref}"}} passes on its whole report. If the request isn\'t finished, '
+                         f'work_send {w.ref} what\'s left with ask={ask.ref}.')
+            else:line=(f"- {ask.ref}: {who}'s request is still open and nothing is working on it.{where} Start it now "
+                       f"({how} with ask={ask.ref}), or answer with work_reply saying what's in the way.")
+            t._queue_wake(home,chat,line,kind='ask',ref=ask.ref)
+        elif claim(store,TOLD+ask.ref):
+            rt.log_route(store,'ask-stuck',ask=ask.ref,work=w.ref if w else '',idle=round(now-since))
+            work_routes.alert(store,chat,'stuck:'+ask.ref+':'+str(ask.created_at),f'A request from {who} is stuck',
+                              f'{ask.ref} is open, but nothing is working on it.',anyway=True)
+    return max(1,min(waits)) if waits else None
+
+
+def watch(home,delay=None):
+    """Looks once, later. Armed by a request coming in, a workstream's turn ending and a restart: nothing polls between."""
+    if not rt.enabled(home):return
+    key=str(home)
+    def run():
+        with _lock:
+            if _timers.get(key,(None,))[0] is not timer:return
+            _timers.pop(key)
+        again=AGAIN_S
+        try:
+            from . import work_watch
+            with work_watch._profile_scope(home):again=check(home)
+        except Exception:log.warning('conduit_push: the open request check failed',exc_info=True)
+        if again is not None:watch(home,again)
+    with _lock:
+        wait=REPORTED_S+5 if delay is None else max(1,delay);at=time.monotonic()+wait
+        if rt._stopped or key in _timers and _timers[key][1]<=at:return  # one look covers every open request
+        old=_timers.pop(key,None)
+        if old:old[0].cancel()
+        timer=threading.Timer(wait,run)
+        timer.daemon=True;_timers[key]=(timer,at);timer.start()
+
+
+def cancel():
+    with _lock:
+        while _timers:_timers.popitem()[1][0].cancel()

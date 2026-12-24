@@ -103,6 +103,8 @@ they run:
                           boards Hermes Desktop draws
     capabilities          Capabilities: the features this plugin serves, as
                           Conduit reads them
+    plugin_channel        Which plugin versions this Hermes installs: the one
+                          that came with the person's Conduit, or every one
     self_update           Self restart and self update
     bot_plugin            A bot's Conduit plugin: whether a profile has it on,
                           and turning it on there
@@ -143,6 +145,8 @@ they run:
     dictation             Dictation words: the names, terms and corrections
                           speech to text and Conduit's calls expect, one list
                           per Hermes
+    voice_messages        Voice messages handed over as one upload: written out
+                          by Hermes' speech to text, then sent into their chat
     project_pins          The project pinboard: notes, files and links pinned
                           to a project's folder, for every chat working in it
 

@@ -12,7 +12,8 @@ name: Release
 # together go out as one version and a run that finds none does nothing. Its
 # own commit pushes with GITHUB_TOKEN, which starts no workflow, so it never
 # runs itself again. Conduit reads plugin.yaml and CHANGELOG.md from main, so
-# the version shows there within a minute of the merge.
+# the version shows there within a minute of the merge. Every version is also
+# tagged (v0.340.0), so a host can install that one and stay on it.
 
 on:
   push:
@@ -54,7 +55,9 @@ jobs:
             fi
             git add -A plugin.yaml dashboard/manifest.json CHANGELOG.md changes
             git commit --quiet -m "Plugin $version"
-            if git push --quiet origin HEAD:main; then
+            # Its tag goes with it, or neither does: a host on Stable versions only
+            # follows a version by its tag (dashboard/api/plugin_channel.py).
+            if git push --quiet --atomic origin HEAD:main "HEAD:refs/tags/v$version"; then
               echo "- released plugin \`$version\`" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi

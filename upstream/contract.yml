@@ -151,6 +151,10 @@ notes:
     guest_voice transcribes a guest's voice message the guest's device sent no words for, with
     speech.transcription.transcriber.transcribe_audio (an older Hermes: tools.transcription_tools); a result
     without success, or no transcriber, sends the message marked as not made out, with its audio attached.
+  voice messages: >-
+    POST /voice-messages writes a recording's words out with speech.voice.mode.transcribe_recording (what
+    Hermes' own voice upload uses; an older Hermes: guest_voice's transcriber above). Without it, or when it
+    makes nothing of the recording, the message still goes, marked as having no transcript, with its audio.
   bot picture revisions: >-
     bot_pictures stats each named profile's assets/avatar.png, .jpg, .webp (profiles.set_asset's files, in
     the order profiles.get_asset reads them; the home from hermes_cli.profiles.get_profile_dir) into GET
@@ -572,6 +576,17 @@ notes:
     local_backend_active,
     create_subagent_worktree and finalize_subagent_worktree (prune=False to look, prune=True only
     for an empty one). Without them work_start refuses worktree=true and starts nothing.
+  bot workstreams that say how they end: >-
+    The new way of working (Edit Bot > Work, off unless turned on; feature map: "Bot workstreams"). work_runtime
+    keeps a workstream's wait on its own background job and, when Hermes' notice of that job never arrives,
+    asks the gateway to send it again: gateway.run_notifications.completion_event_scope_or_refuse for the
+    chat's own scope, gateway.session_authorities.active_authority to check it is this bot's,
+    gateway.session_finite.held_for_finite_turn to leave one a turn already holds, and
+    agent.completion_notices.rendering.format_process_notification for Hermes' own words. Without any of them
+    nothing is sent again: the Bot Chat is told the job needs checking. work_decision asks the bot's
+    conduit_work_watch helper which workstreams should hear about a finding, with
+    agent.auxiliary_client._resolve_task_provider_model and resolve_provider_client for a model picked from
+    Hermes' providers; without them that model is reported as unavailable and nothing is passed on by itself.
   bot screen hold: >-
     screen_lock.py reads tools.bot_desktop.placement.resolve() and runtime.published_env() to tell a
     bot's own Bot Screen from the host's real desktop (feature map: "Bot Screen"). Both optional: without
@@ -1006,9 +1021,12 @@ imports:
   agent:
     optional: ["background_review"]
   agent.auxiliary_client:
+    required: ["_resolve_task_provider_model", "resolve_provider_client"]
     optional: ["scoped_runtime_main"]
   agent.background_review:
     optional: ["_digest_history", "_record_review_usage_to_parent", "_snapshot_review_usage", "build_cache_parity_fork", "finish_background_review_run"]
+  agent.completion_notices.rendering:
+    required: ["format_process_notification"]
   agent.delegation_context:
     optional: ["is_delegated_child_context"]
   agent.memory_manager:
@@ -1057,9 +1075,14 @@ imports:
     optional: ["is_autonomous_silence_response", "is_intentional_silence_response", "strip_trailing_silence_marker"]
   gateway.restart:
     optional: ["DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT", "parse_restart_after_turn_timeout"]
+  gateway.run_notifications:
+    required: ["completion_event_scope_or_refuse"]
+  gateway.session_authorities:
+    required: ["active_authority"]
   gateway.session_controls:
     required: ["AuthorityConnection"]
   gateway.session_finite:
+    required: ["held_for_finite_turn"]
     optional: ["finite_turn_required"]
   gateway.session_policy:
     optional: ["SURFACES"]
@@ -1166,6 +1189,8 @@ imports:
     optional: ["LIVE_PERSONA", "VOICE_LIVE_TURN_NOTE"]
   speech.voice.live_policy:
     optional: ["VOICE_LIVE_TURN_NOTE"]
+  speech.voice.mode:
+    optional: ["transcribe_recording"]
   sqlite_support:
     optional: ["apply_wal_with_fallback"]
   tools:
@@ -1233,6 +1258,7 @@ module_paths:
   - agent
   - agent/auxiliary_client
   - agent/background_review
+  - agent/completion_notices/rendering
   - agent/delegation_context
   - agent/memory_manager
   - agent/memory_provider
@@ -1257,6 +1283,8 @@ module_paths:
   - gateway/platforms/base
   - gateway/response_filters
   - gateway/restart
+  - gateway/run_notifications
+  - gateway/session_authorities
   - gateway/session_controls
   - gateway/session_finite
   - gateway/session_policy
@@ -1309,6 +1337,7 @@ module_paths:
   - speech/voice
   - speech/voice/live
   - speech/voice/live_policy
+  - speech/voice/mode
   - sqlite_support
   - tools
   - tools/approval
@@ -1580,6 +1609,7 @@ routes:
   - DELETE /rooms/sessions
   - GET /rooms/setup
   - POST /rooms/setup
+  - POST /self/channel
   - GET /self/gateway-work
   - POST /self/gateway-work/restart-now
   - POST /self/restart
@@ -1639,6 +1669,8 @@ routes:
   - POST /turn-surface
   - POST /turn-surface/discard
   - GET /voice-context
+  - POST /voice-messages
+  - GET /voice-messages/{message_id}
   - GET /voice-tools
   - POST /voice-tools/call
   - POST /voice-tools/read
@@ -1675,4 +1707,5 @@ routes:
   - POST /workstreams/call-ended
   - GET /workstreams/settings
   - POST /workstreams/settings
+  - POST /workstreams/test-model
   - POST /workstreams/{ref}/{action}

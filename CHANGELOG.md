@@ -15,6 +15,56 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.341.1 (2026-12-24)
+
+### Fixes
+
+- Conduit for Android on Direct Connection no longer loses replies and
+  scheduled reports when the phone is offline for more than about ten
+  minutes: when it's back, within a day, it hears of the newest one in each
+  chat.
+- Memory plugins could mistake a workstream report or another bot's note for your own words. Plugins that read the author when saving a completed turn can now tell them apart.
+
+## 0.341.0 (2026-12-24)
+
+### New and improved
+
+- A new way for bots to work, in beta and off unless you or a TestFlight Conduit turn it on: you talk to each workstream directly, workstreams tell each other what matters, and results come to the Bot Chat without being retold. Each bot has its own switch in Edit Bot > Work, in a Conduit that has it.
+- With it on, you choose the model that decides which workstreams should hear about a finding, and can test it. When that model fails, work carries on without it.
+
+## 0.340.1 (2026-12-23)
+
+### Fixes
+
+- A plugin checkout on a branch of your own keeps following what it followed when Conduit asks its Hermes to stay on stable versions.
+
+## 0.340.0 (2026-12-23)
+
+### Fixes
+
+- A chart in a card no longer stops updating over an empty slot among the labels
+  its code works out.
+- Text a card's code works out is no longer cut early, or through an emoji, when
+  it holds many emoji.
+- A Conduit too old for interactive cards no longer shows a table's bare headings
+  where the card's code would have brought its rows.
+
+### New and improved
+
+- A voice message Hermes writes out can go as one upload: Conduit hands Hermes the recording and is done, and Hermes writes out the words and sends the message, even with the phone locked. Needs a Conduit that asks for it.
+- Stable versions only now decides what your Hermes installs, not just what Conduit tells you about: with a Conduit that supports it, the plugin stays on the version that came with your app until the app updates, and Hermes' nightly update leaves it there. Every new version keeps updating as before.
+
+## 0.339.3 (2026-12-23)
+
+### Fixes
+
+- A chart in a card no longer stands still when its code works out only the
+  first of several series, such as actuals beside a fixed target.
+- A chart no longer shows new labels over old values when only its labels
+  could be worked out.
+- A table in a card no longer stops updating over an empty cell or a long
+  one, and one whose rows nothing can bring no longer shows as bare headings.
+
 ## 0.339.2 (2026-12-23)
 
 ### Fixes

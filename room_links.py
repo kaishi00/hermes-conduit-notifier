@@ -1418,7 +1418,8 @@ def _behind(link: dict[str, Any], now: int) -> Optional[str]:
 def _hello_body() -> dict[str, Any]:
     from . import events  # noqa: PLC0415 - plugin.yaml's version, read once there
 
-    return {"v": VERSION, "plugin": events.PLUGIN_VERSION, "kinds": sorted({*HANDLERS, OWN})[:MAX_HELLO_KINDS]}
+    # A private build's suffix (0.327.1-mine.3) isn't a version the other side takes: it would drop the whole hello.
+    return {"v": VERSION, "plugin": events.PLUGIN_VERSION.partition("-")[0], "kinds": sorted({*HANDLERS, OWN})[:MAX_HELLO_KINDS]}
 
 
 def _peer_from(body: Any) -> Optional[dict[str, Any]]:

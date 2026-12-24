@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import urllib.request
 
 import pytest
@@ -34,6 +35,13 @@ for _name in ("hermes_constants", "tools.clarify_tool", "hermes_cli.urllib_secur
         except ImportError:  # no Hermes here: the test modules' stand-ins
             pass
 del _name
+# One stand-in for every file, with a home that's there: else the first file collected decides it for all the others, and
+# one of those names a home that can't exist, where no approval can be told from a guest's.
+if "hermes_constants" not in sys.modules:
+    _constants = types.ModuleType("hermes_constants")
+    _constants.get_hermes_home = lambda: pathlib.Path(os.environ["HERMES_HOME"])
+    sys.modules["hermes_constants"] = _constants
+    del _constants
 # A home that can't be made, even by root: under a file. Tests of a Hermes
 # home that isn't there use it (a path at / would be made by a root run).
 _no_home_parent = os.path.join(os.environ["HERMES_HOME"], "not-a-folder")
@@ -56,6 +64,82 @@ def _no_host_managed_plugin(monkeypatch):
     # /capabilities answers and refuses /self/update. Tests run unmanaged
     # unless one sets it, even on a host that exports it.
     monkeypatch.delenv("CONDUIT_PUSH_MANAGED", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _plugin_functions_where_the_work_tools_look(request, monkeypatch):
+    if request.module.__name__.endswith("test_explicit_progress_only"):
+        return  # it watches the plugin's own reads, and lending them would show it a push's threading too
+    # The work tools import these from the package they're in. Tests load them in a bare
+    # stand-in package beside the plugin itself, so it's lent the plugin's own.
+    root = pathlib.Path(__file__).resolve().parent.parent
+    own = next((m for m in list(sys.modules.values()) if getattr(m, "__file__", None) == str(root / "__init__.py")
+                and hasattr(m, "_guest_sandbox")), None)
+    package = sys.modules.get("conduit_push")
+    for name in ("_guest_sandbox", "_compaction_ancestors"):
+        if own is not None and package is not None and not hasattr(package, name):
+            monkeypatch.setattr(package, name, lambda *a, _name=name, **k: getattr(own, _name)(*a, **k), raising=False)
+
+
+# How work runs when nobody chose otherwise (work_passive.DEFAULT). Every other test runs the new way, as a bot of a
+# TestFlight Conduit does. Whole modules, then single tests.
+_EARLIER = {
+    "test_work_rejoin": None,
+    "test_work_event_wait": None,
+    "test_worker_ask": None,
+    "test_answer_receipts": None,
+    "test_work_evidence": None,
+    "test_work_decisions": None,
+    "test_work_replay": None,
+    "test_work_watch": None,
+    "test_work": {
+        "test_a_calls_job_continued_after_its_session_compacted_is_still_followed",
+        "test_a_calls_job_with_no_coordinator_is_answered_as_any_chat",
+        "test_a_compacted_workstream_is_followed_to_its_new_id",
+        "test_a_new_turn_with_no_id_starts_unmarked",
+        "test_a_reply_that_says_on_it_over_old_work_from_a_turn_with_no_call_wakes_the_bot_chat",
+        "test_a_reply_the_check_couldnt_read_skips_waking_the_bot_chat",
+        "test_a_reply_the_check_reads_as_a_pointer_wakes_nothing",
+        "test_a_turn_that_only_listed_or_read_its_work_is_still_checked",
+        "test_a_work_call_that_was_refused_doesnt_count_as_acting",
+        "test_a_workstream_asking_another_bot_is_told_to_ask_its_coordinator",
+        "test_a_workstream_reads_the_bots_other_workstreams_and_changes_none",
+        "test_repeated_unread_reply_checks_never_wake_the_bot_chat_until_a_true_claim",
+        "test_the_check_reads_in_the_turns_context",
+        "test_the_note_says_what_each_workstream_covers",
+        "test_the_settings_read_as_edit_bot_shows_them",
+        "test_work_sent_on_for_an_ask_reports_to_that_bot",
+    },
+    "test_work_coord": {
+        "test_a_new_workstream_is_told_what_to_report_and_the_brief_keeps_its_shape",
+        "test_a_question_is_answered_in_the_users_own_words_past_its_choices",
+        "test_a_question_is_answered_with_a_tap_and_a_yes_is_the_users_turn",
+        "test_a_report_said_again_is_taken_and_kept_once",
+        "test_a_report_that_isnt_text_is_refused_and_the_checklist_kept",
+        "test_a_report_with_a_wrong_part_keeps_none_of_it_and_says_so",
+        "test_a_setting_changed_back_is_told_whole_again",
+        "test_a_work_update_looks_at_other_work_first_and_may_stay_silent",
+        "test_a_workstream_left_alone_hears_nothing_the_user_didnt_start",
+        "test_another_chat_asks_with_choices_and_the_tapped_answer_goes_back_there",
+        "test_coordination_off_is_the_bot_chat_as_it_was",
+        "test_going_ahead_under_auto_and_a_no_to_it_is_told",
+        "test_the_coordination_rules_are_named_once_the_bot_chat_holds_them",
+        "test_the_note_says_how_the_user_set_coordination",
+        "test_the_routing_rules_are_named_once_the_bot_chat_holds_them",
+        "test_what_a_worker_found_relies_on_and_changed_is_on_the_board",
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def _earlier_way_of_working(request, monkeypatch):
+    module = request.module.__name__.rsplit(".", 1)[-1]
+    if module == "test_work_switch":  # it is about who chose what, from nothing chosen
+        return
+    earlier = module in _EARLIER and (_EARLIER[module] is None or request.node.originalname in _EARLIER[module])
+    for passive in {id(m): m for name, m in list(sys.modules.items()) if name.endswith("work_passive") and m is not None}.values():
+        monkeypatch.setattr(passive, "DEFAULT", not earlier)
+        monkeypatch.setattr(passive, "PARTS", not earlier)
 
 
 # The plugin's guards on Hermes' own modules. Without Hermes they patch the

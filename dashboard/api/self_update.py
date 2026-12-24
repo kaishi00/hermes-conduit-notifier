@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException, Request, Response
 
-from . import capabilities, chats, core, desktop_views
+from . import capabilities, chats, core, desktop_views, plugin_channel
 
 logger = core.logger
 router = core.router
@@ -1269,12 +1269,13 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
 
 
 def start_self_update(profile: Optional[str], schedule: Callable[[float, Callable[[], None]], Any], *,
-                      force: bool = False,
+                      force: bool = False, version: Optional[str] = None,
                       path: Optional[Path] = None,
                       steps: Optional[Tuple[Callable[[], Dict[str, Any]], Callable[..., int]]] = None,
                       homes: Optional[Callable[[], List[Path]]] = None,
                       notify: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
-    """Starts the update on the host, or returns the one still under way."""
+    """Starts the update on the host, or returns the one still under way. ``version``: the
+    plugin version to go up to; without one, the newest."""
     global _self_update_thread, _self_update_job
     # A host that manages the plugin pulls nothing from here. When the copy it put on disk
     # waits for its restarts, the job runs only those (the gateway's, with its drain and its
@@ -1295,6 +1296,12 @@ def start_self_update(profile: Optional[str], schedule: Callable[[float, Callabl
     if managed:
         def pull() -> Dict[str, Any]:
             return {"ok": True}
+    else:
+        hermes_pull = pull
+
+        def pull() -> Dict[str, Any]:
+            with plugin_channel.updating_to(version) as refused:
+                return {"ok": False, "error": refused} if refused else hermes_pull()
     path = path or _self_update_path()
     with _self_update_lock:
         if _self_update_thread is not None and _self_update_thread.is_alive():
@@ -1679,7 +1686,7 @@ def _owner_only(request: Request, what: str) -> None:
 
 @router.post("/self/update")
 async def post_self_update(request: Request, response: Response, profile: Optional[str] = None,
-                           force: bool = False) -> Dict[str, Any]:
+                           force: bool = False, version: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     _owner_only(request, "Plugin updates")
     loop = asyncio.get_running_loop()
@@ -1694,7 +1701,10 @@ async def post_self_update(request: Request, response: Response, profile: Option
         # so nobody hears how it ended). Conduit names the profile as ?conduit_profile= and the
         # update runs here, whole, telling that profile (core.CONDUIT_PROFILE_PARAM).
         profile = await core._conduit_route_profile(request, profile)
-        return {"ok": True, "job": await asyncio.to_thread(start_self_update, profile, schedule, force=force)}
+        if version is not None:
+            version = plugin_channel.checked(version)
+        return {"ok": True, "job": await asyncio.to_thread(
+            start_self_update, profile, schedule, force=force, **({"version": version} if version else {}))}
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
     except HTTPException:

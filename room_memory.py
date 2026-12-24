@@ -51,6 +51,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import importlib.util
+import inspect
 import json
 import logging
 import re
@@ -121,6 +122,9 @@ _unread_count = 0
 # Whether a session is a Private guest's (home, session id) -> bool, from the
 # plugin's __init__; None: no guests (this module loaded on its own).
 private_guest: Optional[Callable[[Any, str], bool]] = None
+# The sessions a chat continues through compaction, nearest first ((session
+# id, home=) -> ids), from the plugin's __init__; None: this one alone.
+compaction_ancestors: Optional[Callable[..., list[str]]] = None
 _pulse_unread_count = 0
 
 
@@ -496,23 +500,178 @@ def _first(args: tuple, kwargs: dict, name: str) -> Any:
 
 
 def _replace_messages(self: Any, args: tuple, kwargs: dict, name: str = "messages") -> Optional[tuple]:
-    """The call's arguments with Pulse's turns left out of its messages (and
-    the same for ``evidence_messages``), or None when nothing is left of them."""
+    """The call's arguments with Pulse's turns and Conduit's work updates left
+    out of its messages (and the same for ``evidence_messages``), or None when
+    nothing is left of them."""
     home = _home(self)
     messages = _first(args, kwargs, name)
-    kept = without_pulse(home, messages)
+    evidence = kwargs.get("evidence_messages")
+    wakes = _wakes(self) if _has_work(messages) or _has_work(evidence) else {}
+    kept = without_work(without_pulse(home, messages), wakes)
     if kept is not messages and not any(isinstance(row, dict) and row.get("role") != "system" for row in kept):
         return None  # nothing but the system prompt is left
     if name in kwargs:
         kwargs = {**kwargs, name: kept}
     elif args:
         args = (kept, *args[1:])
-    if isinstance(kwargs.get("evidence_messages"), list):
-        kwargs = {**kwargs, "evidence_messages": without_pulse(home, kwargs["evidence_messages"])}
+    if isinstance(evidence, list):
+        kwargs = {**kwargs, "evidence_messages": without_work(without_pulse(home, evidence), wakes)}
+    return args, kwargs
+
+
+# How every work update Conduit sends a Bot Chat begins (work_tool's WAKE_HEAD, CHECK_HEAD and ASK_WAKE,
+# work_coord's ANSWER_HEAD): what a message is looked at for before the registry is read.
+WORK_PREFIX = "Work update from "
+MAX_WAKES = 1000
+# How Hermes labels a queued batch that finished background work rode along with.
+_BATCH_HEAD = "[User message]\n"
+_BATCH_NOTES = "\n\n[Internal notification, not user input]\n"
+
+
+def _wakes(manager: Any, session_id: Any = "") -> dict[str, int]:
+    """The work updates Conduit sent this chat, each with how much of its
+    start is the user's own answer to a card. One of unknown length (an older
+    row) isn't listed. Sent counts, accepted or not: a send can time out but
+    still run. The chat's earlier sessions count, as an update can be sent to
+    the id a compaction left behind; a new chat's don't."""
+    home = getattr(manager, HOME, None)
+    sessions = [value for value in getattr(manager, SESSION, ()) if value]
+    if not home or not sessions or (session_id and session_id not in sessions):
+        return {}
+    chats = list(dict.fromkeys(sessions))
+    if compaction_ancestors is not None:
+        try:
+            chats = list(dict.fromkeys((*chats, *compaction_ancestors(sessions[-1], home=home))))
+        except Exception as error:  # noqa: BLE001 - this session's own updates all the same
+            logger.debug("conduit_push: couldn't follow a chat's compactions for memory (%s)", type(error).__name__)
+    found: dict[str, int] = {}
+    try:
+        path = Path(home) / "conduit" / "workstreams.db"
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.25)
+        try:
+            rows = conn.execute("SELECT text, wake_answer_chars FROM outbox WHERE ref = '' AND kind = 'wake' "
+                                f"AND target IN ({','.join('?' * len(chats))}) ORDER BY created_at DESC LIMIT ?",
+                                (*chats, MAX_WAKES)).fetchall()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+        # Includes older registries. Never log the message or the profile path.
+        logger.debug("conduit_push: can't check a Work wake for memory (%s)", type(error).__name__)
+        return {}
+    seen: set[str] = set()
+    for text, count in rows:
+        if text and text not in seen:
+            seen.add(text)  # the newest send of the same words decides
+            if type(count) is int and 0 <= count <= len(text):
+                found[text] = count
+    return dict(sorted(found.items(), key=lambda wake: -len(wake[0])))
+
+
+def _persons_part(text: str, wakes: dict[str, int], hidden: bool) -> Optional[str]:
+    """What the person wrote in a message Conduit's updates are in: "" when
+    it's all Conduit's, None when no update is in it. Hermes runs queued
+    messages as one, joined by blank lines, so an update is looked for as a
+    whole block. A message that is one update alone counts only when it was
+    sent hidden: shown, someone pasted it."""
+    if WORK_PREFIX not in text or (text in wakes and not hidden):
+        return None
+    rest, found = text, False
+    for wake, count in wakes.items():
+        at = rest.find(wake)
+        while at >= 0:
+            end = at + len(wake)
+            if (at == 0 or rest[at - 1] == "\n") and (end == len(rest) or rest.startswith("\n\n", end)):
+                rest, found = rest[:at] + wake[:count] + rest[end:], True
+                at = rest.find(wake, at + count)
+            else:
+                at = rest.find(wake, at + 1)
+    if not found:
+        return None
+    if rest.startswith(_BATCH_HEAD):
+        rest = rest[len(_BATCH_HEAD):].partition(_BATCH_NOTES)[0]
+    return rest.strip()
+
+
+def _persons_row(row: Any, wakes: dict[str, int]) -> Any:
+    """``row`` with only the person's words, None when none are theirs."""
+    if not isinstance(row, dict) or row.get("role") != "user" or not isinstance(row.get("content"), str):
+        return row
+    mine = _persons_part(row["content"], wakes, row.get("display_kind") == "hidden")
+    if mine is None:
+        return row
+    # api_content can carry the entire original prompt, reports included.
+    return {**{key: value for key, value in row.items() if key != "api_content"}, "content": mine} if mine else None
+
+
+def _has_work(rows: Any) -> bool:
+    return isinstance(rows, list) and any(
+        isinstance(row, dict) and row.get("role") == "user" and isinstance(row.get("content"), str)
+        and WORK_PREFIX in row["content"] for row in rows)
+
+
+def without_work(rows: Any, wakes: dict[str, int]) -> Any:
+    """``rows`` with Conduit's work updates left out of the user's messages.
+    The list itself when none is in it."""
+    if not wakes or not _has_work(rows):
+        return rows
+    return [kept for row in rows if (kept := _persons_row(row, wakes)) is not None]
+
+
+def _work_sync(manager: Any, args: tuple, kwargs: dict, accepts_author: bool) -> tuple:
+    """Give only the memory provider a bot author, never Hermes' bot-chain guard.
+    sync_turn has one author. For a mixed turn keep the person's part alone
+    in both the plain input and the transcript copy, including later steers.
+    Updates in earlier turns stay out too: a provider can read the whole chat.
+    """
+    text = _first(args, kwargs, "user_content")
+    rows = kwargs["messages"]
+    if not _has_work(rows):
+        return args, kwargs
+    wakes = _wakes(manager, kwargs.get("session_id"))
+    if not wakes:
+        return args, kwargs
+    at, steers = None, []
+    for i in reversed(range(len(rows))):
+        row = rows[i]
+        if not isinstance(row, dict) or row.get("role") != "user":
+            continue
+        if row.get("display_kind") == "steer" and isinstance(row.get("content"), str):
+            steers.append(row["content"])
+            continue
+        if row.get("content") == text:
+            at = i
+        break
+    if at is None:
+        kwargs["messages"] = without_work(rows, wakes)
+        return args, kwargs
+    row, before, after = rows[at], without_work(rows[:at], wakes), rows[at + 1:]
+    kwargs["messages"] = [*before, row, *after]
+    author = kwargs.get("turn_author")
+    if author is not None and (not isinstance(author, dict) or author.get("is_bot")):
+        return args, kwargs
+    mine = _persons_part(text, wakes, row.get("display_kind") == "hidden") if isinstance(text, str) else None
+    if mine is None:
+        return args, kwargs
+    if not mine and not steers:
+        if accepts_author:
+            kwargs["turn_author"] = {"id": "conduit:work", "name": "Conduit", "is_bot": True}
+        return args, kwargs
+    kept = _persons_row(row, wakes)
+    kwargs["messages"] = [*before, *([kept] if kept is not None else []), *after]
+    human = "\n".join(([mine] if mine else []) + steers[::-1])
+    if "user_content" in kwargs:
+        kwargs["user_content"] = human
+    else:
+        args = (human, *args[1:])
     return args, kwargs
 
 
 def _sync_all(original: Callable[..., Any]) -> Callable[..., Any]:
+    try:
+        accepts_author = "turn_author" in inspect.signature(original).parameters
+    except (TypeError, ValueError):
+        accepts_author = False
+
     def sync_all(self: Any, *args: Any, **kwargs: Any) -> Any:
         if _in_room(self, kwargs.get("session_id")) or _private_guest(self, kwargs.get("session_id")) \
                 or _pulse_ask(self, _first(args, kwargs, "user_content")):
@@ -521,6 +680,7 @@ def _sync_all(original: Callable[..., Any]) -> Callable[..., Any]:
             # A turn of the user's own in the Pulse chat: Pulse's earlier turns
             # stay out. Hermes' sync_all takes messages by keyword only.
             kwargs = {**kwargs, "messages": without_pulse(_home(self), kwargs["messages"])}
+            args, kwargs = _work_sync(self, args, kwargs, accepts_author)
         return original(self, *args, **kwargs)
     return _guard(original, sync_all)
 

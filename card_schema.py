@@ -1166,8 +1166,11 @@ def _without_binds(card: dict[str, Any], notes: list[str] | None = None, path: s
     if "actions" in card:
         card["actions"] = [unbound(button) for button in card["actions"]]
     if "sections" in card:
-        card["sections"] = [{**section, "items": [unbound(element) for element in section["items"]]}
-                            for section in card["sections"]]
+        # A table with no rows stood only for the ones its bind would bring.
+        card["sections"] = pruned_sections([
+            {**section, "items": [unbound(element) for element in section["items"]
+                                  if element["kind"] != "table" or element["table"]["rows"]]}
+            for section in card["sections"]])
     _note(notes, f"{path}: bind needs state or code on the card, left out")
     return card
 
@@ -1182,7 +1185,8 @@ def without_code(card: dict[str, Any], keep_layout: bool = False) -> dict[str, A
     card = {key: value for key, value in card.items() if key not in ("state", "code")}
 
     def plain(element: dict[str, Any]) -> dict[str, Any] | None:
-        if element.get("action") == "run":
+        # A table with no rows stood only for the ones its bind would bring.
+        if element.get("action") == "run" or (element.get("kind") == "table" and not element["table"]["rows"]):
             return None
         element = {key: value for key, value in element.items() if key not in ("bind", "on")}
         if element.get("input") in CODE_INPUTS:

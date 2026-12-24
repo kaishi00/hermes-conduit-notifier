@@ -1,0 +1,236 @@
+"""What happens to a workstream's assignment when something around it goes wrong or moves: a stop Hermes refuses, a chat condensed
+into a new session, a report that went the ordinary way, a read that failed halfway."""
+import json
+import sqlite3
+import time
+from importlib import import_module
+from types import SimpleNamespace as NS
+
+import pytest
+from test_assignment_runtime import (runtime,on,home,hermes,bots,work,rt,assign,launch,end,admit,call,snapshot,submitted_to,
+                                     WORKER,BOT_CHAT)
+from test_conversation import alerts,turn
+from test_direct_work import owner_turn,says,settle
+from test_own_questions import open_here,ran_out,sent
+from test_semantic_routes import desk,model,pairs,picked,routes,FACT
+from test_split import chat,split,wrapped,WANT
+from test_two_bots import wakes
+
+JOB='proc_5d0c1f7a92be'
+cells=import_module(work.__package__+'.work_cells')
+prereqs=import_module(work.__package__+'.work_prereqs')
+watch=work.work_watch
+
+
+def filed(on,ref='W1'):
+    """Its verified result went to the Bot Chat and the row was put away."""
+    with on._db() as con:
+        a=rt.get(con,ref);a['item']='result-x';rt.save(con,a,'completed','result-pending')
+        con.execute("UPDATE work SET status='done',closed_at=? WHERE ref=?",(time.time(),ref))
+
+
+# A stop Hermes refuses
+
+def refuse(monkeypatch):
+    def stop(*_):raise work.work_broker.BrokerError('busy elsewhere')
+    monkeypatch.setattr(work.work_broker.Broker,'stop',stop)
+
+
+def test_a_refused_stop_leaves_running_work_able_to_finish(runtime,on,hermes,monkeypatch):
+    assign(on,hermes);refuse(monkeypatch)
+    assert not call('work_stop',{'ref':'W1'})['ok']
+    assert on.get('W1').status=='running' and snapshot(on)['state']=='working'
+    end(runtime,'The answer is 42.','completed')
+    assert snapshot(on)['state']=='completed'
+
+
+def test_a_refused_stop_leaves_a_wait_waiting(runtime,on,home,hermes,monkeypatch):
+    assign(on,hermes);launch(runtime,JOB,61);end(runtime);refuse(monkeypatch)
+    before=snapshot(on);assert before['state']=='waiting'
+    assert not call('work_stop',{'ref':'W1'})['ok']
+    assert snapshot(on)==before and (str(home),'W1') in rt._alarms
+
+
+def test_a_refused_stop_puts_a_held_reply_and_its_timer_back(on,home,monkeypatch):
+    key=(str(home),'W1');fired=[]
+    old=work.threading.Timer(3600,fired.append,args=(1,))
+    monkeypatch.setattr(work,'_held',{});monkeypatch.setattr(work,'_held_timers',{})
+    work._hold_again(home,'W1',('Waiting for the build.',5.0),old)
+    try:assert work._held[key]==('Waiting for the build.',5.0) and work._held_timers[key].is_alive() and work._held_timers[key].args==(1,)
+    finally:work._held_timers[key].cancel()
+    work._hold_again(home,'W1',('An older one',1.0),None)
+    assert work._held[key][0]=='Waiting for the build.'  # what came since stays
+
+
+# A chat condensed into a new session
+
+@pytest.mark.parametrize('waiting',[True,False])
+def test_a_job_started_before_the_chat_moved_is_still_its_own(runtime,on,home,hermes,monkeypatch,waiting):
+    assign(on,hermes);job=launch(runtime,JOB,61)
+    if waiting:end(runtime)
+    monkeypatch.setattr(work.work_intent,'chain',lambda home,sid:['condensed',WORKER])
+    assert routes.compact(on,on.get('W1'),'condensed')
+    a=snapshot(on);assert a['session']=='condensed' and a['state']==('waiting' if waiting else 'working')
+    assert rt.inspect_job(home,a,JOB,a['jobs'][JOB])[1]=='running'
+    with on._db(write=False) as con:assert rt.current(con,a)
+    admit(runtime,job)  # Hermes files its notice under the chat that started it
+    assert rt.inspect_job(home,a,JOB,a['jobs'][JOB])[1]=='delivered'
+    job.parent_session_id='someone-else'
+    with pytest.raises(ValueError):rt.inspect_job(home,a,JOB,a['jobs'][JOB])
+
+
+# A result that went the ordinary way
+
+@pytest.mark.parametrize('outcome,again',[('queued',True),('accepted',True),('refused',True),('stored',True),('',False)])
+def test_only_a_result_still_to_be_delivered_holds_the_next_one_back(runtime,on,hermes,outcome,again):
+    assign(on,hermes);first=snapshot(on)['id']
+    on.outbox_add('W1','line',BOT_CHAT,'- W1 finished');item=on.outbox_rows('W1','line')[0]['id']
+    with on._db() as con:
+        a=rt.get(con,'W1');a['item']=item;rt.save(con,a,'completed','result-pending')
+        con.execute('UPDATE outbox SET outcome=? WHERE id=?',(outcome,item))
+        con.execute("UPDATE work SET status='running',reopened_at=? WHERE ref='W1'",(time.time(),))
+    time.sleep(.01);work.turn_started(WORKER)
+    assert (snapshot(on)['state']=='working' and snapshot(on)['id']!=first)==again
+
+
+# Findings and the watch
+
+def test_a_finding_from_work_that_already_filed_its_result_still_goes(desk):
+    assert call('work_progress',{'changed':FACT},WORKER)['ok'];filed(desk.on)
+    assert watch.check(desk.home) is None
+    assert pairs(desk.on)['W2'][0]=='INFORM' and FACT in desk.context('W2')
+
+
+def test_a_read_that_failed_halfway_is_read_again(desk,monkeypatch):
+    assert call('work_progress',{'changed':FACT},WORKER)['ok']
+    real=routes.decide
+    def broken(*a):raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(routes,'decide',broken)
+    with pytest.raises(sqlite3.OperationalError):watch.check(desk.home)
+    monkeypatch.setattr(routes,'decide',real);watch.check(desk.home)
+    assert pairs(desk.on)['W2'][0]=='INFORM' and pairs(desk.on)['W3'][0]=='IGNORE'
+    n=len(desk.asked);watch.check(desk.home);assert len(desk.asked)==n
+
+
+def test_a_fault_in_asking_is_named_as_one(desk,monkeypatch,caplog):
+    def broken(*_):raise KeyError('Bearer sk-secret')
+    monkeypatch.setattr(model,'choose',broken);desk.report()
+    assert {x[1]['why'] for x in pairs(desk.on).values()}=={'provider-error'}
+    assert 'KeyError' in caplog.text and 'sk-secret' not in caplog.text
+
+
+def test_turned_off_while_the_model_answers_sends_nothing(desk):
+    desk.say={'iOS':('WAKE_WORKER',.9)};desk.during=lambda:work.app_set_settings(desk.home,{'managed_work':'off'})
+    desk.report()
+    assert pairs(desk.on)['W2']==('suppressed',pairs(desk.on)['W2'][1]) and pairs(desk.on)['W2'][1]['why']=='turned-off'
+    assert not desk.sent and not desk.wakes
+
+
+def test_reopened_work_hears_a_finding_again(desk):
+    on=desk.on;tell=lambda:routes.forward(on,on.get('W1'),on.get('W2'),'The lab moved')
+    assert tell()['route']=='INFORM' and tell().get('duplicate')
+    with on._db() as con:
+        now=time.time();con.execute("UPDATE work SET reopened_at=? WHERE ref='W2'",(now,))
+        a=rt.get(con,'W2');a['reopened']=now;rt.save(con,a,'working','test')
+    assert not tell().get('duplicate') and len(on.events('W2',kinds=('inform',)))==2
+
+
+# Code cells
+
+def in_a_cell(run,name='terminal'):
+    ids=dict(session_id=WORKER,turn_id='turn',task_id='task')
+    def body():return cells.observe(dict(ids,tool_call_id='',tool_name=name,args={}),run)
+    return cells.observe(dict(ids,tool_call_id='outer',tool_name='execute_code'),body)
+
+
+def test_a_job_started_inside_a_cell_can_be_waited_for(runtime,on,home,hermes):
+    assign(on,hermes)
+    def run():
+        runtime.jobs[JOB]=NS(id=JOB,pid=61,started_at=time.time(),owner_task_id='owner',session_key='route',parent_session_id=WORKER,
+                             notify_on_complete=True,exited=False,exit_code=None,detached=False)
+        return json.dumps(dict(exit_code=0,pid=61,session_id=JOB,notify_on_complete=True))
+    in_a_cell(run)
+    assert set(snapshot(on)['jobs'])=={JOB}
+    end(runtime);assert snapshot(on)['state']=='waiting'
+
+
+def test_a_cell_runs_when_its_records_cant_be_read(runtime,on,hermes,monkeypatch):
+    assign(on,hermes)
+    def broken(*_,**__):raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(rt,'get',broken)
+    assert in_a_cell(lambda:dict(exit_code=0))==dict(exit_code=0)
+
+
+# Who asked, and what they settled
+
+@pytest.mark.parametrize('proved',[True,False])
+def test_a_new_desktop_chat_is_theirs_once_its_route_proves_it(chat,on,home,wakes,monkeypatch,proved):
+    monkeypatch.setattr(work.work_worker_ask,'owner_surface',lambda *_:proved)
+    monkeypatch.setattr(work.work_worker_ask,'allowed',lambda *_:True)
+    with sqlite3.connect(chat.db) as db:db.execute("UPDATE sessions SET source='gui' WHERE id=?",(WORKER,))
+    chat.opens(WANT)
+    assert [x[2] for x in work.work_intent.inputs(home,WORKER)]==([WANT] if proved else [])
+    assert split()['ok'] is proved
+
+
+def test_a_message_they_took_back_starts_nothing(chat,on,wakes):
+    chat.steer(WANT);chat.take_back(wrapped(WANT))
+    assert not split()['ok']
+
+
+def test_words_from_before_new_work_dont_settle_it(runtime,on,home,hermes,alerts):
+    assign(on,hermes);says(on,'use the blue one');time.sleep(.01);turn(runtime,'job')
+    assert settle('Blue')['ok']  # nothing was sent since they wrote
+    end(runtime,'Done.',None);hermes.live(WORKER,running=False)
+    assert call('work_send',{'ref':'W1','text':'Now pick a font.'},BOT_CHAT)['ok'];turn(runtime,'coordinator');turn(runtime,'job')
+    refused=settle('Helvetica');assert snapshot(on)['state']=='working' and not refused['ok'] and 'nothing they wrote here' in refused['note'],refused
+    says(on,'Helvetica then');assert settle('Helvetica')['ok']
+
+
+# Questions, settings and the rest
+
+@pytest.mark.parametrize('how',['refused','queued'])
+def test_a_question_waits_on_while_newer_instructions_havent_arrived(runtime,on,home,hermes,alerts,sent,how):
+    assign(on,hermes);turn(runtime);ran_out(on);end(runtime,'I asked which colour.','needs_input');time.sleep(.01)
+    item=on.outbox_add('W1','send',WORKER,'They said green.');on.outbox_done(item,how)
+    if how=='queued':
+        with sqlite3.connect(runtime.db) as db:
+            db.execute("INSERT INTO session_admissions(target_session_id,principal_id,request_id,status,payload_json) VALUES (?,'me','conduit-plugin-2','queued',?)",
+                       (WORKER,json.dumps({'text':'They said green.'})))
+    owner_turn(runtime,principal='automation:x',request='job-1');time.sleep(.01);work.turn_started(WORKER);assert open_here(on)
+    if how=='queued':
+        with sqlite3.connect(runtime.db) as db:
+            db.execute("UPDATE session_admissions SET status=iif(request_id='conduit-plugin-2','started','terminal')")
+        time.sleep(.01);work.turn_started(WORKER);assert not open_here(on)
+
+
+def test_with_asks_off_work_still_says_how_it_ends(runtime,on,home,hermes):
+    (home/'conduit'/'worker-ask-v1').write_text('off');assign(on,hermes)
+    assert not call('work_ask',{'bot':'Nahida','text':'Timing?'},WORKER)['ok']
+    end(runtime,'The answer is 42.','completed');assert snapshot(on)['state']=='completed'
+
+
+def test_an_unreadable_switch_is_off_and_can_be_set_again(home):
+    (home/'conduit').mkdir(parents=True,exist_ok=True);(home/'conduit'/'passive-v1').write_bytes(b'\xff\xfe\x00on')
+    shown=work.app_settings(home);assert shown['ok'] and shown['managed_work']=='off'
+    assert work.app_set_settings(home,{'managed_work':'on'})['managed_work']=='on'
+
+
+def test_turning_it_on_takes_its_other_settings_along(home):
+    home.mkdir(parents=True,exist_ok=True);work.app_set_settings(home,{'managed_work':'off'})
+    assert not work.app_set_settings(home,{'impact_route':'off'})['ok']
+    shown=work.app_set_settings(home,{'managed_work':'on','impact_route':'off'})
+    assert shown['ok'] and (shown['managed_work'],shown['impact_route'])==('on','off')
+
+
+def test_an_endpoint_is_shown_without_a_login_or_key_in_it(desk):
+    desk.on.set_meta('impact_route','on')
+    picked(desk.home,provider='custom',model='m',base_url='https://me:pw@api.example.com:8443/v1/decisions?api_key=zzz&version=2&X-Token=yyy')
+    shown=work.app_settings(desk.home)['decision_model']
+    assert shown['endpoint']=='https://api.example.com:8443/v1/decisions?version=2' and shown['format']=='decisions'
+
+
+def test_an_unreadable_registry_costs_only_its_own_note(home,monkeypatch):
+    def broken(*_):raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(prereqs,'_context',broken)
+    assert prereqs.context(home,WORKER)==''

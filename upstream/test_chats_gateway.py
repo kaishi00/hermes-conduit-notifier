@@ -19,7 +19,7 @@ import json
 import uuid
 from typing import Any, Dict
 
-from conftest import TOKEN
+from conftest import TOKEN, once_the_gateway_is_up
 
 
 def _relays(dashboard) -> bool:
@@ -50,7 +50,7 @@ async def _chat(dashboard) -> tuple:
 
 def test_the_turn_surface_finds_a_chat_the_dashboard_relays(dashboard):
     async def script() -> Dict[str, Any]:
-        ws, session_id = await _chat(dashboard)
+        ws, session_id = await once_the_gateway_is_up(lambda: _chat(dashboard))
         try:
             loop = asyncio.get_running_loop()
             digest = hashlib.sha256(b"from the iPhone").hexdigest()
