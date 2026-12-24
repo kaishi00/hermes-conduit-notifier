@@ -3368,3 +3368,39 @@ def test_a_question_is_unchanged(home, fake, clock, later, monkeypatch):
     assert calls._store(home).next_due() - clock[0] == 60
     calls.cancel_alerts("sk-1", "question")
     assert later == []
+
+
+def test_a_held_alert_for_an_approval_hermes_dropped_does_not_ring(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 3600.0)
+    monkeypatch.setattr(calls, "_wait_for_holds", lambda home, profile: None)
+    asked = [True]
+    calls.alert("sk-1", "approval", "Run it", profile="default", still_asked=lambda: asked[0])
+    calls.alert("sk-2", "approval", "Run it", profile="default", still_asked=lambda: True)
+    asked[0] = False
+    later[0].work()
+    assert calls._store(home).next_due() is None
+    later[1].work()
+    assert calls._store(home).next_due() == clock[0]
+
+
+def test_a_held_alert_due_as_the_plugin_unloads_is_not_kept(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 3600.0)
+    monkeypatch.setattr(calls, "_wait_for_holds", lambda home, profile: None)
+    stopped = threading.Event()
+    monkeypatch.setattr(calls, "_stopped", stopped)
+    calls.alert("sk-1", "approval", "Run it", profile="default", still_asked=lambda: stopped.set() or True)
+    later[0].work()
+    assert calls._store(home).next_due() is None
+
+
+def test_an_alert_whose_timer_cannot_start_rings_as_without_the_setting(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 3600.0)
+    monkeypatch.setattr(calls, "_wait_for_holds", lambda home, profile: None)
+
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(calls._timer, "start", start)
+    calls.alert("sk-1", "approval", "Run it", profile="default")
+    assert calls._later == {}
+    assert calls._store(home).next_due() - clock[0] == 60
