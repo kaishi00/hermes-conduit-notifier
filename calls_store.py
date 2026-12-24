@@ -80,6 +80,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # dashboard, a terminal, or its chat open in Conduit) waits longer, and a
     # failed one there sends its notification (calls.py, notifier #474).
     "quiet_at_screen": True,
+    # An approval's call rings shortly before Hermes gives the approval up
+    # (approvals.timeout) instead of a minute after it's raised (notifier #1883).
+    "ring_near_expiry": False,
     "min_gap_s": 120,
     "per_hour": 6,
     "per_day": 20,
@@ -94,7 +97,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "avoid_places": [],
     "avoid_unknown_place": False,
 }
-BOOL_SETTINGS = ("enabled", "when_asked", "decides", "alerts", "quiet_at_screen", "avoid_unknown_place")
+BOOL_SETTINGS = ("enabled", "when_asked", "decides", "alerts", "quiet_at_screen", "ring_near_expiry",
+                 "avoid_unknown_place")
 MAX_AVOID_PLACES = 20
 _PLACE_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}\Z")
 MAX_RULES_CHARS = 500

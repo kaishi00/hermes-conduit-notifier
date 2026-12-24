@@ -3262,3 +3262,109 @@ def test_a_hung_lookup_leaves_no_thread_the_exit_waits_for(monkeypatch):
         assert stuck and all(thread.daemon for thread in stuck)
     finally:
         release.set()
+
+
+# --- ring_near_expiry (notifier #1883) -------------------------------------
+
+EXPIRY_LEAD = 300
+
+
+@pytest.fixture
+def later(monkeypatch):
+    """The timers that hold near-expiry alerts, fired by hand."""
+    made = []
+
+    class Timer:
+        def __init__(self, seconds, work):
+            self.seconds, self.work, self.cancelled = seconds, work, False
+            made.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            self.cancelled = True
+
+    monkeypatch.setattr(calls, "_timer", Timer)
+    monkeypatch.setattr(calls, "_later", {})
+    return made
+
+
+def _near(home, monkeypatch, timeout, platform=None):
+    _settings(home, alerts=True, ring_near_expiry=True)
+    _from(monkeypatch, *([platform] if platform else []))
+    monkeypatch.setattr(calls, "approval_timeout", lambda: timeout)
+
+
+@pytest.mark.parametrize("timeout, waits", [(3600.0, 3300), (900.0, 600)])
+def test_an_approval_rings_five_minutes_before_it_expires(home, fake, clock, later, monkeypatch, timeout, waits):
+    _near(home, monkeypatch, timeout)
+    assert _approval_due(home, monkeypatch, clock) is None, "nothing is stored, so a restart can't ring for it"
+    assert [timer.seconds for timer in later] == [pytest.approx(waits, abs=1)]
+    later[0].work()
+    assert calls._store(home).next_due() == clock[0]
+
+
+@pytest.mark.parametrize("timeout", [360.0, 300.0, 0.0])
+def test_a_short_timeout_rings_as_without_the_setting(home, fake, clock, later, monkeypatch, timeout):
+    _near(home, monkeypatch, timeout)
+    assert _approval_due(home, monkeypatch, clock) == 60
+    assert later == []
+
+
+def test_the_setting_is_off_unless_turned_on(home, fake, clock, later, monkeypatch):
+    _settings(home, alerts=True)
+    _from(monkeypatch)
+    monkeypatch.setattr(calls, "approval_timeout", lambda: 3600.0)
+    assert calls.settings()["ring_near_expiry"] is False
+    assert _approval_due(home, monkeypatch, clock) == 60
+    assert later == []
+
+
+def test_it_waits_past_the_ten_minutes_of_a_screen(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 3600.0, "cli")
+    assert _approval_due(home, monkeypatch, clock) is None
+    assert later[0].seconds == pytest.approx(3600 - EXPIRY_LEAD, abs=1)
+
+
+def test_a_screen_turn_with_a_short_timeout_keeps_the_screen_wait(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 600.0, "cli")
+    assert _approval_due(home, monkeypatch, clock) == 510
+    assert later == []
+
+
+def test_a_long_timeout_rings_while_a_call_can_still_answer(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 4 * 3600.0)
+    _approval_due(home, monkeypatch, clock)
+    assert later[0].seconds == pytest.approx(calls.NEAR_EXPIRY_MAX_S, abs=1)
+    assert calls.NEAR_EXPIRY_MAX_S < calls.APPROVAL_ANSWER_MAX_S
+
+
+def test_an_approval_listed_again_counts_from_when_it_was_raised(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 3600.0)
+    calls.alert("sk-1", "approval", "Run the migration", profile="default", age_s=1000.0)
+    assert later[0].seconds == 3600 - EXPIRY_LEAD - 1000
+
+
+@pytest.mark.parametrize("over", ["answered", "turn ended", "unloaded"])
+def test_a_held_alert_is_dropped_with_its_approval(home, fake, clock, later, monkeypatch, over):
+    _near(home, monkeypatch, 3600.0)
+    _approval_due(home, monkeypatch, clock)
+    if over == "answered":
+        calls.cancel_alerts("sk-1", "approval")
+    elif over == "turn ended":
+        calls.turn_ended("st-1", "done", profile="default", fallback=None)
+    else:
+        calls._drop_later()
+    assert later[0].cancelled
+    later[0].work()
+    assert calls._store(home).next_due() is None
+
+
+def test_a_question_is_unchanged(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 3600.0)
+    monkeypatch.setattr(calls, "_wait_for_holds", lambda home, profile: None)
+    calls.alert("sk-1", "question", "Which branch?", profile="default")
+    assert calls._store(home).next_due() - clock[0] == 60
+    calls.cancel_alerts("sk-1", "question")
+    assert later == []

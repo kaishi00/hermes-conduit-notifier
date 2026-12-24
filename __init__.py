@@ -2345,13 +2345,15 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
     if not held:
         push()
 
+    raised = time.monotonic()
+
     def list_waiting() -> None:
         # Again when an approval delivered after this one is answered first: the
         # chat's one call and Needs you entry were that one's.
         # With alert calls on, an approval left unanswered for a minute calls the
         # user too (#449), beside the answerable notification.
         calls.alert(session_id, "approval", description, profile=_current_profile(),
-                    turn_session_id=turn_session)
+                    turn_session_id=turn_session, age_s=time.monotonic() - raised)
         keep_waiting()
 
     def keep_waiting() -> None:
