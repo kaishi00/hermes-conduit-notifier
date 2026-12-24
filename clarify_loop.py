@@ -108,9 +108,6 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
     tool_name = str(kwargs.get("tool_name") or "")
     if tool_name != "clarify":
         return kwargs["next_call"](kwargs.get("args") or {})
-    if not client.load_state():
-        # Unpaired profile: no push is possible, keep the original path only.
-        return kwargs["next_call"](kwargs.get("args") or {})
     session_id = _text(kwargs.get("session_id")) or _text(kwargs.get("session_key"))
     if is_child_session and is_child_session(session_id):
         return kwargs["next_call"](kwargs.get("args") or {})
@@ -129,9 +126,13 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
     batch = normalize_clarify_questions(args)
     if not batch:
         return kwargs["next_call"](args)
+    request_id = f"{REQUEST_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+    if not client.load_state():
+        # Unpaired profile (a phone on Direct Connection): no push is possible,
+        # keep the original path only. The question is listed all the same.
+        return _native_listed(kwargs["next_call"], args, session_id, request_id, batch)
     question = batch[0]["question"]
     labels = list(batch[0]["choices"])
-    request_id = f"{REQUEST_ID_PREFIX}{uuid.uuid4().hex[:12]}"
 
     # The pushed decision's wire shape mirrors the ORIGINAL invocation, not
     # the normalized list: a legacy scalar call pushes the scalar decision
@@ -185,13 +186,13 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
             "Conduit clarify notification enqueue failed; using native clarify path: %s",
             error,
         )
-        return kwargs["next_call"](args)
+        return _native_listed(kwargs["next_call"], args, session_id, request_id, batch)
     if not queued:
         # The event was dropped BEFORE delivery (local queue full): the relay
         # will never park this decision, so every poll is a phantom — the
         # unknown grace can only burn minutes before the inevitable native
         # fallback. Use the native path immediately.
-        return kwargs["next_call"](args)
+        return _native_listed(kwargs["next_call"], args, session_id, request_id, batch)
     # Its push went: the Bot Chat's answer to a workstream's wait needs none (notifier issue 908).
     work_tool.wait_pushed(session_id)
 
@@ -226,6 +227,19 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
             chat = push.get("chat") if isinstance(push.get("chat"), str) else ""
             _emit_waiting_clear(request_id, session_id, chat)
     return keep_unanswered(result, session_id=session_id, batch=batch, request_id=request_id)
+
+
+def _native_listed(next_call: Any, args: dict[str, Any], session_id: str, request_id: str,
+                   batch: list[dict[str, Any]]) -> Any:
+    """The original path alone, for a question no push went out for, on
+    Conduit's "Needs you" list while it waits. Only listed: nothing polls for
+    an answer from a call here, so none is offered."""
+    calls.note_waiting(session_id, "question", request_id=request_id, questions=batch,
+                       title=chat_title(session_id), listed_only=True)
+    try:
+        return next_call(args)
+    finally:
+        calls.cancel_alerts(session_id, "question")
 
 
 # A question that ran out unanswered is kept as one that waits on the user

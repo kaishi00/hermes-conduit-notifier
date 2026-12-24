@@ -575,7 +575,8 @@ class CallStore:
 
     def note_waiting(self, session_id: str | list[str], kind: str, *, request_id: str = "",
                      questions: Any = None, description: Any = "", command: Any = "",
-                     title: Any = "", room: Any = "", decision: Any = None, pushed: bool = False) -> bool:
+                     title: Any = "", room: Any = "", decision: Any = None, pushed: bool = False,
+                     listed_only: bool = False) -> bool:
         """Hermes waits on the user in ``session_id`` (or the ids its session
         goes by, the chat titled ``title``): a question batch (``request_id``,
         the clarify loop's own decision id, and ``questions``) or an approval
@@ -590,8 +591,9 @@ class CallStore:
         (``pushed``: its sealed push carried the command, hermes-conduit
         issue 3548) keeps its command too, whatever the alert calls, and is
         True as well: its answer may come from outside the chat
-        (``answer_pushed_approval``). A newer wait of the same kind in the
-        session replaces the older one."""
+        (``answer_pushed_approval``). ``listed_only`` keeps it for the list
+        alone, whatever the alert calls: a question only the chat can answer.
+        A newer wait of the same kind in the session replaces the older one."""
         if kind not in ALERT_KINDS:
             raise ValueError(f"unknown wait {kind}")
         named = session_id if isinstance(session_id, list) else [session_id]
@@ -600,7 +602,7 @@ class CallStore:
         except ValueError:
             return False
         settings = self.settings()
-        followed = bool(settings["enabled"] and settings["alerts"])
+        followed = bool(settings["enabled"] and settings["alerts"]) and not listed_only
         entry = _waiting_entry({
             "id": secrets.token_hex(12), "session_ids": ids, "kind": kind, "at": self.clock(),
             "followed": followed, "title": title, "room": room,
@@ -614,7 +616,7 @@ class CallStore:
         if entry is None:
             return False
         with self._locked() as state:
-            entry["followed"] = bool(state["settings"]["enabled"] and state["settings"]["alerts"])
+            entry["followed"] = bool(state["settings"]["enabled"] and state["settings"]["alerts"]) and not listed_only
             if not entry["followed"] and not entry.get("pushed"):
                 # Only listed: nothing outside the chat ever answers it, so no
                 # command is kept.
