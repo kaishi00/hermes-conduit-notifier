@@ -5449,11 +5449,18 @@ before a bot's first `device="user"` action, with a card only that app shows.
 When that ask is still open after a few seconds, the plugin pushes Input
 needed for the chat, naming the computer and what the bot asks to do
 ("Waiting for your Allow on Agriass-Air: Run a command: ls"), and the chat's
-step waits on the user until the computer answers. The answer itself stays on
-the computer: the app there mints the grant every command carries and refuses
-any other. An ask the computer answers at once (an agent already allowed, a
-chat it already allowed) pushes nothing. In Hermes Desktop, turning the
-agent's This computer switch on ahead of time means it never asks.
+step waits on the user until the computer answers. An ask the computer answers
+at once (an agent already allowed, a chat it already allowed) pushes nothing.
+
+Conduit for desktop's ask can be answered on the phone too: the desktop keeps
+a copy with the bot's plugin when its window opens (`POST /pc/asks`), and the
+phone shows it with the same answers, Allow Once, Allow in This Chat and
+Don't Allow. The first answer counts, wherever it's given: the desktop follows
+the copy on `GET /pc/ask` and closes its window when the phone answers, and
+its own answer settles the copy on `POST /pc/ask`. That copy's notification
+replaces the Input needed push. Hermes Desktop's ask stays on the computer,
+since that app mints the grant every command carries and refuses any other;
+turning the agent's This computer switch on ahead of time means it never asks.
 
 ## Conduit Studio: video productions on the user's computer (plugin 0.252+; sources, transcripts and the Board 0.254+; frames, plan edits and rates 0.256+; operations, sounds and plan versions 0.257+; rhythm 0.259+; reply 0.262+; shelf review 0.263+; suggest 0.264+; need 0.265+; Plan pages 0.269+; shot list and prompts 0.270+; films on the host 0.271+)
 

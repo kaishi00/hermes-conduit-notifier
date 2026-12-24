@@ -110,6 +110,12 @@ MAX_LINK_ID_CHARS = 48
 # own dialog.
 PC_ASK_FEATURE = "pc-asks"
 PC_ASK_TTL_MINUTES = 3
+# Run on this computer's ask (``pc.kind`` "run", hermes-conduit-notifier#1748): Conduit for desktop asks before a
+# bot's first ``device="user"`` action in a chat and keeps a copy here (``POST /pc/asks``), so the phone answers it
+# as the computer would: Allow Once (``scope`` "once"), Allow in This Chat or Don't Allow. Its own feature, so a
+# Conduit that would offer only Allow never gets one. It waits as long as the computer's dialog does.
+RUN_ASK_FEATURE = "run-asks"
+RUN_ASK_TTL_MINUTES = 9
 MAX_PC_ID_CHARS = 64
 
 MAX_TITLE_CHARS = 80
@@ -243,7 +249,7 @@ class PresentStore:
                      and (not prompt.get("room") or ROOM_ASK_FEATURE in device["features"])
                      and (not prompt.get("room", {}).get("work") or ROOM_WORK_FEATURE in device["features"])
                      and (not prompt.get("link") or LINK_ASK_FEATURE in device["features"])
-                     and (not prompt.get("pc") or PC_ASK_FEATURE in device["features"])]
+                     and (not prompt.get("pc") or _pc_feature(prompt) in device["features"])]
             # Each the newest within its own cap: a room's or a Link's asks never push the owner's own prompts off
             # the phone.
             kept = {prompt["id"] for prompt in [prompt for prompt in shown if not _elsewhere(prompt)][-MAX_WAITING:]
@@ -377,7 +383,8 @@ class PresentStore:
                 raise PresentError("no_device", "No Conduit that shows confirm prompts has connected to this "
                                                 "Hermes profile yet.")
             elif pc is not None:
-                if not any(PC_ASK_FEATURE in device.get("features", []) and now - device["seen_at"]
+                feature = RUN_ASK_FEATURE if pc.get("kind") == "run" else PC_ASK_FEATURE
+                if not any(feature in device.get("features", []) and now - device["seen_at"]
                            < CARD_DEVICE_RECENT_S for device in state["devices"].values()):
                     raise PresentError("no_device", "No Conduit that shows a computer's asks has connected to this "
                                                     "Hermes profile recently.")
@@ -499,18 +506,27 @@ class PresentStore:
         return self._keep(title, preview, "Allow", spoken_yes=["allow it"], ttl_minutes=PC_ASK_TTL_MINUTES,
                           pc=kept)[0]
 
+    def ask_run(self, title: Any, preview: Any, *, pc: Any, session_id: Any) -> dict[str, Any]:
+        """Keeps Run on this computer's ask (``POST /pc/asks``) for a Conduit that shows them: whether the bot may
+        work on the computer as its title, what it asks to run as its preview. Raises PresentError when it won't."""
+        kept = _pc({**pc, "kind": "run"} if isinstance(pc, dict) else pc)
+        if kept is None:
+            raise PresentError("invalid", "A computer's ask needs the computer and the request.")
+        return self._keep(title, preview, "Allow", spoken_yes=["allow it"], session_id=session_id,
+                          ttl_minutes=RUN_ASK_TTL_MINUTES, pc=kept)[0]
+
     def pc_ask(self, prompt_id: Any) -> dict[str, Any] | None:
         """A computer's ask as it stands, with its computer and request (``pc``). Only reads, and one that can't be
         read raises rather than reading as no ask (as room_ask), so the computer's dialog keeps following it."""
         prompt = _find(self._load(for_write=True), prompt_id)
         if prompt is None or not prompt.get("pc"):
             return None
-        return {**_shown(prompt), "pc": prompt["pc"]}
+        return {**_shown(prompt), "pc": prompt["pc"], **({"scope": prompt["scope"]} if prompt.get("scope") else {})}
 
-    def settle_pc(self, prompt_id: Any, allowed: bool, computer: str = "") -> str:
+    def settle_pc(self, prompt_id: Any, allowed: bool, computer: str = "", once: bool = False) -> str:
         """The computer answered its own ask (its dialog): the first answer counts. The status after:
         ``confirmed`` or ``declined`` (whoever answered first), ``expired`` or ``cancelled``, or ``gone``. With
-        ``computer``, only that computer's ask."""
+        ``computer``, only that computer's ask. ``once``: Run on this computer's Allow Once."""
         with self._locked() as state:
             prompt = _find(state, prompt_id)
             if prompt is None or not prompt.get("pc") or (computer and prompt["pc"]["computer"] != computer):
@@ -519,7 +535,16 @@ class PresentStore:
                 # Answered on the computer, not tapped on a phone (hermes-conduit#3424).
                 prompt.update(status="confirmed" if allowed else "declined", via=PC_VIA,
                               finished_at=int(self.clock()), reported=True)
+                if allowed and once and prompt["pc"].get("kind") == "run":
+                    prompt["scope"] = "once"
             return _pc_status(prompt)
+
+    def run_ask_for(self, call: Any) -> bool:
+        """Whether Conduit for desktop kept a copy of its ask for this tool call (device_asks): the phone got an
+        ask it can answer, so the plain notice stays quiet."""
+        if not isinstance(call, str) or not call:
+            return False
+        return any(prompt.get("pc", {}).get("call") == call for prompt in self._load()["prompts"])
 
     def withdraw_pc(self, prompt_id: Any) -> str:
         """The chat's action was answered or given up on: its ask leaves every Conduit. The status after."""
@@ -779,7 +804,7 @@ def _public(prompt: dict[str, Any]) -> dict[str, Any]:
     if prompt.get("link"):
         public["link"] = prompt["link"]
     if prompt.get("pc"):
-        public["pc"] = {key: prompt["pc"][key] for key in ("computer", "name", "bot")}
+        public["pc"] = {key: prompt["pc"][key] for key in ("computer", "name", "bot", "kind") if key in prompt["pc"]}
     return public
 
 
@@ -835,8 +860,22 @@ def _pc(value: Any) -> dict[str, str] | None:
                 or _SESSION_KEY_CONTROL.search(item):
             return None
         ids.append(item.strip())
-    return {"computer": ids[0], "request": ids[1], "name": _line(value.get("name"), MAX_ROOM_NAME_CHARS) or "Computer",
-            "bot": _line(value.get("bot"), MAX_ROOM_NAME_CHARS)}
+    pc = {"computer": ids[0], "request": ids[1], "name": _line(value.get("name"), MAX_ROOM_NAME_CHARS) or "Computer",
+          "bot": _line(value.get("bot"), MAX_ROOM_NAME_CHARS)}
+    if value.get("kind") == "run":
+        # Run on this computer's ask, and the tool call it holds up (device_asks reads it, so the plain notice
+        # doesn't push beside it).
+        pc["kind"] = "run"
+        call = value.get("call")
+        if isinstance(call, str) and call.strip() and len(call) <= MAX_PC_ID_CHARS * 2 \
+                and not _SESSION_KEY_CONTROL.search(call):
+            pc["call"] = call.strip()
+    return pc
+
+
+def _pc_feature(prompt: dict[str, Any]) -> str:
+    """What a Conduit says it shows for this computer's ask: Run on this computer's or Control from Hermes'."""
+    return RUN_ASK_FEATURE if prompt["pc"].get("kind") == "run" else PC_ASK_FEATURE
 
 
 def _pc_status(prompt: dict[str, Any]) -> str:
@@ -894,7 +933,7 @@ def _take_result(state: dict[str, Any], installation: str, features: list[str], 
         return
     if prompt.get("link") and LINK_ASK_FEATURE not in features:
         return
-    if prompt.get("pc") and PC_ASK_FEATURE not in features:
+    if prompt.get("pc") and _pc_feature(prompt) not in features:
         return
     # Nothing to share on a question: only Say instead or Don't share.
     if prompt.get("link") and outcome == "confirmed" and not prompt["link"]["share"]:
@@ -906,6 +945,9 @@ def _take_result(state: dict[str, Any], installation: str, features: list[str], 
         # Only Allow lets the chat in; anything else is a no. Nobody reads it as an outcome.
         prompt.update(status="confirmed" if outcome == "confirmed" else "declined", via=via, device=installation,
                       finished_at=int(now), reported=True)
+        # Run on this computer's Allow Once lets in this one action; a plain Allow, the chat.
+        if outcome == "confirmed" and prompt["pc"].get("kind") == "run" and result.get("scope") == "once":
+            prompt["scope"] = "once"
         return
     prompt.update(status=outcome, via=via, device=installation, finished_at=int(now), reported=False)
     if outcome == "edit":
@@ -999,6 +1041,8 @@ def _prompt(raw: Any, now: float) -> dict[str, Any] | None:
         if pc is None:
             return None
         prompt["pc"] = pc
+        if pc.get("kind") == "run" and raw.get("scope") == "once" and status == "confirmed":
+            prompt["scope"] = "once"
     # A computer's own ask may be answered on the computer itself.
     if raw.get("via") in VIAS or (raw.get("via") == PC_VIA and "pc" in prompt):
         prompt["via"] = raw["via"]
