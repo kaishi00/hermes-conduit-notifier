@@ -353,7 +353,9 @@ _ADDED_COLUMNS = (("progress", "TEXT NOT NULL DEFAULT '{}'"), ("turn_at", "REAL 
 # The same for the outbox: when a send showed in its target's saved messages,
 # and whether a turn the Bot Chat started itself sent it (work_coord).
 _ADDED_OUTBOX_COLUMNS = (("delivered_at", "REAL NOT NULL DEFAULT 0"), ("own", "INTEGER NOT NULL DEFAULT 0"),
-                         ("host", "TEXT NOT NULL DEFAULT ''"))
+                         ("host", "TEXT NOT NULL DEFAULT ''"),
+                         # Work wakes only: length of the leading answer block, zero for a report alone.
+                         ("wake_answer_chars", "INTEGER"))
 # A question about several workstreams names the rest in ``also`` (space
 # apart), ``ref`` keeping the first for older apps; ``new`` is what a
 # question asked again after a decline says came up since (Eric 2026-11-10).
@@ -1217,16 +1219,17 @@ class Store:
 
     # The outbox
 
-    def outbox_add(self, ref: str, kind: str, target: str, text: str, own: bool = False, *, item: str = "") -> str:
+    def outbox_add(self, ref: str, kind: str, target: str, text: str, own: bool = False, *, item: str = "",
+                   wake_answer_chars: Optional[int] = None) -> str:
         """Written before Hermes is asked, so a send a restart cut off can be
         found and checked against the target's transcript. ``own``: sent
         from a turn the Bot Chat started itself. Its ``host`` is the process
         writing it, which settles it while it runs (notifier#744)."""
         item = item or f"out-{uuid.uuid4().hex[:16]}"
         with self._db() as con:
-            con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, own, host) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item, ref, kind, target, text, time.time(), 1 if own else 0,
-                                                            host_stamp()))
+            con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, own, host, wake_answer_chars) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (item, ref, kind, target, text, time.time(), 1 if own else 0, host_stamp(), wake_answer_chars))
         return item
 
     @staticmethod
