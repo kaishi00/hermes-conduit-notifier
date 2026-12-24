@@ -5589,7 +5589,10 @@ def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broke
         return  # the process that wrote it is still up and settles it itself (notifier#744)
     if row["created_at"] < oldest and not (work_runtime.enabled(home) and row['kind']=='line'
                                             and row['id'].startswith(('result-','blocked-'))):
-        store.outbox_done(row["id"], "expired")
+        # Old, but it may have arrived before the process that sent it died: an open question goes by that.
+        arrived = (work_runtime.enabled(home) and row["kind"] in ("send", "user_send") and row["target"]
+                   and _in_transcript(home, row["target"], row["text"]))
+        store.outbox_done(row["id"], "accepted" if arrived else "expired")
         return
     kind = row["kind"]
     if kind in _LINE_KINDS:

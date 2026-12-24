@@ -258,8 +258,8 @@ def shown(url):
         parts = urllib.parse.urlsplit(url)
     except ValueError:
         return ''
-    private = re.compile(r'key|token|secret|pass|auth|sig|credential|code', re.I)
-    kept = [pair for pair in parts.query.split('&') if not private.search(urllib.parse.unquote_plus(pair.partition('=')[0]))]
+    # Of a query only an API version is shown: any other part may be the key, whatever it's called.
+    kept = [pair for pair in parts.query.split('&') if re.fullmatch(r'(?i)(api[-_]?)?version=[0-9a-z.-]{1,24}', pair)]
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc.rpartition('@')[2], parts.path, '&'.join(kept), ''))
 
 

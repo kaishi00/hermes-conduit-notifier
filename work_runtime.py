@@ -299,6 +299,9 @@ def started_in(a,entry):
     return entry.get('session') or a['session']
 
 
+CELL='cell-child:'  # the call ID of a step inside a code cell (work_cells)
+
+
 def record(store,w,data,call=''):
     if not enabled(store.home):return
     name=data['session_id']
@@ -317,6 +320,7 @@ def record(store,w,data,call=''):
             save(con,a,'working','unverified-launch')
             return
         a['jobs'][name]=dict(identity=identity(job),started=job.started_at,tries=0,next=0,seen=False,call=call)
+        if call.startswith(CELL):a['jobs'][name]['pid']=job.pid  # its launch has no message of its own to read this from
         save(con,a,'working','job:'+name)
 
 
@@ -356,7 +360,8 @@ def _consumed_snapshot(home,a,name,entry,job):
     from .work_intent import stands
     sid=started_in(a,entry)
     with closing(sqlite3.connect((home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=.3)) as db:
-        rows=db.execute(f"SELECT id,content FROM messages WHERE session_id=? AND role='tool' AND {stands(db,call=True)} "
+        rows=[(0,json.dumps(dict(pid=entry.get('pid'),session_id=name,notify_on_complete=True,exit_code=0)))] if entry['call'].startswith(CELL) else \
+            db.execute(f"SELECT id,content FROM messages WHERE session_id=? AND role='tool' AND {stands(db,call=True)} "
                         "AND tool_name='terminal' AND tool_call_id=? AND timestamp>=? ORDER BY id LIMIT 1",
                         (sid,entry['call'],entry['started'])).fetchall()
         if len(rows)!=1:raise ValueError('launch')
@@ -610,6 +615,7 @@ def resume_owner(store,a,name,job):
     from gateway.run_notifications import completion_event_scope_or_refuse
     runner=getattr(sys.modules.get('gateway.run_api'),'_ACTIVE_RUNNER',None)
     loop=getattr(runner,'_gateway_loop',None)
+    sid=started_in(a,a['jobs'][name])  # where Hermes files the job's notice, wherever the work goes on
     if runner is None or not loop or not loop.is_running() or not getattr(runner,'_running',False):
         return 'retry-transport'
 
@@ -619,10 +625,10 @@ def resume_owner(store,a,name,job):
                     or _stopped or time.time()>=a['until']):return None
             checked,status=inspect_job(store.home,a,name,a['jobs'][name])
             if (status!='missing' or checked is not job or registry().is_completion_consumed(name)
-                    or job.watcher_platform not in ('','local') or job.watcher_chat_id not in ('',a['session'])
-                    or not job.session_key.endswith(':local:dm:'+a['session'])):return None
-            watcher={'session_key':job.session_key,'parent_session_id':a['session'],
-                     'platform':'local','chat_type':'dm','chat_id':a['session'],
+                    or job.watcher_platform not in ('','local') or job.watcher_chat_id not in ('',sid)
+                    or not job.session_key.endswith(':local:dm:'+sid)):return None
+            watcher={'session_key':job.session_key,'parent_session_id':sid,
+                     'platform':'local','chat_type':'dm','chat_id':sid,
                      'user_id':job.watcher_user_id,'user_name':job.watcher_user_name,
                      'thread_id':job.watcher_thread_id,'message_id':job.watcher_message_id}
             evt=runner._build_process_completion_event(watcher,job,name)
@@ -631,7 +637,7 @@ def resume_owner(store,a,name,job):
     async def deliver_event():
         if name in getattr(runner,'_live_process_watchers',()):return 'watcher-active'
         scope=await completion_event_scope_or_refuse(runner,{'session_key':job.session_key,
-            'session_id':name,'type':'completion','parent_session_id':a['session']},'work recovery')
+            'session_id':name,'type':'completion','parent_session_id':sid},'work recovery')
         if scope is None:return 'retry-transport'
         async with scope:
             authority=active_authority(runner)

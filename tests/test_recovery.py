@@ -79,6 +79,32 @@ def test_a_job_started_before_the_chat_moved_is_still_its_own(runtime,on,home,he
     with pytest.raises(ValueError):rt.inspect_job(home,a,JOB,a['jobs'][JOB])
 
 
+def test_a_moved_chats_job_is_sent_again_where_hermes_files_it(runtime,on,home,hermes,monkeypatch):
+    import asyncio,contextlib,threading
+    from test_assignment_runtime import REAL_RESUME
+    assign(on,hermes);job=launch(runtime,JOB,61);end(runtime)
+    monkeypatch.setattr(work.work_intent,'chain',lambda home,sid:['condensed',WORKER])
+    assert routes.compact(on,on.get('W1'),'condensed');a=snapshot(on)
+    job.session_key='agent:herta:local:dm:'+WORKER;job.watcher_platform='local';job.watcher_chat_id=WORKER
+    for k in ('user_id','user_name','thread_id','message_id'):setattr(job,'watcher_'+k,'')
+    seen=[]
+    @contextlib.asynccontextmanager
+    async def opened():yield
+    async def scoped(runner,event,why):seen.append(event['parent_session_id']);return opened()
+    async def deliver(text,event):seen.append((text,event['chat_id'],event['parent_session_id']));return True
+    loop=asyncio.new_event_loop();thread=threading.Thread(target=loop.run_forever,daemon=True);up=threading.Event();loop.call_soon(up.set);thread.start();assert up.wait(5)
+    runner=NS(_gateway_loop=loop,_running=True,_live_process_watchers=(),_build_process_completion_event=lambda watcher,job,name:watcher,_deliver_completion_notification=deliver)
+    fake=lambda name,**kw:monkeypatch.setitem(__import__('sys').modules,name,NS(**kw))
+    fake('gateway.run_api',_ACTIVE_RUNNER=runner);fake('gateway.run_notifications',completion_event_scope_or_refuse=scoped)
+    fake('gateway.session_finite',held_for_finite_turn=lambda name:False)
+    fake('gateway.session_authorities',active_authority=lambda r:NS(persistence=NS(scope=NS(hermes_home_key=str(home)))))
+    fake('agent.completion_notices.rendering',format_process_notification=lambda event:'finished')
+    monkeypatch.setattr(rt,'inspect_job',lambda *a,**k:(job,'missing'));monkeypatch.setattr(rt,'current',lambda *a:True)
+    try:assert REAL_RESUME(on,a,JOB,job)=='owner-recovery'
+    finally:loop.call_soon_threadsafe(loop.stop);thread.join(5)
+    assert seen==[WORKER,('finished',WORKER,WORKER)]
+
+
 # A result that went the ordinary way
 
 @pytest.mark.parametrize('outcome,again',[('queued',True),('accepted',True),('refused',True),('stored',True),('',False)])
@@ -154,6 +180,56 @@ def test_a_job_started_inside_a_cell_can_be_waited_for(runtime,on,home,hermes):
     end(runtime);assert snapshot(on)['state']=='waiting'
 
 
+def started_in_a_cell(runtime):
+    runtime.jobs[JOB]=NS(id=JOB,pid=61,started_at=time.time(),owner_task_id='owner',session_key='route',parent_session_id=WORKER,
+                         notify_on_complete=True,exited=False,exit_code=None,detached=False)
+    return json.dumps(dict(exit_code=0,pid=61,session_id=JOB,notify_on_complete=True))
+
+
+def test_a_job_counts_when_only_its_step_couldnt_be_recorded(runtime,on,hermes,monkeypatch):
+    assign(on,hermes)
+    def broken(*_):raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(cells,'_begin',broken)
+    in_a_cell(lambda:started_in_a_cell(runtime))
+    assert set(snapshot(on)['jobs'])=={JOB}
+    end(runtime);assert snapshot(on)['state']=='waiting'
+
+
+def test_a_finished_job_from_a_cell_is_known_by_its_kept_record(runtime,on,home,hermes):
+    assign(on,hermes);in_a_cell(lambda:started_in_a_cell(runtime))
+    a=snapshot(on);job=runtime.jobs[JOB]
+    key=json.dumps(['completion',JOB,job.started_at],separators=(',',':'));text='[IMPORTANT: it finished]'
+    meta=dict(owner=WORKER,target=WORKER,identity=key,route='route',resumes_parent=True,display_kind='process_complete')
+    with sqlite3.connect(runtime.db) as db:
+        db.execute('INSERT INTO session_admissions VALUES (NULL,?,?,?,?,?,?)',
+                   (WORKER,'automation:route',key,'terminal','completed',json.dumps(dict(text=text,local_automation_v1=meta))))
+        db.execute('CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id,role,content,tool_name,tool_call_id,display_kind,timestamp,active DEFAULT 1,compacted DEFAULT 0)')
+        db.execute("INSERT INTO messages(session_id,role,content,display_kind,timestamp) VALUES (?,'user',?,'process_complete',?)",(WORKER,text,time.time()))
+    job.pid=None;job.exited=True;job.exit_code=0;job.completion_reason='exited'
+    assert rt._consumed_snapshot(home,a,JOB,a['jobs'][JOB],job)
+    a['jobs'][JOB]['pid']=62
+    with pytest.raises(ValueError):rt._consumed_snapshot(home,a,JOB,a['jobs'][JOB],job)
+
+
+def test_what_ran_in_a_cell_counts_as_evidence(runtime,on,hermes,monkeypatch):
+    assign(on,hermes);seen=[]
+    monkeypatch.setattr(import_module(work.__package__+'.work_decisions'),'observed',lambda home,w,tool,call,ok,result:seen.append((w.ref,tool,call,ok)))
+    in_a_cell(lambda:dict(exit_code=0));in_a_cell(lambda:dict(exit_code=1))
+    steps=[x['tool_call_id'] for x in on.steps('W1') if x['tool_call_id'].startswith('cell-child:')]
+    assert sorted(seen)==sorted([('W1','terminal',steps[0],True),('W1','terminal',steps[1],False)])
+
+
+def test_a_step_that_ends_after_its_turn_says_nothing_about_the_next(runtime,on,hermes,monkeypatch):
+    assign(on,hermes);seen=[]
+    monkeypatch.setattr(import_module(work.__package__+'.work_decisions'),'observed',lambda *a:seen.append(a))
+    def late():
+        with on._db() as con:
+            a=rt.get(con,'W1');a['turn']+=1;rt.save(con,a,'working','test')
+        return dict(exit_code=1)
+    in_a_cell(late)
+    assert not seen
+
+
 def test_a_cell_runs_when_its_records_cant_be_read(runtime,on,hermes,monkeypatch):
     assign(on,hermes)
     def broken(*_,**__):raise sqlite3.OperationalError('database is locked')
@@ -189,7 +265,7 @@ def test_words_from_before_new_work_dont_settle_it(runtime,on,home,hermes,alerts
 
 # Questions, settings and the rest
 
-@pytest.mark.parametrize('how',['refused','queued'])
+@pytest.mark.parametrize('how',['refused','lost','expired','dropped','queued'])
 def test_a_question_waits_on_while_newer_instructions_havent_arrived(runtime,on,home,hermes,alerts,sent,how):
     assign(on,hermes);turn(runtime);ran_out(on);end(runtime,'I asked which colour.','needs_input');time.sleep(.01)
     item=on.outbox_add('W1','send',WORKER,'They said green.');on.outbox_done(item,how)
@@ -202,6 +278,16 @@ def test_a_question_waits_on_while_newer_instructions_havent_arrived(runtime,on,
         with sqlite3.connect(runtime.db) as db:
             db.execute("UPDATE session_admissions SET status=iif(request_id='conduit-plugin-2','started','terminal')")
         time.sleep(.01);work.turn_started(WORKER);assert not open_here(on)
+
+
+@pytest.mark.parametrize('arrived',[True,False])
+def test_an_old_send_is_settled_by_whether_it_arrived(runtime,on,home,hermes,monkeypatch,arrived):
+    assign(on,hermes);item=on.outbox_add('W1','send',WORKER,'They said green.');now=time.time()
+    monkeypatch.setattr(work,'_in_transcript',lambda home,sid,text:arrived and (sid,text)==(WORKER,'They said green.'))
+    monkeypatch.setattr(work,'_PROCESS_STARTED',now+60)
+    row=next(r for r in on.outbox_rows('W1','send') if r['id']==item)
+    work._replay_one(home,on,None,dict(row,host=''),now+30)
+    assert next(r for r in on.outbox_rows('W1','send') if r['id']==item)['outcome']==('accepted' if arrived else 'expired')
 
 
 def test_with_asks_off_work_still_says_how_it_ends(runtime,on,home,hermes):
@@ -225,9 +311,9 @@ def test_turning_it_on_takes_its_other_settings_along(home):
 
 def test_an_endpoint_is_shown_without_a_login_or_key_in_it(desk):
     desk.on.set_meta('impact_route','on')
-    picked(desk.home,provider='custom',model='m',base_url='https://me:pw@api.example.com:8443/v1/decisions?api_key=zzz&version=2&X-Token=yyy')
+    picked(desk.home,provider='custom',model='m',base_url='https://me:pw@api.example.com:8443/v1/decisions?api_key=zzz&version=2&X-Token=yyy&sk-live-1&x=sk_live_2&y=short&api-version=2026-10-01&version='+'Zq9'*12)
     shown=work.app_settings(desk.home)['decision_model']
-    assert shown['endpoint']=='https://api.example.com:8443/v1/decisions?version=2' and shown['format']=='decisions'
+    assert shown['endpoint']=='https://api.example.com:8443/v1/decisions?version=2&api-version=2026-10-01' and shown['format']=='decisions'
 
 
 def test_an_unreadable_registry_costs_only_its_own_note(home,monkeypatch):

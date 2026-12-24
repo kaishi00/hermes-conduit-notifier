@@ -11,6 +11,9 @@ from test_work import work,plugin,home,on,bots,hermes,start,call,as_bot,BOT_CHAT
 rt=work.work_runtime
 
 
+REAL_RESUME=rt.resume_owner  # the fixture below stands in for it
+
+
 @pytest.fixture
 def runtime(home,on,bots,hermes,monkeypatch):
     for name in ('assignment-v1','passive-v1','worker-ask-v1'):
