@@ -313,6 +313,14 @@ def test_a_result_kept_with_the_marker_before_the_update_still_arrives(runtime,o
     assert any('The answer is 42.' in m['content'] for m in runtime.messages[BOT_CHAT])
 
 
+@pytest.mark.parametrize('stopped',[True,False])
+def test_a_cut_off_turns_last_words_carry_no_marker(runtime,on,hermes,stopped):
+    assign(on,hermes)
+    if stopped:on.update('W1',status='stopped')
+    work.turn_ended(WORKER,'[SILENT] Half done.');work.turn_finished(WORKER,failed=False,interrupted=True)
+    assert on.get('W1').status==('stopped' if stopped else 'interrupted') and on.get('W1').last_result=='Half done.'
+
+
 # Questions, settings and the rest
 
 @pytest.mark.parametrize('how',['refused','lost','expired','dropped','queued'])
