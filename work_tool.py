@@ -861,6 +861,20 @@ def _hosted_elsewhere(host: Any) -> bool:
         return True
     except Exception:  # noqa: BLE001 — gone meanwhile, or a start time that isn't one
         return False
+
+
+def _host_gone(host: Any) -> bool:
+    """Whether the process a workstream's (or a job's) host names has ended:
+    not this one, and not another that still runs. False for a host that
+    names no process and start time, so nothing is taken for stopped on that."""
+    pid_text, _, started = str(host or "").partition(":")
+    if not pid_text.isdigit() or not started or str(host) == _host_stamp():
+        return False
+    if int(pid_text) == os.getpid() and not _host_stamp().partition(":")[2]:
+        return False  # this process's own start time can't be read
+    return not _hosted_elsewhere(host)
+
+
 # Workstreams a work_send may be redirecting: the superseded turn's end
 # (interrupted) leaves them running for the redirected turn to settle.
 _redirecting: set[tuple[str, str]] = set()
@@ -5079,7 +5093,8 @@ def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broke
     # Never a row another live process runs: a gateway or TUI on this home
     # restarting didn't stop the dashboard's work (notifier#744).
     stopped = store.interrupt_running(live, before=min(read_at, _PROCESS_STARTED),
-                                      hosted_elsewhere=_hosted_elsewhere)
+                                      hosted_elsewhere=_hosted_elsewhere, host_gone=_host_gone)
+    stopped += [ref for ref in _cut_by_restart_now(store) if ref not in stopped]
     if stopped:
         logger.info("conduit_push: %s were running before a restart; marked interrupted", ", ".join(stopped))
     for step, run in (("recovering", lambda: _recover(home, store, broker, stopped)),
@@ -5095,6 +5110,29 @@ def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broke
 
 
 # Recovery after a restart (C.7): recover the work, never re-run it blindly
+
+# Meta key: a workstream whose turn Restart Now stopped (when it was tapped).
+_CUT = "restart_cut:"
+
+
+def _cut_by_restart_now(store: work_store.Store) -> list[str]:
+    """The workstreams Restart Now stopped in the process before this one, for
+    recovery to carry on like any other a restart cut off. One that had a turn
+    since isn't among them (the turn's start cleared it)."""
+    refs = []
+    for key in store.meta_keys(_CUT):
+        try:
+            at = float(store.get_meta(key) or 0)
+        except ValueError:
+            at = 0.0
+        if not at or at >= _PROCESS_STARTED:
+            continue  # over, or stopped in this process: its restart hasn't come
+        work = store.get(key[len(_CUT):])
+        if work is not None and work.status == "interrupted" and not work.closed_at:
+            refs.append(work.ref)
+        else:
+            store.set_meta(key, "")
+    return refs
 
 
 # Tools whose step changes nothing outside the chat: an open one doesn't make
@@ -5267,6 +5305,8 @@ RECOVERY_POLL_S = 5.0
 CONTINUE = ("Hermes restarted while you were working on this, and your last turn was cut off. Nothing that could "
             "change things was in flight. {done}Carry on from where you were, without redoing finished steps, and "
             "end with your report as before.")
+WAITED = ("Hermes restarted while you were waiting for background jobs, and they ended with it. {done}Carry on from where "
+          "you were, without redoing finished steps, and end with your report as before.")
 CHECK = ("Hermes restarted while you were running {tool} ({summary}). Find out whether that step took effect and "
          "report back. Change nothing.")
 
@@ -5339,6 +5379,13 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
         uncertain.append({"tool": str(gap.get("tool") or "a tool"),
                           "summary": str(gap.get("summary") or "its journal entry couldn't be written"),
                           "check": gap.get("check")})
+    cut = store.get_meta(_CUT + ref)
+    if cut:
+        # Restart Now stopped its turn: a step that didn't end well since the
+        # tap may have taken effect, as one the shutdown itself cut off may.
+        store.set_meta(_CUT + ref, "")
+        uncertain += [step for step in steps if step["outcome"] not in ("ok", "timed_out")
+                      and (step["ended_at"] or 0) >= float(cut) and not _reads_only(step["tool"])]
     finished = [step for step in steps if step["ended_at"] and step["outcome"] == "ok"
                 and not _reads_only(step["tool"])]
     store.close_open_steps(ref, "interrupted")
@@ -5390,7 +5437,7 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
         done = ("Steps that already finished (don't repeat them): "
                 + "; ".join(_cut(f"{_shown_tool(step['tool'])}: {step['summary']}", 120) for step in finished[-8:])
                 + ". ") if finished else ""
-        text = CONTINUE.format(done=done)
+        text = (WAITED if work_runtime.lost(store, ref) else CONTINUE).format(done=done)
         item = ""
         try:
             item = store.outbox_add(ref, "continue", work.session_id, text)
@@ -5884,6 +5931,9 @@ def start_recovery(home: Optional[Path] = None) -> None:
             return
         try:
             _sweep(home, work_store.Store(home))
+            while str(home) not in _swept and time.monotonic() < deadline:
+                time.sleep(RECOVERY_POLL_S)  # this bot's own session host isn't up yet
+                _sweep(home, work_store.Store(home))
             work_runtime.recover(work_store.Store(home))
             work_stall.watch(home)
         except Exception:  # noqa: BLE001
@@ -7376,8 +7426,9 @@ def _turn_started(session_id: Any) -> bool:
     # Its host is the process running this turn, wherever it was started or
     # sent from, so only a restart of this one takes it for stopped (notifier#744).
     work_store.Store(home).update(work.ref, turn_at=began, host=_host_stamp())
-    if work_store.Store(home).get_meta(_CHECK + work.ref):
-        work_store.Store(home).set_meta(_CHECK + work.ref, "")  # a new turn: nothing left to check first
+    for key in (_CHECK, _CUT):
+        if work_store.Store(home).get_meta(key + work.ref):
+            work_store.Store(home).set_meta(key + work.ref, "")  # a new turn: nothing left to check first, or to carry on
     work_runtime.begin(work_store.Store(home),work,began)
     _watch_shutdown()  # so a restart during it is told from a user's stop
     with _wake_lock:
@@ -7640,7 +7691,11 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
         with _wake_lock:
             began = _turn_began.pop(_began_key(home, work.ref), None)
         _notice_user_words(home, store, work, began)
-        store.update(work.ref, status="interrupted", last_result=work_runtime.unmarked(text), only_if=_SETTLES)
+        asked = work_store.restart_asked(home)
+        if store.update(work.ref, status="interrupted", last_result=work_runtime.unmarked(text), only_if=_SETTLES) and asked:
+            # Restart Now stopped it, not the user. If that restart never
+            # comes it stays interrupted, for them to continue.
+            store.set_meta(_CUT + work.ref, str(asked))
         return True
     with _wake_lock:
         owner_turn=_turn_began.get(_began_key(home,work.ref))
@@ -7653,6 +7708,8 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
         with _wake_lock:
             _turn_began.pop(_began_key(home,work.ref),None)
             _process_receipts.pop((str(home),work.ref),None)
+        if store.get_meta(_CONTINUED + work.ref):
+            store.set_meta(_CONTINUED + work.ref, "")  # it ended on its own: a later restart may continue it again
         return True
     text = work_runtime.unmarked(text)
     # Check only the precise prior wait, outside the wake lock. A marked
@@ -10574,6 +10631,8 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
                 answers: set[str], tells: set[str], checks: set[str], items: list[str]) -> None:
     if not lines:
         return
+    if len(items) == len(lines) and all(items) and _is_shutting_down():
+        return  # Hermes takes no turn now: their outbox rows go out again after the restart
     if len(items)==len(lines) and any(item.startswith('result-') for item in items):
         keep=[]
         for item,line in zip(items,lines):

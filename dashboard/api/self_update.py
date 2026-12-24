@@ -667,6 +667,15 @@ _forced_for_job: Optional[str] = None
 _forcing = threading.Event()
 
 
+def _note_restart_asked() -> None:
+    """Before the app stops the running chats: so each bot's workstreams are
+    continued after the restart instead of counting as stopped by the user."""
+    try:
+        core._plugin_package_module("work_store").note_restart_asked(_hermes_homes()[0])
+    except Exception:  # noqa: BLE001 — the restart goes on; stopped work then waits for the user
+        logger.warning("Conduit plugin: couldn't note the restart for running workstreams", exc_info=True)
+
+
 def _forget_restart_now() -> None:
     """A new update starts with no Restart now and no forced restart of its own."""
     global _forced_restart_at, _forced_for_job
@@ -1747,6 +1756,7 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
             detail="The host manages the Conduit plugin, so restarting the gateway is handled by the host",
             headers={"Cache-Control": "no-store"},
         )
+    await asyncio.to_thread(_note_restart_asked)
     if not force:
         _restart_now.set()
         return {"ok": True, "forced": False}

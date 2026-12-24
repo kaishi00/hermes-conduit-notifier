@@ -1278,8 +1278,11 @@ def test_the_gateway_work_route_answers_and_restart_now_sets_the_flag(monkeypatc
     client = TestClient(app)
     answer = client.get("/self/gateway-work")
     assert answer.status_code == 200 and answer.json()["count"] == 0
+    noted = []
+    monkeypatch.setattr(api.self_update, "_note_restart_asked", lambda: noted.append(api.self_update._restart_now.is_set()))
     assert client.post("/self/gateway-work/restart-now").json() == {"ok": True, "forced": False}
     assert api.self_update._restart_now.is_set()
+    assert noted == [False]  # before anything is stopped
     assert "gateway-work" in api.capabilities.ROUTE_CAPABILITIES
 
 
