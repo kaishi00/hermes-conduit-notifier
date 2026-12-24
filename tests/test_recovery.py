@@ -288,9 +288,29 @@ def test_a_finished_report_never_carries_the_marker(runtime,on,hermes):
     told=[m['content'] for m in runtime.messages[BOT_CHAT]];assert any('The answer is 42.' in x for x in told) and not any('[SILENT]' in x for x in told)
 
 
-@pytest.mark.parametrize('said,shown',[('[SILENT] — waiting for the tests.','waiting for the tests.'),('[SILENT]\nDone.','Done.'),('[SILENT]',''),
-                                       ('[SILENT] ',''),('Done.\n[SILENT]',''),('`[SILENT]` is the marker.',''),('',''),('[SILENT] - 5 left','5 left'),('[SILENT] -5 left','-5 left'),('[SILENT]\n- a\n- b','- a\n- b')])
-def test_what_a_turn_wrote_after_silent(said,shown):assert rt.unmarked(said)==shown
+@pytest.mark.parametrize('said,shown',[('[SILENT] — waiting for the tests.','waiting for the tests.'),('[SILENT]\nDone.','Done.'),
+    ('[SILENT]','[SILENT]'),('[SILENT] ','[SILENT]'),('[SILENT].','[SILENT]'),('[SILENT] —','[SILENT]'),('[SILENT] -','[SILENT]'),
+    ('Done.\n[SILENT]','Done.\n[SILENT]'),('`[SILENT]` is the marker.','`[SILENT]` is the marker.'),('',''),
+    ('[SILENT] - 5 left','5 left'),('[SILENT] -5 left','-5 left'),('[SILENT]\n- a\n- b','- a\n- b')])
+def test_what_a_turn_wrote_without_silent(said,shown):assert rt.unmarked(said)==shown
+
+
+@pytest.mark.parametrize('said',['[SILENT].','[SILENT] —'])
+def test_silent_with_only_punctuation_is_a_wait(runtime,on,hermes,said):
+    assign(on,hermes);launch(runtime,JOB,61);end(runtime,said,None)
+    assert snapshot(on)['state']=='waiting' and '[SILENT]' not in on.get('W1').last_result and not runtime.messages[BOT_CHAT]
+
+
+def test_a_result_kept_with_the_marker_before_the_update_still_arrives(runtime,on,home,hermes,monkeypatch):
+    assign(on,hermes)
+    with monkeypatch.context() as m:  # the version before, its Bot Chat in a turn
+        m.setattr(rt,'unmarked',lambda body:body);m.setattr(work,'_coordinator_busy',lambda *_:True);m.setattr(work.work_broker.Broker,'wake',lambda *_:'queued')
+        end(runtime,'[SILENT] The answer is 42.','completed')
+    assert on.get('W1').last_result.startswith('[SILENT]') and not runtime.messages[BOT_CHAT]
+    row=next(r for r in on.outbox_rows('W1','line') if r['id'].startswith('result-'))
+    with on._db() as con:con.execute("UPDATE outbox SET outcome='' WHERE id=?",(row['id'],))
+    assert rt.deliver(on,BOT_CHAT,row['id'],row['text'])=='stored'
+    assert any('The answer is 42.' in m['content'] for m in runtime.messages[BOT_CHAT])
 
 
 # Questions, settings and the rest

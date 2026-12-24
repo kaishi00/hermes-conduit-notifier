@@ -689,11 +689,12 @@ def restore(store,w,mode,gap):
     return True
 
 def unmarked(body):
-    """What a turn wrote after a [SILENT] it opened with, or '' for one that opened with none. Told to answer only that, a
-    model still adds a line («[SILENT] The build is running.»; Eric, 2026-12-24): it means the same, and
-    the marker isn't for reading."""
+    """What a turn wrote, without a [SILENT] it opened with; only the marker when nothing but punctuation follows it. Told
+    to answer only that, a model still adds a line («[SILENT] The build is running.»; Eric, 2026-12-24): it means the
+    same, and the marker isn't for reading."""
     text=body.strip()
-    return re.sub(r'^(?:[^\S\n]*(?:[:.,;–—]+|-+(?=\s))\s*|\s*)','',text[len('[SILENT]'):]) if text.startswith('[SILENT]') else ''
+    if not text.startswith('[SILENT]'):return body
+    return re.sub(r'^(?:[^\S\n]*(?:[:.,;–—]+|-+(?=\s|$))\s*|\s*)','',text[len('[SILENT]'):]) or '[SILENT]'
 
 
 def yielded(store,w,began,said=False):
@@ -737,7 +738,7 @@ def _settle(store,w,body,began,failed):
     try:
         if not state(store,w.ref):return False
         from . import work_coord, work_questions, work_routes, work_worker_ask
-        note,raw=unmarked(body),body;body=note or body
+        raw=body;body=unmarked(body);silent=raw.strip().startswith('[SILENT]')
         wrote=t._notice_user_words(store.home,store,w,began)
         sent=[] if wrote else work_worker_ask.closing(store,w,body,began,failed)  # words to the user are theirs
         owed=t._asked_for(store,w)
@@ -746,7 +747,7 @@ def _settle(store,w,body,began,failed):
         here=work_routes.reading(store.home,w.session_id,began)
         work_coord.check_deliveries(store.home,store,w,t._in_transcript)
         # Never when the user wrote this turn: silence isn't an answer to them.
-        if (body=='[SILENT]' or note) and not failed and not wrote:yielded(store,w,began)
+        if silent and not failed and not wrote:yielded(store,w,began)
         elif owed and body.strip() and not (failed or wrote or w.error):
             from . import work_stall
             if work_stall.on_job(store,w,ending=True):yielded(store,w,began,said=True)
@@ -940,7 +941,7 @@ def deliver(store,chat,item,line):
                 if (a['state']!='completed' or not safe(store,con,a,w)
                         or a.get('delivery_frontier')!=frontier(con,w)):return None
                 last=db.get_messages(a['session'])[-1]
-                if last['id']!=a['source'] or (unmarked(last['content']) or last['content'])!=w.last_result:return None
+                if last['id']!=a['source'] or unmarked(last['content'])!=unmarked(w.last_result):return None  # one kept before the marker was left off has it
                 if busy:return 'busy'
                 try:
                     db.append_completion_note(chat,item,line,'internal_notification',{'completion_note':[item],'assignment_ref':w.ref,'assignment_title':w.title})

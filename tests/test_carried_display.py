@@ -349,6 +349,15 @@ def test_a_history_rebuilt_without_display_fields_gets_them_from_the_chats_store
     assert [kept[uid].get("display_kind") for uid in ("u2", "u3", "u4", "u5", "u6")] == [None] * 5
 
 
+def test_two_kept_rows_of_one_uid_each_find_their_own(carried, chat, tmp_path):
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("INSERT INTO messages VALUES (11, 'bot-chat', 'user', 'Another update', 0, 'internal_notification', NULL, 'u1')")
+    conn.commit()
+    conn.close()
+    rows = _compress(carried, [*chat, {"role": "user", "content": "Another update", "message_uid": "u1"}], "bot-chat")
+    assert [row.get("display_kind") for row in rows if row.get("message_uid") == "u1"] == ["hidden", "internal_notification"]
+
+
 def test_a_compaction_that_changed_nothing_is_left_as_it_is(carried, chat):
     same = lambda messages, current_tokens=None, focus_topic=None: [dict(row, _db_persisted=True) for row in messages]  # noqa: E731
     assert not any("display_kind" in row for row in _compress(carried, chat, "bot-chat", same))

@@ -7654,7 +7654,7 @@ def _turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress
             _turn_began.pop(_began_key(home,work.ref),None)
             _process_receipts.pop((str(home),work.ref),None)
         return True
-    text = work_runtime.unmarked(text) or text
+    text = work_runtime.unmarked(text)
     # Check only the precise prior wait, outside the wake lock. A marked
     # "Still working." can stand for it as it can for a fresh launch (notifier
     # issue 1878); an unmarked one is an ordinary report.

@@ -124,8 +124,10 @@ def restore(before: Any, after: Any) -> int:
 def stored(db_path: Path, session_id: str, kept: Any) -> list[dict]:
     """The rows this chat's store shows some way for the user rows of ``kept`` that have no display kind, as
     ``restore`` reads them. A history is rebuilt without a row's outer blank space, so that never tells two apart."""
-    texts = {_uid(row): row["content"] for row in kept if _uid(row) and row.get("role") == "user"
-             and not row.get("display_kind") and isinstance(row.get("content"), str)}
+    texts: dict[str, dict[str, str]] = {}  # by uid, then by the text without its outer blank space
+    for row in kept:
+        if _uid(row) and row.get("role") == "user" and not row.get("display_kind") and isinstance(row.get("content"), str):
+            texts.setdefault(_uid(row), {})[row["content"].strip()] = row["content"]
     if not texts or not session_id or not db_path.is_file():
         return []
     found = []
@@ -136,13 +138,14 @@ def stored(db_path: Path, session_id: str, kept: Any) -> list[dict]:
                     "SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? "
                     f"AND message_uid IN ({','.join('?' * len(uids))}) AND role = 'user' AND display_kind IS NOT NULL "
                     "AND display_kind != ? ORDER BY id", (session_id, *uids, STEER)):
-                if not isinstance(content, str) or content.strip() != texts[uid].strip():
+                text = texts[uid].get(content.strip()) if isinstance(content, str) else None
+                if text is None:
                     continue
                 try:
                     shown = json.loads(metadata) if metadata else None
                 except ValueError:
                     shown = None
-                found.append({"message_uid": uid, "role": "user", "content": texts[uid], "display_kind": kind,
+                found.append({"message_uid": uid, "role": "user", "content": text, "display_kind": kind,
                               "display_metadata": shown if isinstance(shown, dict) else None})
     finally:
         conn.close()
