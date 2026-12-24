@@ -539,12 +539,15 @@ class PresentStore:
                     prompt["scope"] = "once"
             return _pc_status(prompt)
 
-    def run_ask_for(self, call: Any) -> bool:
+    def run_ask_for(self, call: Any, session_id: Any = None) -> bool:
         """Whether Conduit for desktop kept a copy of its ask for this tool call (device_asks): the phone got an
         ask it can answer, so the plain notice stays quiet."""
         if not isinstance(call, str) or not call:
             return False
-        return any(prompt.get("pc", {}).get("call") == call for prompt in self._load()["prompts"])
+        # Only a copy still waiting: an old one for a reused id never quiets a new ask's notice.
+        return any(prompt.get("pc", {}).get("call") == call and prompt["status"] == "waiting"
+                   and (not session_id or prompt.get("session_id") == session_id)
+                   for prompt in self._load()["prompts"])
 
     def withdraw_pc(self, prompt_id: Any) -> str:
         """The chat's action was answered or given up on: its ask leaves every Conduit. The status after."""

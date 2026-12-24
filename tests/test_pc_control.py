@@ -906,10 +906,10 @@ def test_run_ask_scope_once_only_on_an_allow_and_only_for_run_asks(tmp_path):
 
 
 def test_run_preview_shows_what_it_runs_as_typed_and_fits_the_prompt():
-    tricky = "rm *.log _tmp_\n```\n" + "x" * 5000
+    tricky = "rm *.log _tmp_ &amp;\n```\n" + "x" * 5000
     preview = api.pc_control._run_preview("Run a script", tricky, "A chat")
     assert len(preview) <= 2000 and preview.endswith("x…")
-    assert "rm \\*\\.log \\_tmp\\_\n\\`\\`\\`\n" in preview
+    assert "rm \\*\\.log \\_tmp\\_ \\&amp;\n\\`\\`\\`\n" in preview
     assert api.pc_control._run_preview("same", "same", "") == "same"
 
 

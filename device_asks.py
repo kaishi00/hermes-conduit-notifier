@@ -123,7 +123,7 @@ class _Wait:
             for module in _loads("live_steps"):
                 _quietly(lambda: module.step(self.session_id, "approval"))
             # Conduit for desktop kept its ask for the phone, which answers it there: that ask is the push.
-            if not _phone_answers(self.call):
+            if not _phone_answers(self.call, self.session_id):
                 self._push()
 
     def _push(self) -> None:
@@ -146,12 +146,12 @@ class _Wait:
                            self.computer or "the user's computer", exc_info=True)
 
 
-def _phone_answers(call: str) -> bool:
+def _phone_answers(call: str, session_id: str = "") -> bool:
     """Whether the computer kept a copy of this ask the phone can answer (``POST /pc/asks``)."""
     if not call:
         return False
     try:
-        return PresentStore(get_hermes_home()).run_ask_for(call)
+        return PresentStore(get_hermes_home()).run_ask_for(call, session_id)
     except Exception:  # noqa: BLE001 — unreadable: the notice goes, as before
         return False
 

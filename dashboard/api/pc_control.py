@@ -235,7 +235,7 @@ def _run_preview(summary: str, detail: str, chat: str) -> str:
 
 
 # Escaped in what the bot runs, so a command's `*`, `_` or backticks show as typed, not as Markdown.
-_MARKS = frozenset("\\`*_{}[]()#+-.!|~<>")
+_MARKS = frozenset("\\`*_{}[]()#+-.!|~<>&")
 
 
 @router.post("/pc/asks")

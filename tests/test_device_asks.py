@@ -210,7 +210,7 @@ def test_a_broken_step_copy_never_reaches_hermes_answer(steps, monkeypatch):
 def test_an_ask_the_phone_can_answer_sets_the_step_without_the_plain_notice(steps, monkeypatch):
     # Conduit for desktop kept a copy for the phone (POST /pc/asks): its own push is the one the user gets.
     monkeypatch.setattr(asks, "NOTICE_AFTER_S", 0.01)
-    monkeypatch.setattr(asks, "_phone_answers", lambda call: call == "call-9")
+    monkeypatch.setattr(asks, "_phone_answers", lambda call, session: call == "call-9" and session == "sess-1")
     gate = threading.Event()
     pushed = []
     route = Route(gate=gate)
@@ -231,4 +231,9 @@ def test_phone_answers_reads_the_profiles_present_store(tmp_path, monkeypatch):
     present = asks.PresentStore(tmp_path)
     present.exchange({"installation_id": "phone-install-1", "features": ["run-asks"], "results": []})
     present.ask_run("Allow?", "ls", session_id="sess-1", pc={"computer": "pc-1", "request": "r-1", "call": "call-9"})
-    assert asks._phone_answers("call-9") and not asks._phone_answers("call-8") and not asks._phone_answers("")
+    assert asks._phone_answers("call-9", "sess-1") and not asks._phone_answers("call-8") and not asks._phone_answers("")
+    assert not asks._phone_answers("call-9", "sess-2"), "another chat's copy"
+    # Answered or taken back: a new ask reusing the id gets its notice.
+    present.withdraw_pc(present.ask_run("Allow?", "ls", session_id="sess-3",
+                                        pc={"computer": "pc-1", "request": "r-2", "call": "call-7"})["id"])
+    assert not asks._phone_answers("call-7", "sess-3")
