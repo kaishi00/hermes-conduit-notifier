@@ -3404,3 +3404,31 @@ def test_an_alert_whose_timer_cannot_start_rings_as_without_the_setting(home, fa
     calls.alert("sk-1", "approval", "Run it", profile="default")
     assert calls._later == {}
     assert calls._store(home).next_due() - clock[0] == 60
+
+
+def test_a_held_alert_answered_while_it_is_written_is_dropped(home, fake, clock, later, monkeypatch):
+    _near(home, monkeypatch, 3600.0)
+    monkeypatch.setattr(calls, "_wait_for_holds", lambda home, profile: pytest.fail("rang"))
+    answers = iter([True, False])
+    calls.alert("sk-1", "approval", "Run it", profile="default", still_asked=lambda: next(answers))
+    later[0].work()
+    assert calls._store(home).next_due() is None
+
+
+def test_a_held_alert_rings_for_the_chats_other_approval(home, fake, clock, later, monkeypatch):
+    # The first was interrupted and reported nothing; the second has no timer of its own.
+    _near(home, monkeypatch, 3600.0)
+    monkeypatch.setattr(calls, "_wait_for_holds", lambda home, profile: None)
+    waiting = [{"request_id": "r1"}, {"request_id": "r2"}]
+    gate = types.ModuleType("approval.gate")
+    gate.list_gateway_approvals = lambda key: list(waiting)
+    gate.get_pending_gateway_approval = lambda key: waiting[0] if waiting else None
+    monkeypatch.setitem(sys.modules, "approval", types.ModuleType("approval"))
+    monkeypatch.setitem(sys.modules, "approval.gate", gate)
+    for request in ("r1", "r2"):
+        plugin._pre_approval_request(session_key="sk-1", session_id="st-1", description="Run the migration",
+                                     command=request, request_id=request, turn_id="t1")
+    assert len(calls._later) == 1
+    del waiting[0]
+    later[0].work()
+    assert calls._store(home).next_due() == clock[0]

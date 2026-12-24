@@ -2346,9 +2346,9 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         push()
 
     raised = time.monotonic()
-    request = _queued_approval(kwargs)
-    # One the queue doesn't hold (asked at a terminal, or an older Hermes) can't be looked up.
-    still_asked = (lambda: _queued_approval({**kwargs, "request_id": request}) != "") if request else None
+    # Any approval the chat still waits on: its one held call is for them all. One the queue
+    # doesn't hold (asked at a terminal, or an older Hermes) can't be looked up.
+    still_asked = (lambda: _still_asked(session_id)) if _queued_approval(kwargs) else None
 
     def list_waiting() -> None:
         # Again when an approval delivered after this one is answered first: the

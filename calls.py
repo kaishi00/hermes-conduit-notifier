@@ -537,10 +537,14 @@ def in_call() -> bool:
 def _ring_later(home: Any, ids: list[str], reason: str, seconds: float, profile: str,
                 still_asked: Callable[[], bool] | None = None) -> bool:
     """Raises the approval's alert, due at once, after ``seconds``, unless
-    ``still_asked`` says by then that Hermes no longer waits on it. The one
+    ``still_asked`` says by then that the chat waits on none. The one
     already waiting for these ids stays, as ``add_alert`` keeps it. False when
     no timer could start."""
     key = (str(home), tuple(ids))
+
+    def over() -> bool:
+        # An approval that was interrupted may never report an answer.
+        return _stopped.is_set() or (still_asked is not None and not still_asked())
 
     def ring() -> None:
         with _later_lock:
@@ -548,14 +552,15 @@ def _ring_later(home: Any, ids: list[str], reason: str, seconds: float, profile:
                 return
             del _later[key]
         try:
-            # An approval that was interrupted may never report an answer.
-            if still_asked is not None and not still_asked():
+            if over():
                 return
-            # Kept in the store, it would ring at the next start for an approval that's gone.
-            if _stopped.is_set():
+            store = _store(home)
+            if store.add_alert(ids, "approval", reason, delay_s=0) is None:
                 return
-            if _store(home).add_alert(ids, "approval", reason, delay_s=0) is not None:
-                _wait_for_holds(home, profile)
+            if over():  # while it was written: kept, it would ring now or at the next start
+                store.cancel_alerts(ids[0], "approval")
+                return
+            _wait_for_holds(home, profile)
         except Exception:  # noqa: BLE001
             logger.warning("Conduit could not set up an alert call", exc_info=True)
 
@@ -591,7 +596,7 @@ def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session
     know the session by when ``session_id`` is the gateway's key, so the
     turn's end drops the alert and its outcome reaches the next turn.
     ``age_s``: how long ago Hermes raised it, for one listed again.
-    ``still_asked``: whether Hermes still waits on it, asked when a call held
+    ``still_asked``: whether the chat still waits on an approval, asked when a call held
     until shortly before it expires comes due. Never
     raises: a hook calls this."""
     ids = list(dict.fromkeys(value for value in (session_id, turn_session_id) if value))
