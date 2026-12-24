@@ -534,10 +534,17 @@ def in_call() -> bool:
         return False
 
 
-def _ring_later(home: Any, ids: list[str], reason: str, seconds: float, profile: str) -> None:
-    """Raises the approval's alert, due at once, after ``seconds``. The one
-    already waiting for these ids stays, as ``add_alert`` keeps it."""
+def _ring_later(home: Any, ids: list[str], reason: str, seconds: float, profile: str,
+                still_asked: Callable[[], bool] | None = None) -> bool:
+    """Raises the approval's alert, due at once, after ``seconds``, unless
+    ``still_asked`` says by then that the chat waits on none. The one
+    already waiting for these ids stays, as ``add_alert`` keeps it. False when
+    no timer could start."""
     key = (str(home), tuple(ids))
+
+    def over() -> bool:
+        # An approval that was interrupted may never report an answer.
+        return _stopped.is_set() or (still_asked is not None and not still_asked())
 
     def ring() -> None:
         with _later_lock:
@@ -545,8 +552,15 @@ def _ring_later(home: Any, ids: list[str], reason: str, seconds: float, profile:
                 return
             del _later[key]
         try:
-            if _store(home).add_alert(ids, "approval", reason, delay_s=0) is not None:
-                _wait_for_holds(home, profile)
+            if over():
+                return
+            store = _store(home)
+            if store.add_alert(ids, "approval", reason, delay_s=0) is None:
+                return
+            if over():  # while it was written: kept, it would ring now or at the next start
+                store.cancel_alerts(ids[0], "approval")
+                return
+            _wait_for_holds(home, profile)
         except Exception:  # noqa: BLE001
             logger.warning("Conduit could not set up an alert call", exc_info=True)
 
@@ -556,9 +570,16 @@ def _ring_later(home: Any, ids: list[str], reason: str, seconds: float, profile:
     timer.daemon = True
     with _later_lock:
         if _stopped.is_set() or any(held[0] == key[0] and set(held[1]) & set(ids) for held in _later):
-            return
+            return True
         _later[key] = timer
-    timer.start()
+    try:
+        timer.start()
+    except RuntimeError:  # no thread to be had: the entry would hold back the chat's next alerts
+        with _later_lock:
+            if _later.get(key) is timer:
+                del _later[key]
+        return False
+    return True
 
 
 def _drop_later(session_id: str | None = None, home: Any = None) -> None:
@@ -569,12 +590,14 @@ def _drop_later(session_id: str | None = None, home: Any = None) -> None:
 
 
 def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session_id: str = "",
-          age_s: float = 0.0) -> None:
+          age_s: float = 0.0, still_asked: Callable[[], bool] | None = None) -> None:
     """Hermes waits on the user's approval or answer: call if it stays
     unanswered (alert calls on). ``turn_session_id``: the id the turn hooks
     know the session by when ``session_id`` is the gateway's key, so the
     turn's end drops the alert and its outcome reaches the next turn.
-    ``age_s``: how long ago Hermes raised it, for one listed again. Never
+    ``age_s``: how long ago Hermes raised it, for one listed again.
+    ``still_asked``: whether the chat still waits on an approval, asked when a call held
+    until shortly before it expires comes due. Never
     raises: a hook calls this."""
     ids = list(dict.fromkeys(value for value in (session_id, turn_session_id) if value))
     if not ids:
@@ -587,8 +610,7 @@ def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session
         if kind == "approval" and settings["ring_near_expiry"] and settings["enabled"] and settings["alerts"]:
             # Never sooner than without the setting; a timeout too short to wait for leaves that.
             later = min(approval_timeout() - EXPIRY_LEAD_S, NEAR_EXPIRY_MAX_S) - age_s
-            if later > delay:
-                _ring_later(home, ids, reason, later, profile)
+            if later > delay and _ring_later(home, ids, reason, later, profile, still_asked):
                 return
         if store.add_alert(ids, kind, reason, delay_s=delay) is not None:
             _wait_for_holds(home, profile)

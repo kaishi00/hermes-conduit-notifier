@@ -2346,6 +2346,9 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         push()
 
     raised = time.monotonic()
+    # Any approval the chat still waits on: its one held call is for them all. One the queue
+    # doesn't hold (asked at a terminal, or an older Hermes) can't be looked up.
+    still_asked = (lambda: _still_asked(session_id)) if _queued_approval(kwargs) else None
 
     def list_waiting() -> None:
         # Again when an approval delivered after this one is answered first: the
@@ -2353,7 +2356,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         # With alert calls on, an approval left unanswered for a minute calls the
         # user too (#449), beside the answerable notification.
         calls.alert(session_id, "approval", description, profile=_current_profile(),
-                    turn_session_id=turn_session, age_s=time.monotonic() - raised)
+                    turn_session_id=turn_session, age_s=time.monotonic() - raised, still_asked=still_asked)
         keep_waiting()
 
     def keep_waiting() -> None:
