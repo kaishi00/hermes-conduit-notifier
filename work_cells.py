@@ -15,7 +15,7 @@ import uuid
 from . import work_runtime as rt, work_store
 
 
-_PREFIX='cell-child:'
+_PREFIX=rt.CELL
 
 
 @dataclass
@@ -70,8 +70,8 @@ def _child(cell,kwargs,invoke):
     try:step=_begin(cell,call,name)
     except Exception:
         rt.log_route(cell.store,'cell-child-unrecorded',work=cell.ref)
-        step=None
-    if step is None:return invoke()  # keeping a record never stops the work
+        step=0  # keeping a record never stops the work, and a job it starts is still one to wait for
+    if step is None:return invoke()
     # An exception or a lost callback leaves the row open. Never dispatched again.
     result=invoke()
     try:
@@ -80,6 +80,12 @@ def _child(cell,kwargs,invoke):
                 con.execute('UPDATE steps SET ended_at=?,outcome=? WHERE id=? AND ended_at=0',(time.time(),outcome(result),step))
     except Exception:
         rt.log_route(cell.store,'cell-child-unknown',work=cell.ref)
+    if step:
+        try:
+            from . import work_decisions
+            work_decisions.observed(cell.store.home,cell.store.get(cell.ref),name,call,outcome(result)=='ok',result)
+        except Exception:
+            rt.log_route(cell.store,'cell-evidence-unrecorded',work=cell.ref)
     if name=='terminal' and outcome(result)=='ok':
         try:  # a job started inside a cell is one the work can wait for, as any other
             from . import work_tool as t

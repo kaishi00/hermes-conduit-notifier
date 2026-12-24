@@ -259,7 +259,12 @@ def shown(url):
     except ValueError:
         return ''
     private = re.compile(r'key|token|secret|pass|auth|sig|credential|code', re.I)
-    kept = [pair for pair in parts.query.split('&') if not private.search(urllib.parse.unquote_plus(pair.partition('=')[0]))]
+    kept = []
+    for pair in parts.query.split('&'):
+        name, given, value = (urllib.parse.unquote_plus(part) for part in pair.partition('='))
+        # A short plain value (a version, a region) is shown. A bare or a long one may be the key itself.
+        if given and not private.search(name) and re.fullmatch(r'(?!sk-)[\w.:-]{0,24}', value):
+            kept.append(pair)
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc.rpartition('@')[2], parts.path, '&'.join(kept), ''))
 
 
