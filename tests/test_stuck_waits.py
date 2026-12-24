@@ -1,4 +1,4 @@
-"""Healthy waits that read as blocked (2026-12-24: 25 of 30 alerts to one Bot Chat). A blocked assignment gets no recovery, so
+"""Healthy waits that read as blocked (2026-12-24: 24 of 30 alerts to one Bot Chat). A blocked assignment gets no recovery, so
 its next lost notice stays lost. Each is paired with the case that must stay blocked."""
 import sqlite3,sys,time
 import pytest
