@@ -103,14 +103,30 @@ def attach(store,w,direct=False,*,group=False,since=None):
             save(con,a,'working','enrolled' if since else 'assigned')
 
 
+def follow_chat(store,w):
+    """The workstream under the id its Bot Chat has now. A chat condensed into a new session keeps going under a new id, and
+    work from before still named the old one, so it was never enrolled: it read Done while its job ran (Raiden's W58,
+    2026-12-24). Only for a chat proven to be the same one; anything else comes back as it was."""
+    from . import work_tool as t
+    chat=t._bot_chat_of(store.home)
+    if (not chat or w.coordinator==chat or not work_worker_ask.ordinary(w,w.coordinator)
+            or w.coordinator not in work_worker_ask.lineage(store.home,chat)[1:]):return w
+    with store._db() as con:
+        moved=con.execute("UPDATE work SET coordinator=?,requested_by=json_set(requested_by,'$.via',?),reply_to=json_set(reply_to,'$.session',?) "
+                          "WHERE ref=? AND coordinator=? AND closed_at=0",(chat,chat,chat,w.ref,w.coordinator)).rowcount
+        if moved:trace(con,w.ref,'coordinator-condensed')
+    return store.get(w.ref) if moved else w
+
+
 def enrol(store,ref,began):
     """An older workstream joins at the start of a turn, once nothing is outstanding that nobody registered."""
     if not enabled(store.home):return
     try:
         from . import work_tool as t
         w=store.get(ref)
-        if (not w or w.status!='running' or w.turn_at!=began or state(store,ref) or not t._watched(w)
-                or not coordinated(store) or work_worker_ask.denial(store.home,w.session_id,w,w.coordinator,asks=False)):return
+        if not w or w.status!='running' or w.turn_at!=began or state(store,ref) or not t._watched(w) or not coordinated(store):return
+        w=follow_chat(store,w)
+        if (work_worker_ask.denial(store.home,w.session_id,w,w.coordinator,asks=False)):return
         reg=registry()
         if not reg or any(x.parent_session_id==w.session_id and not x.exited for x in list(reg._running.values())):return
         with store._db(write=False) as con:
