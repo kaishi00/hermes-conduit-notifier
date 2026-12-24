@@ -271,10 +271,11 @@ async def post_pc_asks(request: Request, response: Response, profile: Optional[s
                 pc={"computer": computer, "request": body.get("request"), "name": name, "bot": text("bot", 80),
                     "call": body.get("call")})
         except module.PresentError as exc:
-            if exc.code == "invalid":
+            # A body with nothing to show is the caller's to fix; anything else means no phone takes it now.
+            if exc.code in ("invalid", "no_preview", "no_title"):
                 raise core.TokenError(400, str(exc))
             return {"id": ""}
-        _wake_phone(prompt["id"], title, text("summary", 200))
+        _wake_phone(prompt["id"], str(prompt.get("title") or title), text("summary", 200))
         return {"id": prompt["id"]}
 
     return await _pc_route(profile, response, keep, "asks", acquired=True)
