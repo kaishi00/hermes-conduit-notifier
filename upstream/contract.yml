@@ -918,6 +918,12 @@ moved_modules:
 # A listed test xfails while it fails with this signature, and fails when it
 # passes (upstream fixed it: review the workaround) or fails differently.
 known_failures:
+  - test: test_a_gateway_turns_history_keeps_its_rows_display
+    signature: rebuilt without its display kind
+    issue: kaishi00/hermes-conduit-notifier#1959
+    upstream: gateway/run.py _build_replay_entry rebuilds a stored row for the next turn without display_kind, so a compaction writes a hidden row back as a plain one
+    since: v1.1.0
+    workaround: carried_display.py takes a kept row's display fields from the chat's store by message_uid
   - test: test_hermes_describes_a_bundle_as_its_toolsets
     signature: only the named toolsets on
     issue: kaishi00/hermes-conduit-desktop#1110

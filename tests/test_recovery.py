@@ -281,8 +281,15 @@ def test_a_line_beside_silent_with_nothing_to_wait_for_is_told_without_it(runtim
     assert snapshot(on)['state']!='waiting' and len(told)==1 and 'waiting for the tests.' in told[0] and '[SILENT]' not in told[0]
 
 
+def test_a_finished_report_never_carries_the_marker(runtime,on,hermes):
+    assign(on,hermes);end(runtime,'[SILENT] The answer is 42.','completed')
+    assert snapshot(on)['state']=='completed' and on.get('W1').last_result=='The answer is 42.'
+    line=on.outbox_rows('W1','line')[-1]['text'];assert 'The answer is 42.' in line and '[SILENT]' not in line
+    told=[m['content'] for m in runtime.messages[BOT_CHAT]];assert any('The answer is 42.' in x for x in told) and not any('[SILENT]' in x for x in told)
+
+
 @pytest.mark.parametrize('said,shown',[('[SILENT] — waiting for the tests.','waiting for the tests.'),('[SILENT]\nDone.','Done.'),('[SILENT]',''),
-                                       ('[SILENT] ',''),('Done.\n[SILENT]',''),('`[SILENT]` is the marker.',''),('',''),('[SILENT] - 5 left','5 left'),('[SILENT] -5 left','-5 left')])
+                                       ('[SILENT] ',''),('Done.\n[SILENT]',''),('`[SILENT]` is the marker.',''),('',''),('[SILENT] - 5 left','5 left'),('[SILENT] -5 left','-5 left'),('[SILENT]\n- a\n- b','- a\n- b')])
 def test_what_a_turn_wrote_after_silent(said,shown):assert rt.unmarked(said)==shown
 
 

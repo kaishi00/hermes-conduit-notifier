@@ -693,7 +693,7 @@ def unmarked(body):
     model still adds a line («[SILENT] The build is running.»; Eric, 2026-12-24): it means the same, and
     the marker isn't for reading."""
     text=body.strip()
-    return re.sub(r'^\s*(?:(?:[:.,;–—]+|-+(?=\s))\s*)?','',text[len('[SILENT]'):]) if text.startswith('[SILENT]') else ''
+    return re.sub(r'^(?:[^\S\n]*(?:[:.,;–—]+|-+(?=\s))\s*|\s*)','',text[len('[SILENT]'):]) if text.startswith('[SILENT]') else ''
 
 
 def yielded(store,w,began,said=False):
@@ -737,6 +737,7 @@ def _settle(store,w,body,began,failed):
     try:
         if not state(store,w.ref):return False
         from . import work_coord, work_questions, work_routes, work_worker_ask
+        note,raw=unmarked(body),body;body=note or body
         wrote=t._notice_user_words(store.home,store,w,began)
         sent=[] if wrote else work_worker_ask.closing(store,w,body,began,failed)  # words to the user are theirs
         owed=t._asked_for(store,w)
@@ -745,7 +746,6 @@ def _settle(store,w,body,began,failed):
         here=work_routes.reading(store.home,w.session_id,began)
         work_coord.check_deliveries(store.home,store,w,t._in_transcript)
         # Never when the user wrote this turn: silence isn't an answer to them.
-        note=unmarked(body)
         if (body=='[SILENT]' or note) and not failed and not wrote:yielded(store,w,began)
         elif owed and body.strip() and not (failed or wrote or w.error):
             from . import work_stall
@@ -811,7 +811,7 @@ def _settle(store,w,body,began,failed):
                     if chatting:continue
                     save(con,a,'blocked','delivery-refused');return False
                 else:waiting.append(name)
-            if intent=='waiting' and (body=='[SILENT]' or note):body=note
+            if intent=='waiting' and body=='[SILENT]':body=''
             if chatting:
                 # Read here: no coordinator turn, and not a completion.
                 a.update(intent='',**({'talk':True} if talk else {}))
@@ -867,7 +867,7 @@ def _settle(store,w,body,began,failed):
                 if pending_asks(con,a,history):
                     save(con,a,'blocked','answer-not-received');return False
                 last=history[-1]
-                if (last.get('role')!='assistant' or last.get('content')!=body or not last.get('id')
+                if (last.get('role')!='assistant' or last.get('content')!=raw or not last.get('id')
                         or last.get('active',1)!=1 or last.get('tool_calls') or not last.get('timestamp',0)>=began):
                     save(con,a,'blocked','unconfirmed-final');return False
             item='result-'+token(a['id'],began,last['id'],body)
@@ -940,7 +940,7 @@ def deliver(store,chat,item,line):
                 if (a['state']!='completed' or not safe(store,con,a,w)
                         or a.get('delivery_frontier')!=frontier(con,w)):return None
                 last=db.get_messages(a['session'])[-1]
-                if last['id']!=a['source'] or last['content']!=w.last_result:return None
+                if last['id']!=a['source'] or (unmarked(last['content']) or last['content'])!=w.last_result:return None
                 if busy:return 'busy'
                 try:
                     db.append_completion_note(chat,item,line,'internal_notification',{'completion_note':[item],'assignment_ref':w.ref,'assignment_title':w.title})
