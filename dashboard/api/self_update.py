@@ -1769,7 +1769,11 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
         # The update runs in an earlier load of these files, which waits on its own Restart now.
         if not force:
             await asyncio.to_thread(_note_restart_asked)  # that load may be of a version that doesn't
-        return await earlier["restart_now"](request, response, force=force)
+        try:
+            return await earlier["restart_now"](request, response, force=force)
+        except HTTPException:
+            await asyncio.to_thread(_forget_restart_asked)
+            raise
     if capabilities.is_managed() and not _managed_restart_allowed():
         raise HTTPException(
             status_code=409,

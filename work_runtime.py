@@ -694,6 +694,7 @@ def reconcile(store,ref,generation):
                     word=left_behind(store.home,a,name,j)
                     if word=='pending':waiting.append(name);continue  # Hermes still gives it, after its restart
                     if word=='missing':stranded=True;break
+                    if word=='delivered':j['seen']=True;continue
                     job,status=inspect_job(store.home,a,name,j)
                     if status=='failure':
                         status=failure_delivery(store.home,con,a,name,job)

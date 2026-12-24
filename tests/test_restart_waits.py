@@ -101,6 +101,16 @@ def test_a_job_whose_end_isnt_lost_is_left_as_it_was(runtime,home,on,hermes,monk
         assert on.get('W1').status=='running' and not [t for t,_ in lines(on) if 'blocked' in t]
 
 
+def test_a_notice_that_proves_delivered_later_is_no_alarm(runtime,home,on,hermes,monkeypatch):
+    """Unreadable as Hermes started, and of the job itself nothing is left."""
+    assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);admit(runtime,job);died(runtime,on,job,0,kept=False)
+    new_hermes(on,hermes,monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(rt,'told',lambda *a:(_ for _ in ()).throw(sqlite3.OperationalError('locked')));recover(home,on)
+    assert not snapshot(on)['jobs'][JOB]['seen'];rt.reconcile(on,'W1',snapshot(on)['id'])
+    assert snapshot(on)['jobs'][JOB]['seen'] and snapshot(on)['state']=='waiting' and not lines(on)
+
+
 def test_a_bot_that_asks_first_is_told_when_it_goes_on(runtime,home,on,hermes,monkeypatch):
     assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);on.set_after_restart('ask')
     died(runtime,on,job);new_hermes(on,hermes,monkeypatch);recover(home,on)

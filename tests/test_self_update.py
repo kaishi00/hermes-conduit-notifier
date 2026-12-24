@@ -2263,3 +2263,21 @@ def test_restart_now_goes_on_when_the_chats_cant_be_noted(monkeypatch, tmp_path)
     client, _ = _restart_now_app(monkeypatch, tmp_path)
     monkeypatch.setattr(api.self_update, "_gateway_live_work", lambda: 1 / 0)
     assert client.post("/self/gateway-work/restart-now").json() == {"ok": True, "forced": False}
+
+
+def test_a_restart_an_earlier_load_refuses_takes_the_note_back(monkeypatch, tmp_path):
+    client, store = _restart_now_app(monkeypatch, tmp_path)
+    answers = []
+
+    async def restart_now(request, response, force=False):
+        answers.append(bool(store.restart_asked(tmp_path, "local-1", 1.0)))
+        if len(answers) == 2:
+            raise api.self_update.HTTPException(status_code=409, detail="managed")
+        return {"ok": True, "forced": False}
+
+    monkeypatch.setattr(api.self_update, "_read_self_update", lambda path: None)
+    monkeypatch.setattr(api.self_update, "_registered_earlier_load", lambda: {"restart_now": restart_now})
+    assert client.post("/self/gateway-work/restart-now").status_code == 200
+    assert store.restart_asked(tmp_path, "local-1", 1.0)
+    assert client.post("/self/gateway-work/restart-now").status_code == 409
+    assert answers == [True, True] and not store.restart_asked(tmp_path, "local-1", 1.0)
