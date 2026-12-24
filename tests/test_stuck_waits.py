@@ -34,7 +34,9 @@ def lose(runtime,on,monkeypatch,job):
         rt.reconcile(on,'W1',snapshot(on)['id'])
 
 
-def alerts(on):return [r['text'] for r in on.outbox_rows('W1','line')]
+def alerts(on):
+    """Every line on its way to its Bot Chat about it, whichever way it was sent."""
+    with on._db(write=False) as con:return [t for t, in con.execute("SELECT text FROM outbox WHERE kind='line' AND instr(text,'W1')>0 ORDER BY created_at")]
 
 
 # The four hours
@@ -59,9 +61,11 @@ def test_four_hours_without_one_alert_once(runtime,on,hermes):
     assert snapshot(on)['state']=='blocked' and sum('deadline reached' in t for t in alerts(on))==1
 
 
-def test_a_turn_longer_than_that_can_still_wait(runtime,on,hermes):
-    assign(on,hermes);launch(runtime,NAMES[0],61);edit(on,until=time.time()-1)
-    end(runtime,'[SILENT]',None);a=snapshot(on);assert a['state']=='waiting' and a['until']>time.time()+rt.LIMIT-60
+@pytest.mark.parametrize('early',[False,True])
+def test_a_turn_longer_than_that_can_still_wait(runtime,on,hermes,early):
+    assign(on,hermes);launch(runtime,NAMES[0],61)
+    if early:assert call('work_progress',{'assignment':'waiting'},WORKER)['ok']  # said early, hours before the turn ends
+    edit(on,until=time.time()-1);end(runtime,'[SILENT]',None);a=snapshot(on);assert a['state']=='waiting' and a['until']>time.time()+rt.LIMIT-60
 
 
 @pytest.mark.parametrize('ago,state',[(60,'waiting'),(rt.LIMIT+60,'blocked')])
@@ -89,11 +93,16 @@ def test_jobs_still_out_dont(runtime,on,hermes):
     end(runtime,'[SILENT]',None);assert snapshot(on)['state']=='blocked'
 
 
-def test_the_job_that_takes_an_ended_ones_place_is_tracked(runtime,on,hermes):
+@pytest.mark.parametrize('how',['told','read','stopped'])
+def test_the_job_that_takes_an_ended_ones_place_is_tracked(runtime,on,hermes,monkeypatch,how):
     """All 32 are out, one ends, and its own turn starts the next before that turn is settled."""
     assign(on,hermes)
     jobs=[launch(runtime,name,100+n) for n,name in enumerate(NAMES[:rt.JOBS])];end(runtime,'[SILENT]',None)
-    admit(runtime,jobs[0]);turn(on);new=launch(runtime,NAMES[rt.JOBS],200)
+    first=jobs[0];first.exited=True;first.exit_code=0
+    if how=='told':admit(runtime,first)
+    if how=='read':monkeypatch.setattr(rt,'read_by_owner',lambda home,a,name,*_:name==first.id and 'read')
+    if how=='stopped':first.exit_code=143;first.completion_reason='killed';first.termination_source='process.kill'
+    turn(on);new=launch(runtime,NAMES[rt.JOBS],200)
     a=snapshot(on);assert 'uncertain' not in a and set(a['jobs'])=={j.id for j in jobs[1:]}|{new.id}
     end(runtime,'[SILENT]',None);assert snapshot(on)['state']=='waiting'
 

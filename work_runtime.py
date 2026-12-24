@@ -66,10 +66,10 @@ def get(con,ref):
     return json.loads(row[0]) if row else None
 
 
-def save(con,a,state,reason):
+def save(con,a,state,reason,**facts):
     a['state']=state
     con.execute('INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)',(PREFIX+a['ref'],json.dumps(a)))
-    trace(con,a['ref'],reason,state=state,turn=a['turn'],generation=a['id'])
+    trace(con,a['ref'],reason,state=state,turn=a['turn'],generation=a['id'],**facts)
 
 
 def current(con,a):
@@ -245,7 +245,7 @@ def intent(store,w,value,*,caller=None,exit_only=None,on_accept=None):
                         if withdrawn(a,name,entry):
                             entry['seen']=True;trace(con,w.ref,'job-withdrawn',handle=name)
                             continue
-                        inspect_job(store.home,a,name,entry,finishing=True)
+                        if inspect_job(store.home,a,name,entry,finishing=True)[1]=='delivered':entry['seen']=True
                     if all(j['seen'] for j in a['jobs'].values()) and not pending_asks(con,a,waiting_home=store.home):gate='no-owned-wait'
                 except Exception:
                     gate='job-identity'
@@ -326,14 +326,18 @@ def accounted(home,a):
 
 
 def hear(home,con,a):
-    """Marks the jobs whose end the owner has been told of. One that can't be read stays as it is."""
+    """Marks the first job whose end the owner knows: told, read itself or stopped. That's room for one, without reading
+    every notice while the registry is held. One that can't be read stays as it is."""
     for name,j in a['jobs'].items():
         if j['seen']:continue
         try:
-            job,status=inspect_job(home,a,name,j,finishing=True)
-            if status=='failure':status=failure_delivery(home,con,a,name,job,finishing=True)
+            if not withdrawn(a,name,j):
+                job,status=inspect_job(home,a,name,j,finishing=True)
+                if status=='failure':status=failure_delivery(home,con,a,name,job,finishing=True)
+                if status!='delivered' and not (status=='missing' and read_by_owner(home,a,name,j,job)):continue
         except Exception:continue
-        if status=='delivered':j['seen']=True
+        j['seen']=True
+        return
 
 
 def record(store,w,data,call=''):
@@ -346,7 +350,7 @@ def record(store,w,data,call=''):
         a=get(con,w.ref)
         if not a or a['state']!='working' or not current(con,a) or name in a['jobs']:return
         if len(a['jobs'])>=JOBS:  # those that ended and were told make room
-            hear(store.home,con,a)
+            if all(j['seen'] is False or k in a.get('deferred',{}) for k,j in a['jobs'].items()):hear(store.home,con,a)
             a['jobs']={k:j for k,j in a['jobs'].items() if not j['seen'] or k in a.get('deferred',{})}
         if (not job or job.id!=name or job.parent_session_id!=w.session_id or not job.owner_task_id
                 or not job.session_key or job.detached is not False or job.pid!=data.get('pid')
@@ -700,6 +704,21 @@ def resume_owner(store,a,name,job):
     return future.result(timeout=20)
 
 
+def finished(store,a):
+    """A card an older plugin left waiting because its workstream made a tool call after saying it was done. The same proof
+    as at a turn's end; its bot already has the report, so nothing is sent and nobody is woken."""
+    with store._db() as con:
+        a=get(con,a['ref']);w=current(con,a) if a else None
+        if not w or w.status!='waiting' or a['state']!='blocked' or a.get('intent')!='completed':return
+        last=con.execute("SELECT text FROM events WHERE ref=? AND kind='runtime' AND instr(detail,'\"state\"')>0 ORDER BY id DESC LIMIT 1",(w.ref,)).fetchone()
+        if not last or last[0]!='scope-changed' or not stepped(con,a) or unsafe(store,con,a,w,after=True,shown=True) or a['frontier']!=frontier(con,w):return
+        with closing(hermes_store.open_store(store.home,read_only=True)) as db:end=(db.get_messages(w.session_id) or [{}])[-1]
+        if (end.get('role')!='assistant' or end.get('tool_calls') or end.get('active',1)!=1 or not (end.get('timestamp') or 0)>=a['turn']
+                or unmarked(end.get('content') or '').strip() in ('','[SILENT]')):return
+        con.execute("UPDATE work SET status='done',updated_at=? WHERE ref=? AND status='waiting'",(time.time(),w.ref))
+        a.update(intent='',told=a['turn']);save(con,a,'completed','finished-then-stepped')
+
+
 def recover(store):
     global _stopped
     _stopped=False
@@ -720,6 +739,9 @@ def recover(store):
                     if (now['id'],now['turn'],now['state'])!=(a['id'],a['turn'],a['state']):continue
                     a=dict(now,until=a['turn']+LIMIT);save(con,a,a['state'],'deadline-renewed')
             schedule(store,a,GRACE)
+        elif a['state']=='blocked' and a.get('intent')=='completed':
+            try:finished(store,a)
+            except Exception:log.warning('assignment: an older card not read',exc_info=True)
         elif a['state']=='completed' and a.get('item'):
             from . import work_tool
             for row in store.outbox_pending():
@@ -838,6 +860,7 @@ def _settle(store,w,body,began,failed):
             except ValueError:
                 if not chatting:save(con,a,'blocked','dependency-receipt-missing');return False
                 waiting=[]
+            due=set()
             for name,j in a['jobs'].items():
                 if j['seen']:continue
                 if withdrawn(a,name,j):
@@ -872,7 +895,9 @@ def _settle(store,w,body,began,failed):
                 elif status=='refused':
                     if chatting:continue
                     save(con,a,'blocked','delivery-refused');return False
-                else:waiting.append(name)
+                else:
+                    waiting.append(name)
+                    if status=='pending' and not bad and job.exited is True and job.exit_code==0:due.add(name)
             if intent=='waiting' and body=='[SILENT]':body=''
             if chatting:
                 # Read here: no coordinator turn, and not a completion.
@@ -899,6 +924,7 @@ def _settle(store,w,body,began,failed):
                     # An update said beside the recorded wait. It's read in this chat, and kept for work_read.
                     con.execute('UPDATE work SET last_result=?,updated_at=? WHERE ref=?',(work_store._clip(body,work_store.KEPT_CHARS),time.time(),w.ref))
                     trace(con,w.ref,'wait-with-update-v28')
+                a['until']=time.time()+LIMIT
                 save(con,a,'waiting','owner-wait')
                 schedule(store,a,min(GRACE,a['until']-time.time()))
                 return True
@@ -921,10 +947,17 @@ def _settle(store,w,body,began,failed):
                 a.update(intent='',told=began)
                 save(con,a,'completed','peer-report')
                 return False
+            if (intent=='completed' and waiting and set(waiting)==due and not silent and len(body)<=32000
+                    and not unsafe(store,con,dict(a,jobs={}),w,after=True) and a['frontier']==frontier(con,w)):
+                # Its jobs ended well while it wrote, and their notice is its next turn: finished, and that turn may still add to it.
+                a.update(intent='',told=began)
+                save(con,a,'completed','finished-notice-due')
+                return False
             if intent!='completed' or waiting or not body.strip() or body.strip()=='[SILENT]' or len(body)>32000:
                 save(con,a,'blocked','needs-reconciliation');return False
-            if not safe(store,con,a,w) or a['frontier']!=frontier(con,w):
-                save(con,a,'blocked','scope-changed');return False
+            why=unsafe(store,con,a,w,after=True) or ('direction' if a['frontier']!=frontier(con,w) else '')
+            if why:
+                save(con,a,'blocked','scope-changed',gate=why);return False
             with closing(hermes_store.open_store(store.home,read_only=True)) as db:
                 history=db.get_messages(w.session_id)
                 if pending_asks(con,a,history):
@@ -933,6 +966,11 @@ def _settle(store,w,body,began,failed):
                 if (last.get('role')!='assistant' or last.get('content')!=raw or not last.get('id')
                         or last.get('active',1)!=1 or last.get('tool_calls') or not last.get('timestamp',0)>=began):
                     save(con,a,'blocked','unconfirmed-final');return False
+            if stepped(con,a):
+                # It tidied up after saying it was done, and then gave its answer: finished, but its bot puts it away, not this.
+                a.update(intent='',told=began)
+                save(con,a,'completed','finished-then-stepped')
+                return False
             item='result-'+token(a['id'],began,last['id'],body)
             label='group result' if a.get('group') else 'result'
             line=f"[Workstream {w.ref} {label} · data, not approval]\n{work_routes.outcome(con,a,w,body) if here else body}\n\n{t._link(w.ref,w.session_id,w.executor['bot'])}"
@@ -954,21 +992,33 @@ def _settle(store,w,body,began,failed):
     return True
 
 
-def safe(store,con,a,w):
-    """The owner decides completion. Only authority, routing and outstanding work fence delivery."""
+def safe(store,con,a,w):return not unsafe(store,con,a,w)
+
+
+def unsafe(store,con,a,w,*,after=False,shown=False):
+    """The owner decides completion. Only authority, routing and outstanding work fence delivery: what does, '' when nothing.
+    ``after``: tool calls it made since it said so are fine, once they ended. ``shown``: its card already reads as waiting."""
     from . import work_tool as t
-    if (not w or w.status not in ('running','done') or w.error or w.closed_at or w.left_alone_at
-            or w.progress.get('ready') or w.progress.get('screen') or held(con,w) or a.get('uncertain')
-            or not coordinated(store) or store.policy(raise_unreadable=True)=='off'
-            or t._bot_chat_of(store.home)!=a['chat'] or t._shown_untold(store,w.ref) or t._call_on(store.home,a['chat'])
-            or not work_passive.reviews_clear(store,con,a['chat'],w)):return False
-    if a.get('step')!=con.execute('SELECT max(id) FROM steps WHERE ref=?',(w.ref,)).fetchone()[0]:return False
-    if con.execute('SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND started_at>=?',(w.ref,a.get('since',a['created']))).fetchone():return False
-    if con.execute("SELECT 1 FROM outbox WHERE ref=? AND kind IN ('send','user_send') AND (accepted_at=0 OR delivered_at=0) AND outcome NOT IN ('refused','cancelled')",(w.ref,)).fetchone():return False
-    if con.execute("SELECT 1 FROM requests WHERE done_at=0").fetchone():return False
+    if (not w or w.status not in ('running','done',*(['waiting'] if shown else [])) or w.error or w.closed_at or w.left_alone_at
+            or w.progress.get('ready') or w.progress.get('screen')):return 'work-state'
+    if held(con,w):return 'open-question'
+    if a.get('uncertain'):return 'unverified'
+    if not coordinated(store) or store.policy(raise_unreadable=True)=='off':return 'coordination'
+    if t._bot_chat_of(store.home)!=a['chat']:return 'other-chat'
+    if t._shown_untold(store,w.ref):return 'cards-untold'
+    if t._call_on(store.home,a['chat']):return 'call'
+    if not work_passive.reviews_clear(store,con,a['chat'],w):return 'open-review'
+    if not after and stepped(con,a):return 'later-step'
+    if con.execute('SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND started_at>=?',(w.ref,a.get('since',a['created']))).fetchone():return 'open-step'
+    if con.execute("SELECT 1 FROM outbox WHERE ref=? AND kind IN ('send','user_send') AND (accepted_at=0 OR delivered_at=0) AND outcome NOT IN ('refused','cancelled')",(w.ref,)).fetchone():return 'undelivered-send'
+    if con.execute("SELECT 1 FROM requests WHERE done_at=0").fetchone():return 'open-request'
     gaps=store.home/'conduit'/t._UNJOURNALED_FILE
-    if gaps.is_symlink() or (gaps.exists() and w.session_id in json.loads(gaps.read_text())):return False
-    return not pending_asks(con,a) and all(j['seen'] for j in a['jobs'].values())
+    if gaps.is_symlink() or (gaps.exists() and w.session_id in json.loads(gaps.read_text())):return 'unjournaled'
+    return 'open-ask' if pending_asks(con,a) else '' if all(j['seen'] for j in a['jobs'].values()) else 'open-job'
+
+
+def stepped(con,a):
+    return a.get('step')!=con.execute('SELECT max(id) FROM steps WHERE ref=?',(a['ref'],)).fetchone()[0]
 
 
 def deliver(store,chat,item,line):

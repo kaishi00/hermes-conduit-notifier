@@ -2691,6 +2691,8 @@ With it on:
 - A wait lasts until its job or answer comes. Four hours without a new turn, or
   a job nobody can account for, wakes the Bot Chat once; up to 32 jobs can be
   out at a time. A job notice that never arrived is sent again.
+- Done means it said so and gave its answer. It's put away by itself only when
+  nothing came after that; otherwise the Bot Chat puts it away.
 - Workstreams tell each other what matters. One names who should hear a
   finding, or, with Coordination on Automatic, a small model picks. A finding
   is passed on as data, never as permission.
