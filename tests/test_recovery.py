@@ -85,6 +85,7 @@ def test_a_moved_chats_job_is_sent_again_where_hermes_files_it(runtime,on,home,h
     assign(on,hermes);job=launch(runtime,JOB,61);end(runtime)
     monkeypatch.setattr(work.work_intent,'chain',lambda home,sid:['condensed',WORKER])
     assert routes.compact(on,on.get('W1'),'condensed');a=snapshot(on)
+    assert a['chats']==[WORKER]
     job.session_key='agent:herta:local:dm:'+WORKER;job.watcher_platform='local';job.watcher_chat_id=WORKER
     for k in ('user_id','user_name','thread_id','message_id'):setattr(job,'watcher_'+k,'')
     seen=[]
@@ -290,9 +291,9 @@ def test_a_finished_report_never_carries_the_marker(runtime,on,hermes):
 
 @pytest.mark.parametrize('said,shown',[('[SILENT] — waiting for the tests.','waiting for the tests.'),('[SILENT]\nDone.','Done.'),
     ('[SILENT]','[SILENT]'),('[SILENT] ','[SILENT]'),('[SILENT].','[SILENT]'),('[SILENT] —','[SILENT]'),('[SILENT] -','[SILENT]'),
-    ('Done.\n[SILENT]','Done.\n[SILENT]'),('`[SILENT]` is the marker.','`[SILENT]` is the marker.'),('',''),
+    ('Done.\n[SILENT]','Done.'),('[SILENT]\nDone.\n[SILENT]','Done.'),('[SILENT]\n[SILENT]','[SILENT]'),('[SILENT]!','[SILENT]'),('[SILENT]\n—','[SILENT]'),('[SILENT]…','[SILENT]'),('Say [SILENT]','Say [SILENT]'),('Done.\n[SILENT]\n[SILENT]','Done.'),('Done.\n[SILENT]!','Done.'),('✅\n[SILENT]','✅'),('[SILENT] ✅','✅'),('[SILENT]… and done','and done'),('`[SILENT]` is the marker.','`[SILENT]` is the marker.'),('',''),
     ('[SILENT] - 5 left','5 left'),('[SILENT] -5 left','-5 left'),('[SILENT]\n- a\n- b','- a\n- b')])
-def test_what_a_turn_wrote_without_silent(said,shown):assert rt.unmarked(said)==shown
+def test_what_a_turn_wrote_without_silent(said,shown):assert rt.unmarked(said)==shown==rt.unmarked(shown)  # and stays so
 
 
 @pytest.mark.parametrize('said',['[SILENT].','[SILENT] —'])
@@ -319,6 +320,12 @@ def test_a_cut_off_turns_last_words_carry_no_marker(runtime,on,hermes,stopped):
     if stopped:on.update('W1',status='stopped')
     work.turn_ended(WORKER,'[SILENT] Half done.');work.turn_finished(WORKER,failed=False,interrupted=True)
     assert on.get('W1').status==('stopped' if stopped else 'interrupted') and on.get('W1').last_result=='Half done.'
+
+
+def test_a_stopped_turn_that_only_said_silent_reports_nothing(runtime,on,hermes):
+    assign(on,hermes);on.update('W1',status='stopped')
+    work.turn_ended(WORKER,'[SILENT].');work.turn_finished(WORKER,failed=False,interrupted=False)
+    assert on.get('W1').last_result=='' and not on.outbox_rows('W1','line')
 
 
 # Questions, settings and the rest
