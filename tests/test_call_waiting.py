@@ -57,6 +57,29 @@ def test_an_approval_follower_ends_once_alert_calls_are_off(tmp_path):
     assert len(calls.waiting_list()) == 1, "it is still listed"
 
 
+def test_a_listed_only_question_is_no_calls_with_alert_calls_on(store):
+    # Asked with no push out (an unpaired profile): only its chat takes the answer.
+    assert store.note_waiting("s1", "question", request_id="conduit-push-a", questions=BATCH, title="Deploy",
+                              listed_only=True) is False
+    listed, = store.waiting_list()
+    assert (listed["summary"], listed["title"], listed["questions"]) == ("Which environment?", "Deploy", 2)
+    assert store.waiting_for("s1") is None
+    assert store.answer_waiting("s1", answer="prod")["status"] == "not_waiting"
+    assert store.forget_waiting("s1", "question") == 1
+    assert store.waiting_list() == []
+
+
+def test_a_listed_only_question_takes_no_written_answer(tmp_path):
+    # Nothing polls for it: taken here, the user's words would reach nobody.
+    calls = CallStore(tmp_path)
+    calls.note_waiting("s1", "question", request_id="conduit-push-a", questions=BATCH, listed_only=True)
+    assert CallStore(tmp_path).answer_in_writing("s1", "prod") is False
+    assert len(calls.waiting_list()) == 1
+    # One a push went out for still takes them, alert calls on or off.
+    calls.note_waiting("s1", "question", request_id="conduit-push-b", questions=BATCH)
+    assert calls.answer_in_writing("s1", "prod") is True
+
+
 def test_a_full_list_drops_a_listed_wait_before_one_a_call_may_answer(tmp_path):
     from calls_store import MAX_WAITING
     calls = CallStore(tmp_path)

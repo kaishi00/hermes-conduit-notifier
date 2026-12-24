@@ -2973,11 +2973,11 @@ def test_a_room_workstreams_approval_push_names_it_by_its_ref(on, hermes, approv
     assert (question["title"], question["session_title"]) == ("Input needed · W1 · Login bug", "W1 · Login bug")
 
 
-def _waits_on_a_question(home, session_id="20261031_work_1", request_id="conduit-push-q1"):
+def _waits_on_a_question(home, session_id="20261031_work_1", request_id="conduit-push-q1", **how):
     calls_store = sys.modules["conduit_push.calls_store"]
     calls_store.CallStore(home).note_waiting(session_id, "question", request_id=request_id, questions=[
         {"qid": "q1", "question": "Which temperature source?", "choices": ["Netatmo", "Shelly"],
-         "multi_select": False}])
+         "multi_select": False}], **how)
     return calls_store.CallStore(home)
 
 
@@ -6585,6 +6585,25 @@ def test_a_reply_on_the_card_answers_the_question_it_waits_on(on, hermes):
     assert answer["ok"] and answer["outcome"] == "answered"
     assert submitted_to(hermes, WORKER_1) == []
     assert calls.take_answers("conduit-push-q1") == {"q1": "Shelly"}
+
+
+@pytest.mark.parametrize("way", ["card", "bot_chat"])
+def test_a_reply_to_a_question_with_no_push_reaches_the_workstreams_turn(on, hermes, home, monkeypatch, way):
+    # With no phone paired only the chat takes the question's answer: the
+    # words go into the turn, never "answered" with nobody to read them.
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    start()
+    work.needs_you(WORKER_1, "a question", question=True)
+    _waits_on_a_question(on.home, listed_only=True)
+    hermes.calls.clear()
+    if way == "card":
+        answer = work.app_act(on.home, "w1", "send", {"text": "Shelly"})
+    else:
+        _timed_chat_db(home, [(BOT_CHAT, "user", "Take Shelly", None, time.time() + 5)])
+        answer = call("work_send", {"ref": "W1", "text": "Shelly"})
+    assert answer["ok"] and answer["outcome"] == "redirected"
+    (_, sent, _), = hermes.named("session.redirect")
+    assert "Shelly" in sent["text"]
 
 
 def test_the_user_can_stop_running_work_from_the_panel(on, hermes):

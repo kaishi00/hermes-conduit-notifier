@@ -124,13 +124,62 @@ def test_non_clarify_tools_pass_through_untouched():
     assert calls == [{"path": "x"}]
 
 
-def test_unpaired_profile_keeps_original_path_only():
+def test_an_unpaired_profile_pushes_nothing_and_returns_the_original_answer():
     fake = _FakeState([])
     fake.paired = False
     _install(fake)
     result = loop.middleware(**_kwargs(lambda a: "original", {"question": "Q?"}))
     assert result == "original"
     assert fake.enqueued == []
+
+
+@pytest.mark.parametrize("no_push", ["unpaired", "dropped", "failed"])
+def test_a_question_with_no_push_is_listed_while_it_waits(monkeypatch, no_push):
+    # A phone on Direct Connection has no pairing, and reads what waits from
+    # the Needs you list alone.
+    fake = _FakeState([])
+    fake.paired = no_push != "unpaired"
+    if no_push == "dropped":
+        fake.enqueue = lambda event: False
+    if no_push == "failed":
+        fake.enqueue = lambda event: (_ for _ in ()).throw(RuntimeError("no worker"))
+    _install(fake)
+    seen = []
+    monkeypatch.setattr(loop.calls, "note_waiting", lambda *args, **kwargs: seen.append(("listed", args, kwargs)))
+    monkeypatch.setattr(loop.calls, "cancel_alerts", lambda *args: seen.append(("dropped", args)))
+    monkeypatch.setattr(loop.calls, "alert", lambda *args, **kwargs: seen.append(("alert", args)))
+    result = loop.middleware(**_kwargs(lambda args: seen.append(("asked", args)) or "original", _batch_args()))
+    assert result == "original"
+    assert [step[0] for step in seen] == ["listed", "asked", "dropped"]
+    _, args, kwargs = seen[0]
+    assert args == ("sess-1", "question") and kwargs["listed_only"] is True
+    assert [entry["question"] for entry in kwargs["questions"]] == ["Which environment?", "Which tests should run?"]
+    assert seen[1] == ("asked", _batch_args())
+    assert fake.poll_ids == []
+
+
+def test_an_unpaired_question_leaves_the_list_when_its_prompt_raises(monkeypatch):
+    fake = _FakeState([])
+    fake.paired = False
+    _install(fake)
+    dropped = []
+    monkeypatch.setattr(loop.calls, "note_waiting", lambda *args, **kwargs: True)
+    monkeypatch.setattr(loop.calls, "cancel_alerts", lambda *args: dropped.append(args))
+
+    def stopped(_args):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        loop.middleware(**_kwargs(stopped, {"question": "Q?"}))
+    assert dropped == [("sess-1", "question")]
+
+
+def test_an_unpaired_subagents_question_is_not_listed(monkeypatch):
+    fake = _FakeState([])
+    fake.paired = False
+    _install(fake)
+    monkeypatch.setattr(loop.calls, "note_waiting", lambda *args, **kwargs: pytest.fail("listed"))
+    assert loop.middleware(is_child_session=lambda _id: True, **_kwargs(lambda a: "original", {"question": "Q?"})) == "original"
 
 
 def test_a_pause_after_the_push_was_queued_stops_polling():

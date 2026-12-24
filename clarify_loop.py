@@ -108,9 +108,6 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
     tool_name = str(kwargs.get("tool_name") or "")
     if tool_name != "clarify":
         return kwargs["next_call"](kwargs.get("args") or {})
-    if not client.load_state():
-        # Unpaired profile: no push is possible, keep the original path only.
-        return kwargs["next_call"](kwargs.get("args") or {})
     session_id = _text(kwargs.get("session_id")) or _text(kwargs.get("session_key"))
     if is_child_session and is_child_session(session_id):
         return kwargs["next_call"](kwargs.get("args") or {})
@@ -129,9 +126,13 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
     batch = normalize_clarify_questions(args)
     if not batch:
         return kwargs["next_call"](args)
+    request_id = f"{REQUEST_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+    if not client.load_state():
+        # Unpaired profile (a phone on Direct Connection): no push is possible,
+        # keep the original path only. The question is listed all the same.
+        return _native_listed(kwargs["next_call"], args, session_id, request_id, batch)
     question = batch[0]["question"]
     labels = list(batch[0]["choices"])
-    request_id = f"{REQUEST_ID_PREFIX}{uuid.uuid4().hex[:12]}"
 
     # The pushed decision's wire shape mirrors the ORIGINAL invocation, not
     # the normalized list: a legacy scalar call pushes the scalar decision
@@ -185,13 +186,13 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
             "Conduit clarify notification enqueue failed; using native clarify path: %s",
             error,
         )
-        return kwargs["next_call"](args)
+        return _native_listed(kwargs["next_call"], args, session_id, request_id, batch)
     if not queued:
         # The event was dropped BEFORE delivery (local queue full): the relay
         # will never park this decision, so every poll is a phantom — the
         # unknown grace can only burn minutes before the inevitable native
         # fallback. Use the native path immediately.
-        return kwargs["next_call"](args)
+        return _native_listed(kwargs["next_call"], args, session_id, request_id, batch)
     # Its push went: the Bot Chat's answer to a workstream's wait needs none (notifier issue 908).
     work_tool.wait_pushed(session_id)
 
@@ -228,6 +229,23 @@ def middleware(is_child_session: Callable[[str], bool] | None = None, **kwargs: 
     return keep_unanswered(result, session_id=session_id, batch=batch, request_id=request_id)
 
 
+def _native_listed(next_call: Any, args: dict[str, Any], session_id: str, request_id: str,
+                   batch: list[dict[str, Any]]) -> Any:
+    """The original path alone, for a question no push went out for, on
+    Conduit's "Needs you" list while it waits. Only listed: nothing polls for
+    an answer from a call here, so none is offered. One that runs out
+    unanswered stays on the list, as a pushed one does, and so does one
+    Hermes could show nowhere: no device card asks it instead."""
+    calls.note_waiting(session_id, "question", request_id=request_id, questions=batch,
+                       title=chat_title(session_id), listed_only=True)
+    try:
+        result = next_call(args)
+    finally:
+        calls.cancel_alerts(session_id, "question")
+    return keep_unanswered(result, session_id=session_id, batch=batch, request_id=request_id,
+                           ended=("timed_out", "undelivered"))
+
+
 # A question that ran out unanswered is kept as one that waits on the user
 # (work_propose's), so it stays on their Needs you list and their answer
 # comes to the chat later (Eric, 2026-11-21). The model is told in the
@@ -251,9 +269,10 @@ def _unmarked_choices(labels: list[Any]) -> tuple[list[str], str]:
     return choices, recommended
 
 
-def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]], request_id: str) -> Any:
+def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]], request_id: str,
+                    ended: tuple[str, ...] = ("timed_out",)) -> Any:
     """``result`` with each question it left unanswered kept as a question
-    that waits on the user, when the clarify ran out (``timed_out``) in a
+    that waits on the user, when the clarify ran out (``ended``) in a
     chat whose owner's card is the way to ask, and the bot's work tools are
     on. Anything else is returned as it came."""
     if not session_id or not isinstance(result, str):
@@ -262,7 +281,7 @@ def keep_unanswered(result: Any, *, session_id: str, batch: list[dict[str, Any]]
         parsed = json.loads(result)
     except ValueError:
         return result
-    if not isinstance(parsed, dict) or parsed.get("outcome") != "timed_out":
+    if not isinstance(parsed, dict) or parsed.get("outcome") not in ended:
         return result
     if parsed.get("notice") in (REJECTED_ANSWER_NOTICE, REJECTED_SOME_ANSWERED_NOTICE):
         return result  # an unsealed answer was refused: the model asks again itself

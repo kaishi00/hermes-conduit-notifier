@@ -575,7 +575,8 @@ class CallStore:
 
     def note_waiting(self, session_id: str | list[str], kind: str, *, request_id: str = "",
                      questions: Any = None, description: Any = "", command: Any = "",
-                     title: Any = "", room: Any = "", decision: Any = None, pushed: bool = False) -> bool:
+                     title: Any = "", room: Any = "", decision: Any = None, pushed: bool = False,
+                     listed_only: bool = False) -> bool:
         """Hermes waits on the user in ``session_id`` (or the ids its session
         goes by, the chat titled ``title``): a question batch (``request_id``,
         the clarify loop's own decision id, and ``questions``) or an approval
@@ -590,8 +591,9 @@ class CallStore:
         (``pushed``: its sealed push carried the command, hermes-conduit
         issue 3548) keeps its command too, whatever the alert calls, and is
         True as well: its answer may come from outside the chat
-        (``answer_pushed_approval``). A newer wait of the same kind in the
-        session replaces the older one."""
+        (``answer_pushed_approval``). ``listed_only`` keeps it for the list
+        alone, whatever the alert calls: a question only the chat can answer.
+        A newer wait of the same kind in the session replaces the older one."""
         if kind not in ALERT_KINDS:
             raise ValueError(f"unknown wait {kind}")
         named = session_id if isinstance(session_id, list) else [session_id]
@@ -600,7 +602,7 @@ class CallStore:
         except ValueError:
             return False
         settings = self.settings()
-        followed = bool(settings["enabled"] and settings["alerts"])
+        followed = bool(settings["enabled"] and settings["alerts"]) and not listed_only
         entry = _waiting_entry({
             "id": secrets.token_hex(12), "session_ids": ids, "kind": kind, "at": self.clock(),
             "followed": followed, "title": title, "room": room,
@@ -609,12 +611,12 @@ class CallStore:
             "command": command if isinstance(command, str) else "",
             "command_sha": hashlib.sha256(command.encode("utf-8")).hexdigest() if isinstance(command, str) and command else "",
             "cut": isinstance(command, str) and len(command) > MAX_WAITING_COMMAND_CHARS,
-            "pushed": bool(pushed) and kind == "approval",
+            "pushed": bool(pushed) and kind == "approval", "listed_only": listed_only,
         }, self.clock())
         if entry is None:
             return False
         with self._locked() as state:
-            entry["followed"] = bool(state["settings"]["enabled"] and state["settings"]["alerts"])
+            entry["followed"] = bool(state["settings"]["enabled"] and state["settings"]["alerts"]) and not listed_only
             if not entry["followed"] and not entry.get("pushed"):
                 # Only listed: nothing outside the chat ever answers it, so no
                 # command is kept.
@@ -832,8 +834,10 @@ class CallStore:
         the words as written, as a reply typed on the card would, whether
         or not a call follows the wait. True when the batch is answered now,
         for the clarify loop to take (``take_answers``); False when no
-        question waits there (an approval, or nothing), or only one asked
-        after ``asked_before`` (when the user wrote the words)."""
+        question waits there (an approval, or nothing), only one asked
+        after ``asked_before`` (when the user wrote the words), or one only
+        listed, whose answer nothing would take: the words then go into the
+        chat's turn."""
         if not isinstance(session_id, str) or not session_id.strip() or not isinstance(words, str) \
                 or not words.strip() or not self.path.exists():
             return False
@@ -846,7 +850,7 @@ class CallStore:
             # The newest wait is what the chat waits on: a question left from
             # before a restart doesn't take words meant for a newer approval.
             item = max(found, key=lambda entry: entry["at"])
-            if item["kind"] != "question" or not item["questions"] \
+            if item["kind"] != "question" or not item["questions"] or item.get("listed_only") \
                     or (asked_before is not None and item["at"] >= asked_before):
                 return False
             filled = False
@@ -1814,6 +1818,9 @@ def _waiting_entry(raw: dict[str, Any], now: float) -> dict[str, Any] | None:
     if not questions:
         return None
     entry.update({"request_id": request_id, "questions": questions})
+    if raw.get("listed_only") is True:
+        # Nothing polls for its answer: only its own chat takes one.
+        entry["listed_only"] = True
     decision = _waiting_decision(raw.get("decision"), request_id)
     if decision:
         entry["decision"] = decision
