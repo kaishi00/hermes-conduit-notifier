@@ -105,7 +105,7 @@ def test_the_route_answers_per_chat(route_home):
     _state(route_home, [("bot", "assistant", "Hi.", None, 10.0), ("bot", "user", "wake", "hidden", 20.0)])
     response = _http().post(f"{BASE}/sessions/last-visible?profile=work", json={"ids": ["bot", "gone"]})
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
-    assert response.json() == {"ok": True, "sessions": {"bot": 10.0, "gone": None}}
+    assert response.json() == {"ok": True, "sessions": {"bot": 10.0, "gone": None}, "running": []}
 
 
 def test_the_route_refuses_bad_requests_and_says_when_hermes_cant_be_read(route_home):
@@ -212,3 +212,84 @@ def test_a_summary_folded_into_the_newest_row_is_not_its_preview(tmp_path):
     found = unread.latest_preview(home, ["prior", "ended"])
     assert found["prior"]["text"] == "Wiring all three now."
     assert found["ended"] == {"role": "user", "text": "What about j3?", "at": 3.0}
+
+
+def _turn_state(home, rows, *, sessions=(), leases=()):
+    """A state.db with ``rows``: (session, role, content, tool_calls, display_kind, timestamp);
+    ``sessions``: (id, parent, end_reason); ``leases``: (conversation, acquired_at, expires_at)."""
+    with sqlite3.connect(home / "state.db") as conn:
+        conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, "
+                     "content TEXT, tool_calls TEXT, display_kind TEXT, timestamp REAL, "
+                     "active INTEGER NOT NULL DEFAULT 1)")
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, end_reason TEXT)")
+        conn.execute("CREATE TABLE session_turn_leases (conversation_id TEXT PRIMARY KEY, holder TEXT, "
+                     "acquired_at REAL, expires_at REAL)")
+        conn.executemany("INSERT INTO messages (session_id, role, content, tool_calls, display_kind, timestamp) "
+                         "VALUES (?, ?, ?, ?, ?, ?)", rows)
+        conn.executemany("INSERT INTO sessions VALUES (?, ?, ?)", sessions)
+        conn.executemany("INSERT INTO session_turn_leases VALUES (?, 'turn', ?, ?)", leases)
+    return home
+
+
+_CALL = '[{"id": "call_1"}]'
+_EARLIER = [
+    ("chat", "user", "first ask", None, None, 100.0),
+    ("chat", "assistant", "First reply.", None, None, 110.0),
+]
+
+
+def _last_visible(home, ids):
+    running = set()
+    return unread.last_visible(home, ids, running), running
+
+
+def test_a_running_turns_progress_notes_do_not_count(tmp_path):
+    home = _turn_state(tmp_path, _EARLIER + [
+        ("chat", "user", "[IMPORTANT: background process finished]", None, "process_complete", 499.9),
+        ("chat", "assistant", "Checking the result.", _CALL, None, 510.0),
+        ("chat", "assistant", "Still going.", _CALL, None, 520.0),
+    ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert _last_visible(home, ["chat"]) == ({"chat": 110.0}, {"chat"})
+    # The preview line still shows the newest note.
+    assert unread.latest_preview(home, ["chat"])["chat"]["text"] == "Still going."
+
+
+def test_a_running_turn_leaves_earlier_turns_and_the_users_own_message_counted(tmp_path):
+    home = _turn_state(tmp_path, [
+        # A turn whose answer was written beside its last tool call.
+        ("chat", "user", "first ask", None, None, 100.0),
+        ("chat", "assistant", "Done, saved to memory.", _CALL, None, 110.0),
+        ("chat", "user", "and another", None, None, 500.0),
+        ("chat", "assistant", "On it.", _CALL, None, 510.0),
+    ], sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert _last_visible(home, ["chat"]) == ({"chat": 500.0}, {"chat"})
+
+
+def test_the_last_words_count_once_the_turn_is_over(tmp_path):
+    rows = _EARLIER + [("chat", "assistant", "The answer, beside a tool call.", _CALL, None, 510.0)]
+    # No lease, then a lease left behind by a turn that died.
+    for name, leases in (("ended", []), ("expired", [("chat", 500.0, 1.0)])):
+        home = tmp_path / name
+        home.mkdir()
+        _turn_state(home, rows, sessions=[("chat", None, None)], leases=leases)
+        assert _last_visible(home, ["chat"]) == ({"chat": 510.0}, set())
+
+
+def test_a_compacted_chats_new_segment_finds_the_turn_but_a_branch_does_not(tmp_path):
+    home = _turn_state(tmp_path, [
+        ("tip", "assistant", "Reply.", None, None, 110.0),
+        ("tip", "assistant", "Working.", _CALL, None, 510.0),
+        ("branch", "assistant", "Reply in the branch.", _CALL, None, 510.0),
+    ], sessions=[("root", None, "compression"), ("tip", "root", None), ("branch", "tip", None)],
+        leases=[("root", 500.0, 4e12)])
+
+    assert _last_visible(home, ["tip", "branch"]) == ({"tip": 110.0, "branch": 510.0}, {"tip"})
+
+
+def test_the_route_names_the_chats_still_running(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _turn_state(tmp_path, _EARLIER, sessions=[("chat", None, None)], leases=[("chat", 500.0, 4e12)])
+
+    assert api.chat_unread.read_last_visible({"ids": ["chat"]}) == {"sessions": {"chat": 110.0}, "running": ["chat"]}
