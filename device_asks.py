@@ -9,8 +9,10 @@ the gateway's device route (``gateway.user_device_bridge.SessionDeviceRoute.requ
 hasn't answered after a few seconds gets an Input needed push naming the computer and what the bot asks to do,
 and the chat's step shows it waiting on the user until the computer answers.
 
-The phone tells, it doesn't answer: the app on the computer mints the grant every command carries and refuses
-any other, so only that app can say yes. An ask the computer answers at once (an agent already allowed, a chat
+The app on the computer mints the grant every command carries and refuses any other, so only that app can say
+yes. Conduit for desktop keeps a copy of its ask for the phone, which answers it there (``POST /pc/asks``, the
+phone and the computer being one user, Eric 2026-12-24): that copy's own push replaces this notice. Hermes
+Desktop's ask stays the computer's, and gets the notice. An ask the computer answers at once (an agent already allowed, a chat
 grant still held) never pushes. Fails open: anything that goes wrong here leaves Hermes' request as it was.
 """
 
@@ -24,9 +26,12 @@ import threading
 import uuid
 from typing import Any, Callable
 
+from hermes_constants import get_hermes_home
+
 try:
     from . import client, live_activity, live_steps, on_duty, push_place, session_titles
     from .events import event_id, push_event
+    from .present_store import PresentStore
 except ImportError:  # loaded on its own (tests)
     import client  # type: ignore[no-redef]
     import live_activity  # type: ignore[no-redef]
@@ -35,6 +40,7 @@ except ImportError:  # loaded on its own (tests)
     import push_place  # type: ignore[no-redef]
     import session_titles  # type: ignore[no-redef]
     from events import event_id, push_event  # type: ignore[no-redef]
+    from present_store import PresentStore  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +122,9 @@ class _Wait:
                 _quietly(lambda: module.reporter.waiting(self.session_id, "approval"))
             for module in _loads("live_steps"):
                 _quietly(lambda: module.step(self.session_id, "approval"))
-            self._push()
+            # Conduit for desktop kept its ask for the phone, which answers it there: that ask is the push.
+            if not _phone_answers(self.call, self.session_id):
+                self._push()
 
     def _push(self) -> None:
         try:
@@ -136,6 +144,16 @@ class _Wait:
         except Exception:  # noqa: BLE001 - the computer still asks
             logger.warning("conduit_push: couldn't tell the phone about an ask waiting on %s",
                            self.computer or "the user's computer", exc_info=True)
+
+
+def _phone_answers(call: str, session_id: str = "") -> bool:
+    """Whether the computer kept a copy of this ask the phone can answer (``POST /pc/asks``)."""
+    if not call:
+        return False
+    try:
+        return PresentStore(get_hermes_home()).run_ask_for(call, session_id)
+    except Exception:  # noqa: BLE001 — unreadable: the notice goes, as before
+        return False
 
 
 def _tool_category(tool: str) -> Any:

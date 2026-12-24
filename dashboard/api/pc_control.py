@@ -14,6 +14,13 @@ A chat's first action asks the user on the computer and, as a confirm prompt
 ``GET /pc/ask`` while its dialog is up and answers it on ``POST /pc/ask``; the
 first answer counts. ``GET /pc/state`` tells the phone which chat is
 controlling which computer, for its line with Stop.
+
+Run on this computer (Hermes' own ``device.authorize``, which reaches only
+the computer) asks the same way, the other way round: Conduit for desktop
+keeps a copy for the phone on ``POST /pc/asks`` when its dialog opens, follows
+and answers it on the same ``/pc/ask``, with Allow Once as ``scope`` "once",
+and takes it back on ``DELETE /pc/ask`` when Hermes withdraws the ask
+(notifier#1748: the phone and the computer are one user).
 """
 
 from __future__ import annotations
@@ -27,7 +34,7 @@ from typing import Any, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import core, notifications
+from . import core, notifications, self_update
 
 logger = core.logger
 router = core.router
@@ -41,6 +48,8 @@ PC_WINDOW_S = 60.0
 # A screenshot of a 4K screen is under 2 MB; base64 adds a third.
 PC_RESULT_MAX_BYTES = 12 * 1024 * 1024
 PC_SMALL_MAX_BYTES = 4096
+# Run on this computer's ask: its summary and up to 4,000 characters of what it runs.
+PC_ASK_MAX_BYTES = 64 * 1024
 # /pc/next says Stop was pressed when it was pressed this soon before the poll,
 # so a Stop between two polls isn't missed.
 PC_STOP_SEEN_S = 3.0
@@ -175,7 +184,7 @@ async def get_pc_ask(response: Response, computer: str, id: str, profile: Option
         found = _present().pc_ask(prompt_id)
         if found is None or found["pc"]["computer"] != computer_id:
             return {"status": "gone"}
-        return {"status": _ask_status(found["status"])}
+        return {"status": _ask_status(found["status"]), **({"scope": found["scope"]} if found.get("scope") else {})}
 
     return await _pc_route(profile, response, read, "ask")
 
@@ -186,16 +195,117 @@ async def post_pc_ask(request: Request, response: Response, profile: Optional[st
     answer that stands comes back (the phone may have answered first)."""
     await core._scoped_acquire(_pc_limiter, profile)
     body = await core._read_json_body(request, PC_SMALL_MAX_BYTES)
-    if not isinstance(body, dict) or body.get("answer") not in ("allowed", "denied"):
-        raise HTTPException(status_code=400, detail="Send {computer, id, answer: allowed or denied}")
+    if not isinstance(body, dict) or body.get("answer") not in ("allowed", "denied") \
+            or body.get("scope", "chat") not in ("once", "chat"):
+        raise HTTPException(status_code=400, detail="Send {computer, id, answer: allowed or denied, scope?: once}")
 
     def settle() -> Dict[str, Any]:
         clean = _pc_store_class().clean_id
         computer_id, prompt_id = clean(body.get("computer"), "computer"), clean(body.get("id"), "ask id")
-        status = _present().settle_pc(prompt_id, body["answer"] == "allowed", computer=computer_id)
-        return {"status": _ask_status(status)}
+        present = _present()
+        status = present.settle_pc(prompt_id, body["answer"] == "allowed", computer=computer_id,
+                                   once=body.get("scope") == "once")
+        found = present.pc_ask(prompt_id) if status == "confirmed" else None
+        return {"status": _ask_status(status), **({"scope": found["scope"]} if found and found.get("scope") else {})}
 
     return await _pc_route(profile, response, settle, "ask", acquired=True)
+
+
+RUN_SUMMARY_MAX = 300
+
+
+def _run_preview(summary: str, detail: str, chat: str) -> str:
+    """What the phone shows under Run on this computer's ask: the chat, what the bot asks to do and, when it says
+    more, what it runs or writes, as written (every Markdown mark escaped), within the prompt's 2,000 characters."""
+    lines = [f"Chat: {chat}"] if chat else []
+    if summary:
+        lines.append(summary if len(summary) <= RUN_SUMMARY_MAX else summary[:RUN_SUMMARY_MAX - 1] + "…")
+    if detail and detail != summary:
+        room = 1990 - sum(len(line) + 2 for line in lines)
+        shown = ""
+        for char in detail:
+            piece = "\\" + char if char in _MARKS else char
+            if len(shown) + len(piece) > room - 1:
+                shown += "…"
+                break
+            shown += piece
+        if room > 40:
+            lines.append(shown)
+    return "\n\n".join(lines)
+
+
+# Escaped in what the bot runs, so a command's `*`, `_` or backticks show as typed, not as Markdown.
+_MARKS = frozenset("\\`*_{}[]()#+-.!|~<>&")
+
+
+@router.post("/pc/asks")
+async def post_pc_asks(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    """Run on this computer's ask, kept for the phone while the computer's dialog is up: ``{computer, name,
+    request, bot, session, call, summary, detail}``. Its id, or "" when no Conduit that answers these
+    exchanges here (the computer still asks). The phone hears it at once."""
+    await core._scoped_acquire(_pc_limiter, profile)
+    body = await core._read_json_body(request, PC_ASK_MAX_BYTES)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Send {computer, request, name, bot, session, summary}")
+
+    def text(key: str, limit: int) -> str:
+        value = body.get(key)
+        return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+    def keep() -> Dict[str, Any]:
+        clean = _pc_store_class().clean_id
+        computer = clean(body.get("computer"), "computer")
+        name, bot = text("name", 80) or "this computer", text("bot", 80) or "Hermes"
+        detail = body.get("detail") if isinstance(body.get("detail"), str) else ""
+        title = f"Allow {bot[:30]} to work on {name[:30]}?"
+        session = body.get("session") if isinstance(body.get("session"), str) else ""
+        try:
+            chat = core._plugin_package_module("session_titles").title(session) if session else ""
+        except Exception:  # noqa: BLE001 — the ask goes without its chat's name
+            chat = ""
+        preview = _run_preview(text("summary", 2000), detail.strip()[:4000], chat[:120])
+        module = notifications._present_store()
+        try:
+            prompt = module.PresentStore(core._calls_home()).ask_run(
+                title, preview, session_id=session or None,
+                pc={"computer": computer, "request": body.get("request"), "name": name, "bot": text("bot", 80),
+                    "call": body.get("call")})
+        except module.PresentError as exc:
+            if exc.code == "invalid":
+                raise core.TokenError(400, str(exc))
+            return {"id": ""}
+        _wake_phone(prompt["id"], title, text("summary", 200))
+        return {"id": prompt["id"]}
+
+    return await _pc_route(profile, response, keep, "asks", acquired=True)
+
+
+def _wake_phone(prompt_id: str, title: str, body: str) -> None:
+    """The ask's notification, so the phone hears it now rather than at its next exchange. Never fails the ask."""
+    try:
+        client = self_update._plugin_client()
+        events = core._plugin_package_module("events")
+        titles = core._plugin_package_module("session_titles")
+        client.enqueue(events.push_event("phone.changes", identifier=f"present:{prompt_id}",
+                                         profile=titles.current_profile("default"), profile_name=titles.bot_name(),
+                                         title=title, body=body, mode="alert"))
+    except Exception:  # noqa: BLE001 — a phone that misses it picks it up at its next exchange
+        logger.warning("conduit_push: could not wake the phone for Run on this computer's ask", exc_info=True)
+
+
+@router.delete("/pc/ask")
+async def delete_pc_ask(response: Response, computer: str, id: str, profile: Optional[str] = None) -> Dict[str, Any]:
+    """Hermes withdrew Run on this computer's ask (answered, timed out, the turn stopped): it leaves the phone."""
+    def withdraw() -> Dict[str, Any]:
+        clean = _pc_store_class().clean_id
+        computer_id, prompt_id = clean(computer, "computer"), clean(id, "ask id")
+        present = _present()
+        found = present.pc_ask(prompt_id)
+        if found is None or found["pc"]["computer"] != computer_id:
+            return {"status": "gone"}
+        return {"status": _ask_status(present.withdraw_pc(prompt_id))}
+
+    return await _pc_route(profile, response, withdraw, "ask")
 
 
 @router.get("/pc/state")

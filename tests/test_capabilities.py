@@ -103,6 +103,7 @@ def test_every_capability_names_a_served_route_family():
         "call-test": "/calls/test",
         "pc-control": "/pc/",
         "pc-asks": "/pc/ask",
+        "run-asks": "/pc/asks",
         "studio": "/studio/",
         "studio-films": "/studio/films",
         "studio-host": "/studio/engine",
