@@ -29,9 +29,15 @@ then on (``failure_pushed``), whatever its reply would have been. A scheduled
 report shown in a Bot Chat ran no turn there: it's kept as a ``note``, for the
 /waiting feed alone, so it never stands in for a turn's decision.
 
-State lives in the profile's ``conduit-quiet-turns.json``: the newest
-MAX_TURNS decisions, the oldest dropped first. A file that can't be read
+State lives in the profile's ``conduit-quiet-turns.json``. A reply the phone
+is pushed stays for REPLY_AGE_S, so a phone that was off the network still
+finds it in the /waiting feed; every other decision stays for MAX_AGE_S. At
+most MAX_TURNS of each, the oldest dropped first. A file that can't be read
 counts as no decision, so a fault here can only let a notification through.
+
+A reply that isn't quiet but still goes to no phone (read on screen or on the
+computer, a chat or source turned off) is marked ``unsent``. The desktop's
+answer is the same; only a phone catching up leaves it out.
 
 Standalone (no imports from the plugin package): the dashboard loads it from
 its file, the plugin imports it.
@@ -59,13 +65,17 @@ except ImportError:  # everything but Windows
 
 FILE_NAME = "conduit-quiet-turns.json"
 VERSION = 1
-# Far more turns than end in the minutes a client asks within.
+# The most pushed replies kept for the /waiting feed, and apart from those the
+# most other decisions, so a run of those never pushes out a pushed reply.
 MAX_TURNS = 200
 # The plugin's bounds for a chat's ids (chat_mute.py).
 MAX_IDS = 16
 MAX_ID_LENGTH = 200
-# A decision older than this answers nothing: a client asks as its turn ends.
+# A decision older than this answers nothing about a turn that just ended:
+# a client asks as its turn ends.
 MAX_AGE_S = 600
+# How long a pushed reply answers a /waiting poll that sends its cursor.
+REPLY_AGE_S = 24 * 3600
 # A chat's place (push_place.MAX_CHARS).
 MAX_PLACE_CHARS = 60
 # Hermes' turn ids, as kept to match a turn's end to its decision.
@@ -87,13 +97,15 @@ class QuietTurnStore:
         self.path = Path(home) / FILE_NAME
         self.clock = clock
 
-    def note(self, session_id: Any, quiet: bool, place: Any = "", turn_id: Any = "", *, no_turn: bool = False) -> None:
+    def note(self, session_id: Any, quiet: bool, place: Any = "", turn_id: Any = "", *, no_turn: bool = False,
+             unsent: bool = False) -> None:
         """Keeps this reply's decision for ``session_id``, with where the chat
         lives (push_place: its job, the work a Bot Chat's answer is about, its
         project), which the desktop puts in its notification's title, and the
         turn it ended (Hermes' turn id, when it names one) for ``ended``.
         ``no_turn``: a report written into the chat, which no turn answered;
-        ``turn_id`` is its run then, kept once however often it's delivered."""
+        ``turn_id`` is its run then, kept once however often it's delivered.
+        ``unsent``: not quiet, but no phone is pushed it."""
         ids = _ids([session_id])
         if not ids:
             return
@@ -101,12 +113,14 @@ class QuietTurnStore:
         turn = _turn(turn_id)
         with self._locked() as state:
             now = self.clock()
-            kept = [entry for entry in state["turns"] if now - entry["at"] <= MAX_AGE_S]
+            kept = [entry for entry in state["turns"]
+                    if now - entry["at"] <= (REPLY_AGE_S if _heard(entry) else MAX_AGE_S)]
             if no_turn and turn and any(entry["id"] == ids[0] and entry.get("turn") == turn for entry in kept):
                 return
             kept.append({"id": ids[0], "quiet": bool(quiet), "at": now, **({"place": where} if where else {}),
-                         **({"turn": turn} if turn else {}), **({"note": True} if no_turn else {})})
-            state["turns"] = kept[-MAX_TURNS:]
+                         **({"turn": turn} if turn else {}), **({"note": True} if no_turn else {}),
+                         **({"unsent": True} if unsent else {})})
+            state["turns"] = _bounded(kept)
 
     def ended(self, session_id: Any, turn_id: Any) -> None:
         """Marks the decision ``turn_id`` wrote for ``session_id`` as a turn
@@ -136,20 +150,22 @@ class QuietTurnStore:
                     entry.update(quiet=False, **({"place": where} if where else {}))
 
     def since(self, after: Any = None) -> list[dict[str, Any]]:
-        """Every kept decision made after ``after`` (epoch seconds; all of
-        them when it isn't a finite number), oldest first, each as stored
+        """Every kept decision made after ``after`` (epoch seconds; no cursor
+        when it isn't a finite number), oldest first, each as stored
         (``id``, ``quiet``, ``at``, and ``place`` when the chat has one).
         A turn marked ``failed`` (``ended``) says so with ``failed``.
-        Only decisions inside MAX_AGE_S answer, as newest() keeps them: a
-        client polling for the replies a phone should hear about (the
-        /waiting replies feed) asks within that window, and the store's
-        MAX_TURNS bound caps the answer."""
+        Without a cursor above zero (a first poll sends zero) only decisions
+        inside MAX_AGE_S answer, as newest() does, so a new phone isn't handed
+        a day of old replies. With one, a phone catching up also gets the
+        pushed replies after it, back to REPLY_AGE_S. The store's MAX_TURNS
+        bounds cap the answer."""
         cutoff = after if isinstance(after, (int, float)) and not isinstance(after, bool) and math.isfinite(after) else None
+        oldest = REPLY_AGE_S if cutoff is not None and cutoff > 0 else MAX_AGE_S
         now = self.clock()
         kept = []
         for entry in self._load()["turns"]:
             age = now - entry["at"]
-            if age < -1 or age > MAX_AGE_S:
+            if age < -1 or age > oldest or (age > MAX_AGE_S and not _heard(entry)):
                 continue
             if cutoff is not None and entry["at"] <= cutoff:
                 continue
@@ -228,9 +244,28 @@ def _normalized(raw: Any) -> dict[str, Any]:
                 turn = _turn(entry.get("turn"))
                 turns.append({"id": ids[0], "quiet": entry["quiet"], "at": at, **({"place": where} if where else {}),
                               **({"turn": turn} if turn else {}), **({"failed": True} if entry.get("failed") is True else {}),
-                              **({"note": True} if entry.get("note") is True else {})})
+                              **({"note": True} if entry.get("note") is True else {}),
+                              **({"unsent": True} if entry.get("unsent") is True else {})})
     turns.sort(key=lambda entry: entry["at"])
-    return {"version": VERSION, "turns": turns[-MAX_TURNS:]}
+    return {"version": VERSION, "turns": _bounded(turns)}
+
+
+def _heard(entry: dict[str, Any]) -> bool:
+    """Whether this decision is a reply a phone is pushed."""
+    return not (entry["quiet"] or entry.get("failed") or entry.get("unsent"))
+
+
+def _bounded(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The newest MAX_TURNS pushed replies and the newest MAX_TURNS other
+    decisions, in the order given."""
+    room = {True: MAX_TURNS, False: MAX_TURNS}
+    kept = []
+    for entry in reversed(turns):
+        heard = _heard(entry)
+        if room[heard]:
+            room[heard] -= 1
+            kept.append(entry)
+    return kept[::-1]
 
 
 def _place(value: Any) -> str:
