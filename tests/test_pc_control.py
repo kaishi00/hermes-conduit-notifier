@@ -846,7 +846,7 @@ def test_run_ask_reaches_a_phone_that_answers_them_and_its_allow_once_comes_back
     assert shown["pc"] == {"computer": PC, "name": "Asuka", "bot": "Furina", "kind": "run"}
     assert shown["title"] == "Allow Furina to work on Asuka?" and shown["session_id"] == SESSION
     assert shown["preview"] == "Chat: Tidy my downloads\n\nRun `ls ~/Downloads`\n\nls \\~/Downloads"
-    assert woke and woke[0][0] == made["id"]
+    assert woke == [(made["id"], "Allow Furina to work on Asuka?", "Run `ls ~/Downloads`")]
     # device_asks' plain notice stays quiet beside it.
     assert present.run_ask_for("call_abc123") and not present.run_ask_for("call_other")
     ask = lambda: client.get(f"{BASE}/pc/ask", params={"computer": PC, "id": made["id"]}).json()
@@ -867,6 +867,23 @@ def test_run_ask_skips_a_phone_that_only_shows_control_asks(client, tmp_path, mo
     # And a Control from Hermes ask still reaches it.
     present.ask_pc("Allow?", "Chat: A", pc={"computer": PC, "request": "request-0001", "name": "Asuka"})
     assert len(_phone(present, features=("pc-asks",))["prompts"]) == 1
+
+
+def test_run_ask_with_nothing_to_show_is_the_callers_to_fix(client, tmp_path, monkeypatch):
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("pc-asks", "run-asks"))
+    monkeypatch.setattr(api.pc_control, "_wake_phone", lambda *args: pytest.fail("nothing was kept"))
+    bare = {**RUN_ASK, "session": "", "summary": "", "detail": ""}
+    assert client.post(f"{BASE}/pc/asks", json=bare).status_code == 400
+
+
+def test_run_ask_with_no_summary_alerts_with_its_preview(client, tmp_path, monkeypatch):
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("pc-asks", "run-asks"))
+    woke = []
+    monkeypatch.setattr(api.pc_control, "_wake_phone", lambda *args: woke.append(args))
+    made = client.post(f"{BASE}/pc/asks", json={**RUN_ASK, "session": "", "summary": "", "detail": "rm old.log"}).json()
+    assert woke == [(made["id"], "Allow Furina to work on Asuka?", "rm old.log")]
 
 
 def test_run_ask_answered_on_the_computer_and_withdrawn(client, tmp_path, monkeypatch):
