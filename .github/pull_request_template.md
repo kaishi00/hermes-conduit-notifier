@@ -19,6 +19,14 @@
      Follow-up: the desktop issue or PR, or the feature map entry whose
      Desktop app line records the gap. -->
 
+## Discovery
+<!-- For something new people can do, or a new way to start it: how do they
+     find it and get to a first success? One of:
+     None: why (a fix, a refactor, internal, or people already have it).
+     Hint, Showcase or Guided: hermes-conduit's docs/guides/<id>.json it uses or adds,
+     and which app has it now and which is only planned.
+     Use the lightest that works. CI only hints here: a fix needs no guide. -->
+
 ## Change note
 <!-- Never edit the plugin version (plugin.yaml, dashboard/manifest.json) or
      add a CHANGELOG.md entry: CI fails it. A change people running the
