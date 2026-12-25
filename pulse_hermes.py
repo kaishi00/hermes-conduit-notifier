@@ -48,6 +48,14 @@ class TurnRows:
     skipped: str = ""
 
 
+def _drawn(content: Any, metadata: Any) -> Any:
+    try:
+        from . import joined_words  # this module is also read on its own
+    except ImportError:
+        return content
+    return joined_words.drawn(content, metadata)
+
+
 def _connect(home: Path) -> sqlite3.Connection:
     path = Path(home) / STATE_DB
     if not path.exists():
@@ -57,6 +65,7 @@ def _connect(home: Path) -> sqlite3.Connection:
     except sqlite3.Error as error:
         raise HermesUnreadable(str(error)) from error
     conn.row_factory = _row
+    conn.create_function("conduit_drawn", 2, _drawn, deterministic=True)  # _shown calls it
     return conn
 
 
@@ -121,10 +130,15 @@ _SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY \u2014 respond to the message 
 def _shown(alias: str = "") -> str:
     """SQL: the row's ``content`` (``alias``-qualified), a user row's or a
     reply's without the summary a compaction folded into it, so a cut from
-    its head reads the row's own words."""
+    its head reads the row's own words. A row Hermes joined from several
+    reads as the chat draws it (``joined_words``), so a bot's note joined to
+    the user's message never passes for theirs."""
     content, role, blank = f"{alias}content", f"{alias}role", "' ' || char(9, 10, 13)"
     header, delimiter, end = len(_MERGED_PRIOR_HEADER), _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER
-    return (f"(CASE WHEN {role} IN ('user', 'assistant') AND substr({content}, 1, {header}) = '{_MERGED_PRIOR_HEADER}' "
+    metadata = f"{alias}display_metadata"
+    return (f"(CASE WHEN {role} = 'user' AND instr(COALESCE({metadata}, ''), '\"withheld_prompt\"') > 0 "
+            f"AND conduit_drawn({content}, {metadata}) != {content} THEN conduit_drawn({content}, {metadata}) "
+            f"WHEN {role} IN ('user', 'assistant') AND substr({content}, 1, {header}) = '{_MERGED_PRIOR_HEADER}' "
             f"AND instr({content}, '{delimiter}') > 0 "
             f"THEN trim(substr({content}, {header + 1}, instr({content}, '{delimiter}') - {header + 1}), {blank}) "
             f"WHEN {role} IN ('user', 'assistant') AND instr({content}, '{end}') > 0 "
@@ -356,7 +370,7 @@ def chat_activity(home: Path, *, exclude_chat: str, since: float,
     counted up to ``max_chars``."""
     return _run(home, (
         _EXCLUDED + "SELECT s.id AS chat_id, s.parent_session_id AS parent, MAX(m.id) AS last_id, "
-        "MAX(m.timestamp) AS last_at, SUM(MIN(LENGTH(m.content), ?)) AS chars FROM messages m "
+        "MAX(m.timestamp) AS last_at, SUM(MIN(LENGTH(" + _shown("m.") + "), ?)) AS chars FROM messages m "
         "JOIN sessions s ON s.id = m.session_id WHERE m.timestamp > ? AND m.timestamp <= ? AND "
         + _person_rows(home) + " GROUP BY s.id ORDER BY last_at"
     ), (exclude_chat, exclude_chat, max_chars, since, float("inf") if until is None else until,

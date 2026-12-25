@@ -29,7 +29,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional
 
-from . import stamps, work_passive, work_store
+from . import joined_words, stamps, work_passive, work_store
 
 logger = logging.getLogger(__name__)
 
@@ -304,12 +304,15 @@ def _carries_ask(store: Optional[work_store.Store], content: str) -> bool:
                for row in rows)
 
 
-def _turn_prompts(home: Path, session_id: Any) -> Optional[list[tuple[str, Any]]]:
+def _turn_prompts(home: Path, session_id: Any, *, drawn: bool = False) -> Optional[list[tuple[str, Any]]]:
     """The prompts of the turn under way in this chat, each with its
     display kind: the user rows since the last reply that ended a turn (an
     assistant row with no tool calls). Hermes stores a turn's prompt before
     any tool runs, and keeps a prompt queued at a busy chat in the running
-    turn's rows, so there can be more than one. None when it can't be read."""
+    turn's rows, so there can be more than one. None when it can't be read.
+    With ``drawn``, a row of the user's that also holds a bot's note reads
+    as their words alone (``joined_words``): for whose words they are, never
+    for what a work update in it carries."""
     path = Path(home) / "state.db"
     if not session_id or not path.exists():
         return None
@@ -330,8 +333,9 @@ def _turn_prompts(home: Path, session_id: Any) -> Optional[list[tuple[str, Any]]
                                (str(session_id),)).fetchone()
             where, limit = where + " AND id > ?", 500
             args.append(ended[0] if ended and ended[0] is not None else 0)
-        rows = db.execute(f"SELECT content, {kind} FROM messages WHERE {where} ORDER BY id DESC LIMIT {limit}",
-                          args).fetchall()
+        meta = "display_metadata" if drawn and "display_metadata" in columns else "NULL"
+        rows = [(joined_words.drawn(text, given) if shown is None else text, shown) for text, shown, given in db.execute(
+            f"SELECT content, {kind}, {meta} FROM messages WHERE {where} ORDER BY id DESC LIMIT {limit}", args)]
     except sqlite3.Error:
         return None
     finally:
@@ -405,7 +409,7 @@ def user_wrote(home: Path, session_id: Any) -> bool:
     finished) or the plugin's wake has none: its prompts, Hermes' own rows
     dropped, are empty. Unreadable: yes, so their own answer is never
     refused."""
-    prompts = _turn_prompts(home, session_id)
+    prompts = _turn_prompts(home, session_id, drawn=True)
     return prompts is None or any(_users_own(prompt) for prompt in prompts)
 
 
@@ -417,7 +421,7 @@ def self_started(home: Path, session_id: Any, store: Optional[work_store.Store] 
     bot's to have answered (``store`` knows which the plugin sent).
     Unreadable: the user's, so their own instruction is never refused."""
     prompts = _turn_prompts(home, session_id)
-    if not prompts or any(_users_own(prompt) for prompt in prompts):
+    if not prompts or user_wrote(home, session_id):
         return False
     return not any(_carries_ask(store, content) for content, _ in prompts)
 
@@ -588,7 +592,8 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
         active = " AND active = 1" if "active" in columns else ""
         kind = "display_kind" if "display_kind" in columns else "NULL"
         stamp = "timestamp" if "timestamp" in columns else "0"
-        picked = f"id, content, {kind}, {stamp}"
+        meta = "display_metadata" if "display_metadata" in columns else "NULL"
+        picked = f"id, content, {kind}, {stamp}, {meta}"
         rows = db.execute(f"SELECT {picked} FROM messages WHERE session_id = ? AND "
                           f"role = 'user'{active} AND id > ? ORDER BY id LIMIT 200",
                           (work.session_id, cursor)).fetchall()
@@ -602,9 +607,11 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
         return 0
     ours = sent_there(store, work)
     kept = 0
-    for row_id, content, display_kind, stamp in rows:
+    for row_id, content, display_kind, stamp, given in rows:
         if not isinstance(content, str) or display_kind not in (None, "steer"):
             continue
+        if display_kind is None:
+            content = joined_words.drawn(content, given)
         words = " ".join(own_words(content, ours, display_kind).split())
         if not words:
             continue

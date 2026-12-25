@@ -36,7 +36,7 @@ def _state(home, rows):
     """A state.db with ``rows``: (session, role, content, display_kind, timestamp[, active])."""
     with sqlite3.connect(home / "state.db") as conn:
         conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, "
-                     "content TEXT, display_kind TEXT, timestamp REAL, active INTEGER NOT NULL DEFAULT 1)")
+                     "content TEXT, display_kind TEXT, display_metadata TEXT, timestamp REAL, active INTEGER NOT NULL DEFAULT 1)")
         for row in rows:
             session, role, content, kind, stamp, *rest = row
             conn.execute("INSERT INTO messages (session_id, role, content, display_kind, timestamp, active) "
@@ -219,7 +219,7 @@ def _turn_state(home, rows, *, sessions=(), leases=()):
     ``sessions``: (id, parent, end_reason); ``leases``: (conversation, acquired_at, expires_at)."""
     with sqlite3.connect(home / "state.db") as conn:
         conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, "
-                     "content TEXT, tool_calls TEXT, display_kind TEXT, timestamp REAL, "
+                     "content TEXT, tool_calls TEXT, display_kind TEXT, display_metadata TEXT, timestamp REAL, "
                      "active INTEGER NOT NULL DEFAULT 1)")
         conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, end_reason TEXT, "
                      "model_config TEXT, source TEXT)")
