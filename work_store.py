@@ -809,7 +809,7 @@ class Store:
         to the gateway): the reads so far are done with, so a registry without
         WAL can be written meanwhile, and the next read looks afresh."""
         kept = getattr(_reads, "kept", None)
-        if kept is not None:
+        if kept is not None and kept.path == self.path:
             kept.let_go()
 
     # Settings
