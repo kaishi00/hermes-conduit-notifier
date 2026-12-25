@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.9 (2026-12-25)
+
+### Fixes
+
+- When two bot notes reached a workstream at the same moment, they showed as one message that looked like yours. With the next Conduit update each shows as its own card, and anything you added beside them stays yours.
+- In a very long chat, a bot's message could still look like yours after the chat was condensed. It keeps its card.
+
 ## 0.343.8 (2026-12-25)
 
 ### Fixes
