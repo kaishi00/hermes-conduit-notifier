@@ -54,6 +54,23 @@ def test_two_reports_are_a_notice_that_belongs_to_neither(carried, names):
         DRAWN: "\n\n".join(["2 reports, stored together:", *texts]), MARK: list(names[1:])}}
 
 
+def test_a_background_agents_report_shows_its_text(carried):
+    text = "[ASYNC DELEGATION COMPLETE]\nStatus: completed"
+    rows = {"dg": [(text, "async_delegation_complete", {"display_text": "Agent done"})], "w1": [ROWS["w1"]]}
+    assert carried.joined(["dg", "w1"], text + "\n\n" + WAKE, rows) == {"display_kind": "async_delegation_complete", "display_metadata": {
+        "display_text": "Agent done", DRAWN: text, MARK: ["w1"]}}
+
+
+@pytest.mark.parametrize("names", [("n1", "m1"), ("m1", "n1"), ("w1", "m1")])
+@pytest.mark.parametrize("how", ["summary first", "summary last"])
+def test_a_summary_folded_into_the_row_is_left_out(carried, names, how):
+    """Hermes' own compaction can fold its summary into the first row it keeps (_merge_summary_into_tail_row)."""
+    index = carried.artifacts_index; words = "\n\n".join(ROWS[name][0] for name in names); summary = "[CONTEXT COMPACTION — REFERENCE ONLY] They talked."
+    row = (summary + "\n\n" + index.SUMMARY_END_MARKER + "\n\n" + words if how == "summary first" else
+           index.MERGED_PRIOR_HEADER + "\n" + words + "\n\n" + index.MERGED_SUMMARY_DELIMITER + "\n\n" + summary + "\n\n" + index.SUMMARY_END_MARKER)
+    assert drawn(carried, *names, content=row)["display_metadata"][DRAWN] == MINE
+
+
 @pytest.mark.parametrize("names,kind,meta", [(("pc", "w1"), "process_complete", {"display_text": "Job done"}), (("ms", "w1"), "model_switch", {"model": "x"}),
                                              (("w1", "ms"), "model_switch", {"model": "x"}), (("ms", "pc"), "model_switch", {})])
 def test_a_notice_keeps_its_title_and_never_shows_its_text(carried, names, kind, meta):
@@ -218,6 +235,23 @@ def test_marks_that_cannot_be_worked_out_again_go(carried, chat):
     conn = store(chat.parent / "other" / "state.db")
     row = put(conn, "n1", NOTE + "\n\n" + MINE + "\n\nmore", None, {DRAWN: MINE, MARK: ["m1"]}, 1, 0, ["m1", "gone"]); conn.commit(); conn.close()
     assert carried.repair(chat.parent / "other" / "state.db") == 1 and look(chat.parent / "other" / "state.db")[row][1] == {}
+
+
+@pytest.mark.parametrize("kind,given", [("internal_notification", {"assignment_ref": "W7", DRAWN: NOTE, MARK: ["w1"]}), ("hidden", {MARK: ["w1"]})])
+def test_a_marked_note_joined_to_something_untold_is_no_card(carried, chat, kind, given):
+    row = {**widened("n1", "w1", "m1", given=given), "display_kind": kind, "_absorbed_message_uids": ["w1", "gone"]}
+    kept = _compress(carried, [live("m2"), row], "chat", engine=lambda messages, **_: [dict(m) for m in messages[1:]] + [{"role": "user", "content": "[Recent Summary]"}])
+    assert "display_kind" not in kept[0] and kept[0]["display_metadata"] == {}
+
+
+def test_a_hidden_copy_does_not_hide_the_users_words_again(carried, tmp_path):
+    conn = store(tmp_path / "state.db")
+    for uid in ("w1", "m1"):
+        put(conn, uid, *ROWS[uid])
+    put(conn, "w1", WAKE + "\n\n" + MINE, "hidden", META, 0, 0, ["m1"], chat="earlier")
+    row = put(conn, "w1", WAKE + "\n\n" + MINE, None, None, 1, 0, ["m1"]); conn.commit(); conn.close()
+    assert carried.repair(tmp_path / "state.db") == 1
+    assert look(tmp_path / "state.db")[row][:2] == (None, {DRAWN: MINE, MARK: ["m1"]})
 
 
 def test_a_message_hermes_withheld_is_left_to_it(carried, chat):

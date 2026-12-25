@@ -69,14 +69,18 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 try:
-    from . import on_duty
+    from . import artifacts_index, on_duty
 except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
     import importlib.util as _util
     import pathlib as _pathlib
 
-    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
-    on_duty = _util.module_from_spec(_spec)
-    _spec.loader.exec_module(on_duty)
+    def _beside(name: str) -> Any:
+        spec = _util.spec_from_file_location("conduit_push_" + name, _pathlib.Path(__file__).with_name(name + ".py"))
+        module = _util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    artifacts_index, on_duty = _beside("artifacts_index"), _beside("on_duty")
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +183,15 @@ def _metadata(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _unfolded(content: str) -> str:
+    """A row's own words, without the summary Hermes' own compaction can fold into it (``artifacts_index._own_text``, whole)."""
+    header, delimiter = artifacts_index.MERGED_PRIOR_HEADER, artifacts_index.MERGED_SUMMARY_DELIMITER
+    if content.startswith(header) and delimiter in content:
+        return content[len(header):content.index(delimiter)].strip()
+    _, marker, words = content.partition(artifacts_index.SUMMARY_END_MARKER)
+    return words.lstrip() if marker else content
+
+
 def _parts(uids: list[str], content: str, rows: dict[str, list[tuple[str, Any, Any]]]) -> Optional[list[tuple[str, Any, dict]]]:
     """The (words, display kind, metadata) of each row ``uids`` names, when their texts, in that order with a blank line
     between, are ``content`` exactly. None when they aren't."""
@@ -206,7 +219,7 @@ def joined(uids: list[str], content: Any, rows: dict[str, list[tuple[str, Any, A
     has any, else its report's card, else its notice, else hidden. ``rows``: every (content, display kind, metadata) stored
     under a uid that isn't itself joined; ``metadata``: the row's own. None when it doesn't add up, or no part has a kind to
     go by: it stays as it is."""
-    found = _parts(uids, content, rows) if isinstance(content, str) and len(uids) > 1 else None
+    found = _parts(uids, _unfolded(content), rows) if isinstance(content, str) and len(uids) > 1 else None
     if found is None or not any(kind for _, kind, _ in found):
         return None
     if any(kind and kind != HIDDEN and kind not in NOTES for _, kind, _ in found):
@@ -243,8 +256,10 @@ def _refitted(kind: Any, metadata: Any, uids: list[str], content: Any, whole: di
     if given.get(JOINED) == uids[1:] or (DRAWN in given and JOINED not in given):  # done, or Hermes' own
         return None
     fields = joined(uids, content, whole, given)
-    if fields is None:
-        return (kind, {key: value for key, value in given.items() if key not in (DRAWN, JOINED)}) if JOINED in given else None
+    if fields is None and JOINED not in given:
+        return None
+    if fields is None:  # nor may it stay a note's card, or hidden: it holds a message those say nothing of
+        return None, {} if kind else {key: value for key, value in given.items() if key not in (DRAWN, JOINED)}
     if fields["display_kind"] == HIDDEN == kind:
         return None
     return fields["display_kind"], fields["display_metadata"]
@@ -488,6 +503,8 @@ def repair(db_path: Path) -> int:
             return written
         candidates = [row_id for row_id, uid in conn.execute(
             f"SELECT id, message_uid FROM messages WHERE ({drawn}) AND display_kind IS NULL "
+            # What a joined row draws was just worked out from its parts: a copy's older kind doesn't undo it.
+            f"AND instr(COALESCE(display_metadata, ''), '\"{JOINED}\"') = 0 "
             "AND message_uid IS NOT NULL AND role IN (?, ?)", ROLES) if uid in shown]
         changes: list[tuple[str, Any, int]] = []
         for ids in _chunks(candidates):

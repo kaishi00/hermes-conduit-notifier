@@ -6,7 +6,7 @@ user's. The plugin gives the row its fields from the rows it names. What that re
 the join and its ``_absorbed_message_uids``, the store that keeps them, and the two history routes, which draw
 ``display_metadata.withheld_prompt`` in place of the content.
 
-A Hermes that keeps notices apart (v1.1.1) never makes such a row; its older ones are still stored.
+From v1.1.1 Hermes keeps a posted result apart, but still joins a hidden update to the user's next message.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ def _projections(rows: list[dict]) -> list[list[tuple[Any, str]]]:
     ((NOTE, WAKE), [("internal_notification", NOTE)]),
     ((NOTE, MINE), [(None, MINE)]),
     ((NOTE, WAKE, MINE), [(None, MINE)]),
+    ((WAKE, MINE), [(None, MINE)]),
 ])
 @pytest.mark.parametrize("how", ["guard", "repair"])
 def test_a_joined_row_draws_what_its_parts_did(tmp_path: Any, monkeypatch: Any, parts: tuple, drawn: list, how: str) -> None:
@@ -63,14 +64,19 @@ def test_a_joined_row_draws_what_its_parts_did(tmp_path: Any, monkeypatch: Any, 
     uids = [row["message_uid"] for row in db.execute("SELECT message_uid FROM messages ORDER BY id")]
     assert len(set(uids)) == len(parts) and all(uids)
 
-    # As Hermes joined them, whether or not this one still does: the first row's uid, the others named in order.
+    # As Hermes joined them, whether or not this one still joins them all: the first row's uid, the others named in order.
     rows = [{"role": "user", "content": text, "message_uid": uid, **SHOWN[text]} for text, uid in zip(parts, uids)]
     merged, _ = turns._merge_consecutive_users([dict(row) for row in rows])
     composite = {"role": "user", "content": "\n\n".join(parts), "message_uid": uids[0], turns.ABSORBED_MESSAGE_UIDS: uids[1:]}
-    if len(merged) == 1:
-        assert {key: merged[0][key] for key in composite} == composite
-    else:
-        assert [(row["content"], row.get("display_kind")) for row in merged] == [(row["content"], row.get("display_kind")) for row in rows]
+    left = list(rows)
+    for row in merged:  # each is one of them as it was, or some of them joined so
+        held, left = left[:1 + len(row.get(turns.ABSORBED_MESSAGE_UIDS) or ())], left[1 + len(row.get(turns.ABSORBED_MESSAGE_UIDS) or ()):]
+        assert row["content"] == "\n\n".join(part["content"] for part in held) and row["message_uid"] == held[0]["message_uid"]
+        assert list(row.get(turns.ABSORBED_MESSAGE_UIDS) or ()) == [part["message_uid"] for part in held[1:]]
+        assert len(held) > 1 or row.get("display_kind") == held[0].get("display_kind")
+    assert not left
+    if NOTE not in parts:
+        assert len(merged) == 1  # every Hermes so far: were this one kept apart too, only stored rows would need the plugin
 
     module = _load()
     if how == "guard":

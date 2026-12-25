@@ -63,6 +63,7 @@ watch_paths:
   # session_route.py wraps tui_gateway.server._runtime_model_config through sys.modules,
   # which the scanner can't see; a rename there brings back picks snapping back to an old provider.
   - tui_gateway/server.py
+  - tui_gateway/session_history.py
   - tui_gateway/agent_factory*.py
   - tui_gateway/transport.py
   - tui_gateway/methods_session*.py
@@ -767,11 +768,12 @@ notes:
     message_uid, role and content), and once per profile re-stamps stored rows the same way; the
     display columns are outside the row version a commit compares
     (persistence.sqlite.conversation._store.transcript_repair). upstream/test_carried_display.py
-    runs Hermes' resolver with a lossy engine and checks both. Before v1.1.1 Hermes also joined
+    runs Hermes' resolver with a lossy engine and checks both. Hermes also joins
     user rows that follow each other before a turn (session_rules.turns._merge_consecutive_users,
     "\\n\\n" between them, the first row's message_uid, the others in _absorbed_message_uids), and a
     compaction stored a posted result and the hidden update after it as one message of the user's
-    (Eric, 2026-12-25). The same guard and repair read the named rows and put what to draw in
+    (Eric, 2026-12-25). From v1.1.1 a posted result stays apart (user_provenance.can_fold_user_sources),
+    a hidden update is still joined to the user's next message. The same guard and repair read the named rows and put what to draw in
     display_metadata.withheld_prompt, which Hermes' two history routes serve in place of a user
     row's content (hermes_cli.web_routers.sessions as display_content, tui_gateway.server's
     _history_to_messages, from tui_gateway/session_history.py, as text). conduit_joined beside it
