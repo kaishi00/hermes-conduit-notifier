@@ -763,7 +763,14 @@ notes:
     message_uid, role and content), and once per profile re-stamps stored rows the same way; the
     display columns are outside the row version a commit compares
     (persistence.sqlite.conversation._store.transcript_repair). upstream/test_carried_display.py
-    runs Hermes' resolver with a lossy engine and checks both.
+    runs Hermes' resolver with a lossy engine and checks both. Before v1.1.1 Hermes also joined
+    user rows that follow each other before a turn (session_rules.turns._merge_consecutive_users,
+    "\\n\\n" between them, the first row's message_uid, the others in _absorbed_message_uids), and a
+    compaction stored a posted result and the hidden update after it as one message of the user's
+    (Eric, 2026-12-25). The same guard and repair read the named rows and put what to draw in
+    display_metadata.withheld_prompt, which Hermes' two history routes serve in place of a user
+    row's content (hermes_cli.web_routers.sessions as display_content, tui_gateway.session_history
+    as text). upstream/test_joined_rows_drawn.py joins, stores and draws such rows on Hermes' code.
   a slow resume's trace: >-
     resume_trace wraps gateway.session_controls.AuthorityConnection.resume (the canonical
     session.resume, which the phone sends on every return that needs a new socket; feature map

@@ -20,6 +20,19 @@ comparing its answer with what it got found nothing to put back, and 60 of
 Raiden's work updates and cross-bot asks showed as the user's own (Eric,
 2026-12-24). The stored row still has them.
 
+Hermes also joins user rows that follow each other into one before a turn
+(``session_rules.turns._merge_consecutive_users``), and the next compaction
+stores the joined row. A workstream's result or a scheduled job's report,
+posted between turns, was joined so to what came next: a hidden work update,
+or the user's own message. The new row has neither's display kind, so all of
+it was drawn as the user's (Eric, 2026-12-25). It names the rows it holds
+(``absorbed_message_uids``), which are still stored, so what each part was is
+known exactly (``joined``): only the user's words are drawn, else the note,
+else nothing. The words to draw go where Hermes keeps those of a message it
+withheld from the model (``display_metadata.withheld_prompt``), which every
+transcript view of Hermes shows instead of the content. The content, all the
+model sees, stays.
+
 Two parts:
 
 - ``install`` wraps Hermes' ``_resolve_compress_call``, reached by name in
@@ -33,13 +46,13 @@ Two parts:
   Words added to a running turn (``steer``) count only when the row is all
   Hermes' wrapper: without its kind the wrapper itself is drawn, and no client
   can read whose words it holds. A steer row that carries the turn's prompt
-  as well is left to Hermes.
+  as well is left to Hermes. A joined row gets its fields from the rows it holds.
 - ``repair_once`` puts them back on rows already stored that way, once per
   profile (again since the store is asked): a row the chat draws, live or archived, with no display kind takes the display fields of a
   row in the same store with the same ``message_uid``, role and content. The
   display columns are outside the row version a compaction's commit checks
   (``transcript_row_snapshot``), and Hermes' own triggers redraw the row's
-  place in the transcript, as for its own ``display_kind`` stamp.
+  place in the transcript, as for its own ``display_kind`` stamp. Joined rows too.
 """
 
 from __future__ import annotations
@@ -75,12 +88,23 @@ _GUARD_FLAG = "__conduit_carried_display__"
 ON_DUTY = "conduit_push_carried_display_guards"
 STATE_DB = "state.db"
 # Written in the profile's conduit folder once its stored rows were put right.
-REPAIRED = "carried-display-repaired-3"
+REPAIRED = "carried-display-repaired-4"
 ROLES = ("user", "assistant")
 # Words added to a running turn (Hermes' STEER_DISPLAY_KIND), the user's or Conduit's, in the wrapper Hermes puts around them.
 STEER = "steer"
 WRAPPED = re.compile(r"\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\n(.*)\n\[/OUT-OF-BAND USER MESSAGE\]\s*\Z", re.S)
 _CHUNK = 400
+# On a joined row: the uids of the rows after its first, in the order of their words (session_rules.turns).
+ABSORBED = "_absorbed_message_uids"
+ABSORBED_COLUMN = "absorbed_message_uids"
+# What a transcript view draws in place of a user row's content (session_rules.turns.WITHHELD_PROMPT).
+DRAWN = "withheld_prompt"
+HIDDEN = "hidden"
+# Rows drawn as a note or a notice, never as the user's message (Hermes' display kinds).
+NOTES = ("internal_notification", "process_complete", "async_delegation_complete", "model_switch")
+# How the plugin names what it submits (work_attribution): such a row without a display kind isn't the user's.
+OWN_SUBMISSION = "conduit-plugin-"
+_JOINT = "\n\n"
 
 _lock = threading.Lock()
 # Hermes' compression module, its own resolver, and this load's guard.
@@ -129,6 +153,120 @@ def restore(before: Any, after: Any) -> int:
     for message, change in changes:
         message.update(change)
     return len(changes)
+
+
+def _uids(value: Any) -> list[str]:
+    """The uids a joined row absorbed, live or as its column holds them."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    return [uid for uid in value if isinstance(uid, str) and uid] if isinstance(value, list) else []
+
+
+def _metadata(value: Any) -> dict:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def joined(uids: list[str], content: Any, rows: dict[str, list[tuple[str, Any, Any]]]) -> Optional[dict]:
+    """The display fields of a row Hermes joined from the rows ``uids`` names, in that order: each one's words whole, a
+    blank line between them. ``rows``: every (content, display kind, metadata) stored under a uid that isn't itself
+    joined. None when it doesn't add up, or no part has a kind to go by: it stays as it is."""
+    if not isinstance(content, str) or len(uids) < 2:
+        return None
+
+    def parts(at: int, n: int) -> Optional[list[tuple[str, Any, Any]]]:
+        if n == len(uids):
+            return [] if at == len(content) else None
+        if n:
+            if not content.startswith(_JOINT, at):
+                return None
+            at += len(_JOINT)
+        # A copy that kept its kind speaks for the ones that lost it, as in ``restore``.
+        for text, kind, metadata in sorted(rows.get(uids[n], ()), key=lambda row: row[1] is None):
+            for words in dict.fromkeys((text, text.strip())):  # a history is rebuilt without outer blank space
+                rest = parts(at + len(words), n + 1) if words and content.startswith(words, at) else None
+                if rest is not None:
+                    return [(words, kind, metadata), *rest]
+        return None
+
+    found = parts(0, 0)
+    if found is None or not any(kind for _, kind, _ in found):
+        return None
+    if any(kind and kind != HIDDEN and kind not in NOTES for _, kind, _ in found):
+        return None  # a steer's wrapper or a refused message has a drawing of its own
+    own = [(words, metadata) for words, kind, metadata in found if not kind]
+    if any(str(_metadata(metadata).get("submission_id") or "").startswith(OWN_SUBMISSION) for _, metadata in own):
+        return None  # a coordinator's note: work_attribution says whose it is
+    if own:
+        return {"display_kind": None, "display_metadata": {DRAWN: _JOINT.join(words for words, _ in own)}}
+    notes = [part for part in found if part[1] != HIDDEN]
+    if not notes:
+        return {"display_kind": HIDDEN, "display_metadata": {}}
+    return {"display_kind": notes[0][1],
+            "display_metadata": {**_metadata(notes[0][2]), DRAWN: _JOINT.join(words for words, _, _ in notes)}}
+
+
+def _whole_rows(conn: sqlite3.Connection, where: str, values: Iterable[Any]) -> dict[str, list[tuple[str, Any, Any]]]:
+    """``joined``'s ``rows``: the stored user rows ``where`` picks that Hermes didn't join itself."""
+    rows: dict[str, list[tuple[str, Any, Any]]] = {}
+    for uid, *row in conn.execute(f"SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE {where} "
+                                  f"AND role = 'user' AND {ABSORBED_COLUMN} IS NULL AND typeof(content) = 'text' ORDER BY id",
+                                  tuple(values)):
+        rows.setdefault(uid, []).append(tuple(row))
+    return rows
+
+
+def _columns(conn: sqlite3.Connection) -> set[str]:
+    return {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+
+
+def restore_joined(db_path: Path, session_id: str, kept: Any) -> int:
+    """Gives each joined row of ``kept`` the display fields the rows it holds say (``joined``). How many."""
+    rows = [row for row in kept if _uid(row) and row.get("role") == "user" and _uids(row.get(ABSORBED))
+            and DRAWN not in _metadata(row.get("display_metadata"))]
+    if not rows or not session_id or not db_path.is_file():
+        return 0
+    wanted = list(dict.fromkeys(uid for row in rows for uid in (_uid(row), *_uids(row.get(ABSORBED)))))
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    try:
+        if ABSORBED_COLUMN not in _columns(conn):
+            return 0
+        whole: dict[str, list[tuple[str, Any, Any]]] = {}
+        said: dict[tuple[str, str], tuple[Any, dict]] = {}
+        for uids in _chunks(wanted):
+            marks = ",".join("?" * len(uids))
+            whole.update(_whole_rows(conn, f"session_id = ? AND message_uid IN ({marks})", (session_id, *uids)))
+            # A chat that went on under a new id has the joined row, as an earlier compaction marked it, but not its parts.
+            for uid, content, kind, metadata in conn.execute(
+                    f"SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? "
+                    f"AND message_uid IN ({marks}) AND role = 'user' AND {ABSORBED_COLUMN} IS NOT NULL "
+                    "AND typeof(content) = 'text' ORDER BY id", (session_id, *uids)):
+                if kind == HIDDEN or DRAWN in _metadata(metadata):
+                    said[uid, content.strip()] = kind, _metadata(metadata)
+    finally:
+        conn.close()
+    count = 0
+    for row in rows:
+        fields = joined([_uid(row), *_uids(row[ABSORBED])], row.get("content"), whole)
+        if fields is None and isinstance(row.get("content"), str) and (_uid(row), row["content"].strip()) in said:
+            kind, metadata = said[_uid(row), row["content"].strip()]
+            fields = {"display_kind": kind, "display_metadata": metadata}
+        if fields is None or fields["display_kind"] == HIDDEN == row.get("display_kind"):
+            continue
+        if fields["display_kind"]:
+            row["display_kind"] = fields["display_kind"]
+        else:
+            row.pop("display_kind", None)
+        row["display_metadata"] = {**_metadata(row.get("display_metadata")), **fields["display_metadata"]}
+        count += 1
+    return count
 
 
 def stored(db_path: Path, session_id: str, kept: Any) -> list[dict]:
@@ -190,13 +328,13 @@ def _carrying(compress: Callable[..., Any], store: Optional[tuple[Path, str]] = 
                 return kept
             restored = restore(messages, kept)
             if store is not None:
-                restored += restore(stored(*store, kept), kept)
+                restored += restore(stored(*store, kept), kept) + restore_joined(*store, kept)
         except Exception:  # noqa: BLE001 - the compaction goes on as the engine returned it
             logger.debug("conduit_push: couldn't put back carried rows' display fields", exc_info=True)
         else:
             if restored:
                 logger.info("conduit_push: a compaction dropped %d kept row(s)' display kind; put back, so a "
-                            "hidden row stays hidden", restored)
+                            "hidden row stays hidden and a joined one shows only the user's words", restored)
         return kept
 
     functools.update_wrapper(carried, compress)
@@ -264,6 +402,28 @@ def _digest(content: Any) -> str:
     return hashlib.blake2b(data, digest_size=16).hexdigest()
 
 
+def _repair_joined(conn: sqlite3.Connection, drawn: str) -> int:
+    """``restore_joined`` for the joined rows already stored."""
+    rows = [row for row in conn.execute(
+        f"SELECT id, message_uid, {ABSORBED_COLUMN}, content, display_kind, display_metadata FROM messages "
+        f"WHERE ({drawn}) AND role = 'user' AND message_uid != '' AND {ABSORBED_COLUMN} IS NOT NULL AND typeof(content) = 'text' "
+        f"AND (display_kind IS NULL OR display_kind != '{HIDDEN}')").fetchall() if DRAWN not in _metadata(row[5])]
+    whole: dict[str, list[tuple[str, Any, Any]]] = {}
+    for uids in _chunks(list(dict.fromkeys(uid for row in rows for uid in (row[1], *_uids(row[2]))))):
+        whole.update(_whole_rows(conn, f"message_uid IN ({','.join('?' * len(uids))})", uids))
+    changes = []
+    for row_id, uid, absorbed, content, kind, metadata in rows:
+        fields = joined([uid, *_uids(absorbed)], content, whole)
+        if fields is not None:
+            changes.append((fields["display_kind"], json.dumps({**_metadata(metadata), **fields["display_metadata"]}), row_id, kind, metadata))
+    if not changes:
+        return 0
+    with conn:
+        # A row a writer changed meanwhile is left as it is.
+        return conn.executemany("UPDATE messages SET display_kind = ?, display_metadata = ? WHERE id = ? "
+                                "AND display_kind IS ? AND display_metadata IS ?", changes).rowcount
+
+
 def repair(db_path: Path) -> int:
     """Puts back the display fields of the rows a chat draws that a compaction stored
     without them, in the store at ``db_path``. How many rows it changed."""
@@ -274,6 +434,7 @@ def repair(db_path: Path) -> int:
             return 0
         # Scrolling up draws the rows a compaction archived as well.
         drawn = "active = 1 OR compacted = 1" if "compacted" in columns else "active = 1"
+        written = _repair_joined(conn, drawn) if ABSORBED_COLUMN in columns else 0
         # The rows that were shown some way: by uid, each role and content (as a digest) it was shown with.
         shown: dict[str, dict[tuple[str, str], tuple[str, Any]]] = {}
         for uid, role, content, kind, metadata in conn.execute(
@@ -286,7 +447,7 @@ def repair(db_path: Path) -> int:
                 continue
             shown.setdefault(uid, {}).setdefault((role, _digest(content)), (kind, metadata))
         if not shown:
-            return 0
+            return written
         candidates = [row_id for row_id, uid in conn.execute(
             f"SELECT id, message_uid FROM messages WHERE ({drawn}) AND display_kind IS NULL "
             "AND message_uid IS NOT NULL AND role IN (?, ?)", ROLES) if uid in shown]
@@ -300,9 +461,9 @@ def repair(db_path: Path) -> int:
                 if was is not None:
                     changes.append((was[0], was[1], row_id))
         if not changes:
-            return 0
+            return written
         with conn:
-            written = conn.executemany("UPDATE messages SET display_kind = ?, display_metadata = COALESCE(display_metadata, ?) "
+            written += conn.executemany("UPDATE messages SET display_kind = ?, display_metadata = COALESCE(display_metadata, ?) "
                              "WHERE id = ? AND display_kind IS NULL", changes).rowcount
         # What was written: a row a writer gave a display kind meanwhile is left as it is.
         return written
