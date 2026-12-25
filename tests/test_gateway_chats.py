@@ -1013,3 +1013,29 @@ def test_pulse_on_the_authority_names_the_update_for_a_desktop_chat(monkeypatch)
     monkeypatch.setattr(pulse_host, "hermes_version", lambda: (0, 22, 5))
     sent = pulse_host.send("pulse-1", "check in")
     assert not sent.ok and sent.detail.startswith("Update Hermes to 0.22.6 or newer"), sent
+
+
+def test_a_guests_lost_turn_is_discarded_by_its_own_admission_and_nothing_else(gateway, monkeypatch):
+    chats, answers, connections = gateway
+    monkeypatch.setattr(gateway_chats, "session_api", lambda: chats)
+    answers["session.resume"] = {"result": {"session_id": "g-1", "pending": [_lost("own", 1, input_id="person")]}}
+    answers["prompt.resolve_unknown"] = {"result": {"status": "terminal", "outcome": "interrupted"}}
+    assert gateway_chats.discard_lost("g-1", "default", {"adm-g": 4}) is True
+    sent = connections[0].requests
+    assert [r["method"] for r in sent] == ["session.resume", "prompt.resolve_unknown"]
+    assert (sent[1]["params"]["admission_id"], sent[1]["params"]["execution_generation"]) == ("adm-g", 4)
+    answers["prompt.resolve_unknown"] = {"error": {"code": 4001, "message": "stale", "data": {"reason": "stale_generation"}}}
+    assert gateway_chats.discard_lost("g-1", "default", {"adm-g": 4}) is True  # already gone
+    answers["prompt.resolve_unknown"] = {"error": {"code": 5000, "message": "x", "data": {"reason": "storage_unavailable"}}}
+    assert gateway_chats.discard_lost("g-1", "default", {"adm-g": 4}) is False  # still held: tried again
+    # A chat that couldn't be opened, or answered as another: nothing is discarded.
+    for answer in ({"error": {"code": 4001, "message": "no"}}, {"result": {"session_id": "g-2"}}):
+        answers["session.resume"] = answer
+        assert gateway_chats.discard_lost("g-1", "default", {"adm-g": 4}) is False
+        assert connections[-1].requests[-1]["method"] == "session.resume"
+
+
+def test_a_guests_lost_turn_waits_where_no_gateway_runs(monkeypatch):
+    monkeypatch.setattr(gateway_chats, "session_api", lambda: None)
+    assert gateway_chats.discard_lost("g-1", "default", {"adm-g": 4}) is False
+    assert gateway_chats.discard_lost("g-1", "default", {}) is True

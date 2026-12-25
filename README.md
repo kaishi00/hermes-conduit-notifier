@@ -7107,7 +7107,12 @@ they can choose Always allow. If an approval arrives before the guest's run
 is identified, Conduit holds the owner's notification, not the guest's prompt.
 Only a confirmed different run can release that notification while the same
 request is pending. If the run cannot be identified, no owner alert is sent.
-This does not change which tools a guest can use or grant approval.
+This does not change which tools a guest can use or grant approval. In a Shared chat, a
+guest's message sent while your own reply is running waits for it (up to ten
+minutes) and never changes what your turn can do. If a gateway restart cuts a
+guest's turn off, Conduit gives that turn up so the chat goes on: it is never
+run again by itself, and the guest sees Retry. A turn of yours that was cut
+off still waits for your Retry or Discard.
 
 Guests send pictures, files (up to 16 MB each, 10 to a message) and voice
 messages, as you do. A picture goes to the bot as a picture; any other file,

@@ -17,6 +17,7 @@ logged but codes.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sqlite3
 import sys
@@ -69,13 +70,39 @@ def _root() -> Path:
     return _module("room_identity").root_home(core._calls_home())
 
 
+LOST_TURNS_TIMEOUT_S = 20.0
+
+
+def _settle_on_gateway(chat: str, bot: str, guests: list) -> bool:
+    """Gives up guests' lost turns in a chat through the gateway that holds
+    it: a standalone dashboard's lane has no chats of its own. As the
+    dashboard's owner, the way its forwarded routes go. False when no gateway
+    answered (none is started for this)."""
+    try:
+        origin, ticket = core._chats_gateway_ticket(core._chats_gateway_home(), start=False)
+        key = core._forward_key(True) if origin else None
+        if not origin or not key:
+            return False
+        status, _, content = core._chats_gateway_call(
+            f"{origin}/api/plugins/{core.PLUGIN_NAME}/guests/lost-turns", "POST",
+            json.dumps({"chat": chat, "bot": bot, "guests": guests}).encode(),
+            {"content-type": "application/json", "x-hermes-gateway-ticket": ticket, core.FORWARD_KEY_HEADER: key},
+            LOST_TURNS_TIMEOUT_S)
+        return status == 200 and json.loads(content).get("settled") is True
+    except Exception as exc:  # noqa: BLE001 - the lane tries again
+        logger.info("Conduit: a guest's lost turn couldn't be settled on the gateway (%s)", type(exc).__name__)
+        return False
+
+
 def _start_guest_loop() -> None:
     """Starts this process's guest loop when it serves the dashboard."""
     if "hermes_cli.web_server" not in sys.modules:
         return  # not the dashboard (tests, a plugin host process): a guest route starts it
     try:
         root = _root()
-        _module("guest_loop").start(root, root)
+        loops = _module("guest_loop")
+        loops.settle_on_gateway = _settle_on_gateway
+        loops.start(root, root)
     except Exception:  # noqa: BLE001 - the guests only, never the routes
         logger.warning("Conduit plugin: couldn't start the guest lane's loop; a guest route tries again",
                        exc_info=True)
@@ -391,6 +418,41 @@ async def delete_guest_device(guest_id: str, device_id: str, request: Request, r
         return {"ok": True}
 
     return await _route(request, remove, "device", mailbox=True)
+
+
+@router.post("/guests/lost-turns")
+async def post_guest_lost_turns(request: Request, response: Response) -> Any:
+    """Gives up what a gateway restart cut off of these guests' messages in a
+    chat, asked by a lane in another process (``_settle_on_gateway``). Which
+    those are is read here, so nothing else in the chat can be named."""
+    response.headers["Cache-Control"] = "no-store"
+    core._owner_only(request, "Guest access")
+    body = await core._read_json_body(request, GUESTS_MAX_BODY_BYTES)
+
+    def build() -> tuple:
+        fields = _object(body)
+        chat, bot, guests = _text(fields.get("chat"), "chat"), _text(fields.get("bot"), "bot"), fields.get("guests")
+        if not chat or len(chat) > 256 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", bot or "") \
+                or not isinstance(guests, list) \
+                or not all(isinstance(guest, str) and guest for guest in guests):
+            raise _Refused("invalid", "chat, bot and guests are needed")
+        return chat, bot, guests
+
+    checked = await _checked(build)
+    if isinstance(checked, JSONResponse):
+        return checked
+    chat, bot, guests = checked
+
+    def settle() -> dict:
+        try:
+            home = _module("guest_chats")._profile_home(_root(), bot)
+            lost = _module("guest_admissions").lost_runs(home, guests, chat)
+        except (ValueError, OSError, sqlite3.Error):
+            return {"settled": False}
+        discard = _module("gateway_chats").discard_lost
+        return {"settled": all([discard(session, bot, runs) for session, runs in lost.items()])}
+
+    return await core._run_scoped(None, settle, _guests_executor)
 
 
 _start_guest_loop()

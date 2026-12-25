@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
-               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_admissions, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -556,6 +556,66 @@ def _hermes_home_or_none() -> Any:
         return None
 
 
+# Turns the owner sent (by Hermes' own queue, guest_admissions), and the delegated children they started:
+# a guest's message waiting in the same chat never puts the guest's rules on these (notifier#1769).
+_owner_turns: dict[str, None] = {}
+_owner_children: set[str] = set()
+# Each chat's turn that started last: a chat's close names no turn, and ends this one.
+_latest_turns: dict[str, str] = {}
+_owner_turns_lock = threading.Lock()
+
+
+def _note_owner_turn(session_id: str, turn_id: Any) -> None:
+    """Asked once, as a turn starts, while the row Hermes runs is surely this
+    turn's. What isn't certain stays unnoted, held as before."""
+    if not session_id or not isinstance(turn_id, str) or not turn_id:
+        return
+    try:
+        home = get_hermes_home()
+        if not _guest_ledger_exists(home):
+            return
+        with _owner_turns_lock:
+            _latest_turns.pop(session_id, None)
+            _latest_turns[session_id] = turn_id
+            while len(_latest_turns) > MAX_TURN_STARTS:
+                del _latest_turns[next(iter(_latest_turns))]
+        if not guest_admissions.owner_turn(home, session_id):
+            return
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: whose turn started couldn't be read", exc_info=True)
+        return
+    with _owner_turns_lock:
+        _owner_turns[turn_id] = None
+        while len(_owner_turns) > MAX_TURN_STARTS:
+            del _owner_turns[next(iter(_owner_turns))]
+
+
+def _owner_sent(session_id: Any, turn_id: Any) -> bool:
+    """Whether this call is in a turn noted as the owner's, or in a child one started."""
+    if forks.inside():
+        return False
+    session, turn = _text(session_id), _text(turn_id)
+    with _owner_turns_lock:
+        if turn and turn in _owner_turns:
+            return True
+        if not _owner_children:
+            return False
+    return bool(session) and _child_root(session) in _owner_children
+
+
+def _latest_turn(session_id: str) -> str:
+    with _owner_turns_lock:
+        return _latest_turns.get(session_id, "")
+
+
+def _note_owner_child(child: str, parent: Any, parent_turn: Any) -> bool:
+    if not _owner_sent(parent, parent_turn):
+        return False
+    with _owner_turns_lock:
+        _owner_children.add(child)
+    return True
+
+
 def _guest_ids(kwargs: dict[str, Any]) -> list[str]:
     """The sessions a hook's call names, as the guest ledger may know them:
     its session (an execute_code script's chat, as _pre_tool_call reads it),
@@ -628,6 +688,8 @@ def _guest_decide(home: Any, ids: list[str], kwargs: dict[str, Any], private_cha
     if spawned is None and not live and not (private_chat and private):
         return None
     session_id = _text(kwargs.get("session_id"))
+    if spawned is None and live and _owner_sent(session_id, kwargs.get("turn_id")):
+        live = False  # the owner's own turn: the guest's in this chat waits behind it
     turn, lineage = ((spawned, None) if spawned is not None
                      else _guest_lookup(home, ids, session_id, _text(kwargs.get("session_key")), strict=True)
                      if live else (None, None))
@@ -1004,7 +1066,7 @@ def _post_llm_call(**kwargs: Any) -> None:
              or (automation and not headline)
              or (not headline and _progress_quiet(session_id, kwargs.get("turn_id")))
              # A guest's turn (guest access): the guest hears its reply, not the owner.
-             or _guest_turn(session_id))
+             or _guest_turn(session_id, turn_id=kwargs.get("turn_id")))
     # Conduit for desktop notifies from the gateway's own events: it reads
     # this decision, so a reply the phone hears nothing about stays quiet
     # there too (quiet_turns.py).
@@ -1672,7 +1734,7 @@ def _chat_muted(session_id: str) -> bool:
 _RUN_ID = re.compile(r"run_[A-Za-z0-9_-]{1,128}")
 
 
-def _guest_turn(session_id: str, session_key: str = "") -> bool:
+def _guest_turn(session_id: str, session_key: str = "", *, turn_id: Any = None) -> bool:
     """Whether this is a guest's turn (guest access): the guest lane's turn
     ledger has a running or waiting turn under the session, the approval's
     session key (a guest run's id), or a session the chat continues through
@@ -1685,7 +1747,7 @@ def _guest_turn(session_id: str, session_key: str = "") -> bool:
     For ordinary replies only. Approval hooks use _approval_route instead:
     missing run bindings and read failures must not produce owner prompts."""
     ids = [value for value in dict.fromkeys((session_id, session_key)) if value]
-    if not ids:
+    if not ids or _owner_sent(session_id, turn_id):
         return False
     from . import guest_ledger
 
@@ -1836,21 +1898,8 @@ def _delegated_by(child: dict, parent_id: str) -> bool:
     return config.get("_delegate_from") == parent_id or (child.get("source") or "").strip().lower() == "subagent"
 
 
-def _continues_compaction(child: dict, parent: dict) -> bool:
-    """Whether ``child`` is ``parent``'s compression continuation: the parent
-    ended in compression, and the child is no branch, reset, subagent's run or
-    tool's session (whose model_config markers name their own parent;
-    continuations inherit model_config, so only the parent's id counts)."""
-    if parent.get("end_reason") != "compression" or (child.get("source") or "") == "tool":
-        return False
-    try:
-        config = json.loads(child.get("model_config") or "{}")
-    except (TypeError, ValueError):
-        config = {}
-    config = config if isinstance(config, dict) else {}
-    if parent["id"] in (config.get("_branched_from"), config.get("_reset_from"), config.get("_delegate_from")):
-        return False
-    return (child.get("started_at") or 0) >= (parent.get("ended_at") or 0)
+# One rule for what continues a chat through compaction, shared with the guest lane's queue reads.
+_continues_compaction = guest_admissions.continues_compaction
 
 
 def _turn_source(platform: Any, session_id: str = "") -> str | None:
@@ -1986,7 +2035,7 @@ def _on_session_end(**kwargs: Any) -> None:
         return
     if (cron_runs.quiet(session_id, kwargs.get("task_id"), delivered=True, failure=True)
             or _member_room_turn(session_id) or routing or automation or _chat_muted(session_id)
-            or _guest_turn(session_id)):
+            or _guest_turn(session_id, turn_id=kwargs.get("turn_id") or _latest_turn(session_id))):
         _note_run_push(session_id, kwargs.get("task_id"), None,
                        _run_quiet_reason(session_id, kwargs.get("task_id"), failure=True))
         # A muted cron job's failed run or a muted chat's, an agent's in a room someone else
@@ -2076,6 +2125,8 @@ def _approval_route(kwargs: dict[str, Any], held: tuple[str, ...] = ()) -> tuple
 
     key = _text(kwargs.get("session_key"))
     session = _text(kwargs.get("session_id"))
+    if _owner_sent(session, kwargs.get("turn_id")):
+        return "owner", ()  # a guest's message only waits behind it
     try:
         home = get_hermes_home()
         try:
@@ -2609,7 +2660,8 @@ def _subagent_start(**kwargs: Any) -> None:
     # A child's computer_use is its parent's turn on the screen.
     _quietly(screen_lock.child_started, child, _text(kwargs.get("parent_session_id")))
     if child:
-        _note_guest_child(child, _text(kwargs.get("parent_session_id")))
+        if not _note_owner_child(child, kwargs.get("parent_session_id"), kwargs.get("parent_turn_id")):
+            _note_guest_child(child, _text(kwargs.get("parent_session_id")))
         with _children_lock:
             _child_sessions.add(child)
             parent = _text(kwargs.get("parent_session_id"))
@@ -2653,6 +2705,8 @@ def _subagent_stop(**kwargs: Any) -> None:
             _child_guest_turns.pop(child, None)
             for learned in [key for key, root in _compacted_children.items() if root == reported]:
                 del _compacted_children[learned]
+        with _owner_turns_lock:
+            _owner_children.difference_update((reported, child))
     parent = _text(kwargs.get("parent_session_id"))
     _quietly(work_tool.agent_stopped, reported if child else "", parent)
     if child:
@@ -2785,9 +2839,9 @@ def _emit_notifications_clear(*, kind: str, session_ids: Any = (), chat: str = "
         logger.debug("conduit_push: couldn't queue a notification clear", exc_info=True)
 
 
-def _emit_turn_start_clear(session_id: str) -> None:
+def _emit_turn_start_clear(session_id: str, turn_id: Any = None) -> None:
     try:
-        if _guest_turn(session_id):
+        if _guest_turn(session_id, turn_id=turn_id):
             return
         root = _chat_root(session_id)
         chat = root if root and root != session_id else ""
@@ -2903,6 +2957,8 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     started = _monotonic()
     session_id = _text(kwargs.get("session_id"))
     child = _is_child(session_id)
+    if not child and not forks.inside():
+        _note_owner_turn(session_id, kwargs.get("turn_id"))
     if not forks.inside():
         # A fork takes its chat's id but isn't a turn of it: the running
         # turn's entry stays for its tools.
@@ -2929,7 +2985,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
             and not _turn_start_hidden(kwargs.get("platform"), session_id, kwargs.get("turn_id"),
                                        kwargs.get("user_message"), history=kwargs.get("conversation_history"),
                                        pulse_note=pulse_note)):
-        _quietly(_emit_turn_start_clear, session_id)
+        _quietly(_emit_turn_start_clear, session_id, kwargs.get("turn_id"))
     if not child and not forks.inside():
         _quietly_progress(lambda: explicit_progress.readiness.started(get_hermes_home(), session_id, kwargs.get("turn_id")))
         _note_turn_starting(session_id)

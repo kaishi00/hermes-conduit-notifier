@@ -143,6 +143,17 @@ notes:
     distinct owner alert. Without that lookup, an ambiguous alert stays suppressed.
     A muted source's held approval (_queued_approval) finds its own request with list_gateway_approvals and
     sends its push only while that request waits; without it, while any does.
+  guest lane chat queue: >-
+    guest_admissions reads the session authority's queue, state.db's session_admissions (admission_id,
+    principal_id uid:/sid: for the owner and api for the API server, request_id, payload_json with
+    api_turn_v1.turn_author.id, local_automation_v1 and native_text_v1.automation, status started, queued or
+    unknown, generation, target_session_id): whose turn runs in a Shared chat, so a guest's message waiting
+    behind the owner's turn doesn't put a guest's rules on it, and when a guest's message may go. A renamed
+    column or status holds the owner's tools to the guest rules again, or makes a guest's messages time out
+    busy. gateway_chats.discard_lost gives up a guest's own message a gateway restart cut off with
+    session.resume and prompt.resolve_unknown (admission_id, execution_generation); a lane in a standalone
+    dashboard asks its gateway to, on the native-http ticket its forwarded routes use. Without it the chat
+    stays held until the owner discards the turn. upstream/test_guest_lane_upstream.py holds all of it.
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for
@@ -868,7 +879,8 @@ notes:
     guest lane: approvals. An approval in a guest's turn (guest access, stage 2) arrives on the session
     stream as approval.request (request_id, pattern_key, pattern_keys, command and description
     redacted, choices, session_id), and guest_turns.answer_approval answers it with POST
-    /v1/runs/{run_id}/approval {choice once or deny, request_id} on the profile's API server, a 400,
+    /v1/runs/{run_id}/approval {choice once or deny, request_id, and the event's execution_generation,
+    which a gateway with a session authority refuses an answer without} on the profile's API server, a 400,
     404 or 409 read as the prompt closed. A guest's Always allow is offered, and a kept one answers,
     only when the request's choices include always; it is kept by the plugin and sent as once,
     never as session or always, so Hermes' allowlist never changes. The gateway's
@@ -1470,6 +1482,7 @@ routes:
   - GET /guests
   - GET /guests/chat-authors
   - POST /guests/invites
+  - POST /guests/lost-turns
   - DELETE /guests/{guest_id}
   - PATCH /guests/{guest_id}
   - DELETE /guests/{guest_id}/allowed

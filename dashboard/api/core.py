@@ -1020,12 +1020,12 @@ def _chats_gateway_home() -> Path:
     return Path(get_hermes_home())
 
 
-def _chats_gateway_ticket(home: Path) -> tuple:
+def _chats_gateway_ticket(home: Path, *, start: bool = True) -> tuple:
     """``(api origin, native-http ticket)`` for ``home``'s gateway, started as
     the relay starts it when none runs; ``(None, reason)`` when it can't be
     reached, or ``(None, None)`` when this process is the home's chat owner
     after all (an attach-only host with no gateway: the relay keeps the chats
-    here too)."""
+    here too). Without ``start`` one that isn't running stays so."""
     try:
         from hermes_cli import web_server_session_relay as relay
         from hermes_cli.gateway_client import _session_ticket
@@ -1033,7 +1033,8 @@ def _chats_gateway_ticket(home: Path) -> tuple:
     except ImportError:  # a Hermes that moved them: said, never a guess
         logger.warning("Conduit: this Hermes moved how a dashboard reaches its gateway", exc_info=True)
         return None, "hermes_changed"
-    found = relay._resolve_gateway(home, CHATS_GATEWAY_SETTLE_S)
+    found = relay._resolve_gateway(home, CHATS_GATEWAY_SETTLE_S) if start \
+        else relay._resolve_gateway(home, 1.0, start=False)
     if not attachable(found):
         if relay._local_owner(found):
             return None, None
@@ -1051,11 +1052,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _chats_gateway_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
-def _chats_gateway_call(url: str, method: str, body: bytes, headers: Dict[str, str]) -> tuple:
+def _chats_gateway_call(url: str, method: str, body: bytes, headers: Dict[str, str],
+                        timeout: float = CHATS_GATEWAY_TIMEOUT_S) -> tuple:
     request = urllib.request.Request(url, data=body if body or method not in ("GET", "HEAD") else None,
                                      method=method, headers=headers)
     try:
-        with _chats_gateway_opener.open(request, timeout=CHATS_GATEWAY_TIMEOUT_S) as answer:
+        with _chats_gateway_opener.open(request, timeout=timeout) as answer:
             return answer.status, dict(answer.headers.items()), _capped_answer(answer)
     except urllib.error.HTTPError as answer:
         with answer:

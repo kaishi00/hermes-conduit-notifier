@@ -412,9 +412,12 @@ def _error_code(raw: bytes) -> Optional[str]:
     return code if isinstance(code, str) else None
 
 
-def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, request_id: str) -> None:
+def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, request_id: str,
+                    generation: Optional[int] = None) -> None:
     """Answers one pending approval of a run (``POST /v1/runs/{run_id}/approval``
-    with ``choice`` and ``request_id``). Raises GuestTurnError
+    with ``choice`` and ``request_id``, and the ``execution_generation`` the
+    request came with when it had one: Hermes' session authority refuses an
+    answer without it, 400). Raises GuestTurnError
     ``api_server_off`` / ``api_key_refused``, ``prompt_closed`` when Hermes has
     no such approval pending (answered, withdrawn or timed out: 404, 409) or
     refuses this answer to it outright (400: a request id, choice or scope it
@@ -424,9 +427,11 @@ def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, reques
         raise ValueError("run_id is required")
     if choice not in ("once", "deny"):
         raise ValueError("a guest's approval reaches Hermes as once or deny")
+    body: dict[str, Any] = {"choice": choice, "request_id": request_id}
+    if type(generation) is int:
+        body["execution_generation"] = generation
     try:
-        status, raw = _request(api_url, api_key, "POST", f"/v1/runs/{quote(run_id, safe='')}/approval",
-                               {"choice": choice, "request_id": request_id})
+        status, raw = _request(api_url, api_key, "POST", f"/v1/runs/{quote(run_id, safe='')}/approval", body)
     except (OSError, http.client.HTTPException) as exc:
         logger.info("Guest approval not answered: the API server didn't answer (%s)", type(exc).__name__)
         raise GuestTurnError("api_server_off", "the API server didn't answer") from None
