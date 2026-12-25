@@ -508,6 +508,8 @@ def test_one_handover_is_one_turn_in_the_calls_chat(loop, lane, api, records, ro
     settle(loop)
     deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0002", marker))  # item_1 again
     assert answer(lane, device, "q-turn-0002")["code"] == "call_ended"
+    time.sleep(0.2)
+    assert not any("couldn't start" in event["content"] for event in openai.sessions[0].said())
     deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0003", marker, delegation="item_3", chat="another-chat"))
     settle(loop)
     ledger = ledger_module.Ledger(root)
@@ -549,6 +551,21 @@ def test_a_call_a_crash_left_open_is_closed(root, lane, records, openai):  # noq
         assert openai.reopened == [("laifu", "live_sess_9")]
         assert openai.sessions[0].sent == [{"type": "session.close"}] and openai.sessions[0].closed
         assert ended(root)["reason"] == "host_restarted" and ended(root)["seconds"] == 90
+    finally:
+        made.stop()
+
+
+def test_a_crashed_call_openai_no_longer_has_still_counts(root, lane, records, openai):  # noqa: F811
+    guest = add_guest(records, "dev-a")
+    ledger = ledger_module.Ledger(root)
+    ledger.begin_call(CALL, guest.id, "dev-a", "laifu")
+    ledger.set_call_session(CALL, "live_sess_9")
+    openai.reopen_error = live.Gone()
+    made = make_loop(root, lane)
+    try:
+        made.poll_once(wait=0)
+        settle(made)
+        assert ended(root)["seconds"] == live.MIN_S and ledger.usage_today(guest.id)["call_cost_usd"] == 0.02
     finally:
         made.stop()
 

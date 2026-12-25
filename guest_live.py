@@ -60,6 +60,8 @@ HANDOVER_S = 12.0
 REATTACH_S = 8.0
 # A device's next call waits this long for its last one to close: OpenAI is only ever asked for one at a time.
 TURNOVER_S = 30.0
+# The least a call that was made counts, until OpenAI says how long it was.
+MIN_S = 15
 # How often a call OpenAI didn't confirm closed is closed again, and when that's given up.
 RECOVER_S = 30.0
 GIVE_UP_S = 24 * 3600
@@ -161,7 +163,7 @@ class _Call:
     def used(self) -> int:
         """Seconds of the call: OpenAI's count, or the clock's until it says (never less than it bills to start)."""
         ran = time.monotonic() - self.started if self.started is not None else 0.0
-        return int(round(max(self.seconds, 0.0))) if self.seconds is not None else int(round(max(ran, 15.0)))
+        return int(round(max(self.seconds, 0.0))) if self.seconds is not None else int(round(max(ran, MIN_S)))
 
 
 class Calls:
@@ -262,6 +264,8 @@ class Calls:
         if call is None:
             return
         call.waiting.pop(request["delegation"], None)
+        if request["delegation"] in call.answered:
+            return  # sent twice: its answer is, or will be, said
         call.outbox.put((request["delegation"], "session.commentary.append", NOT_STARTED.get(code, NOT_STARTED[None])))
 
     # --- What the voice is told ------------------------------------------------------
@@ -359,6 +363,8 @@ class Calls:
             if self.loop.clock() - row["started_at"] < GIVE_UP_S:
                 return False
             logger.warning("A guest's Live call was never confirmed closed: given up after a day")
+        if seconds is None and row["session"]:
+            seconds = max(row["seconds"] or 0, MIN_S)  # it was made, so it was billed
         self.loop.ledger.end_call(row["id"], row["reason"] or "host_restarted", seconds)
         logger.info("Closed a guest's Live call left open")
         return True
