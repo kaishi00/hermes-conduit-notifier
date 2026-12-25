@@ -77,13 +77,14 @@ NOTE_STEP_S = 1.0
 OUT = "out"
 _CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")  # every one but a new line
 _CLAIM = 50
-_COLUMNS = "id, guest, profile, identity, epoch, chat, text, how, zone, start, repeat, next_at, paused, created_at"
+_COLUMNS = "id, guest, profile, identity, epoch, chat, text, how, zone, start, repeat, next_at, paused, created_at, going"
 
 _SCHEMA = """
 CREATE TABLE reminders (
     id TEXT PRIMARY KEY, guest TEXT NOT NULL, profile TEXT NOT NULL, identity TEXT, epoch TEXT,
     chat TEXT NOT NULL, text TEXT NOT NULL, how TEXT NOT NULL, zone TEXT NOT NULL, start TEXT NOT NULL,
-    repeat TEXT, next_at INTEGER, paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+    repeat TEXT, next_at INTEGER, paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+    going INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX reminders_guest ON reminders (guest);
 CREATE INDEX reminders_due ON reminders (paused, next_at);
@@ -128,6 +129,7 @@ class Reminder:
     next_at: Optional[int]
     paused: bool
     created_at: int
+    going: bool = False  # it happens once, came due, and is on its way
 
 
 @dataclass(frozen=True)
@@ -170,7 +172,7 @@ def clean_text(value: Any) -> str:
 def _reminder(row: tuple) -> Reminder:
     fields = list(row)
     fields[10] = json.loads(fields[10]) if fields[10] else None
-    fields[12] = bool(fields[12])
+    fields[12], fields[14] = bool(fields[12]), bool(fields[14])
     return Reminder(*fields)
 
 
@@ -263,9 +265,10 @@ class Store:
     @staticmethod
     def _put(connection: sqlite3.Connection, r: Reminder) -> None:
         connection.execute(
-            f"INSERT OR REPLACE INTO reminders ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            f"INSERT OR REPLACE INTO reminders ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (r.id, r.guest, r.profile, r.identity, r.epoch, r.chat, r.text, r.how, r.zone, r.start,
-             json.dumps(r.repeat) if r.repeat else None, r.next_at, int(r.paused), r.created_at))
+             json.dumps(r.repeat) if r.repeat else None, r.next_at, int(r.paused), r.created_at,
+             int(r.going)))
 
     def of(self, guest: guest_records.Guest) -> list[Reminder]:
         """The guest's reminders on the bots they still have, the soonest first and the paused last.
@@ -277,7 +280,7 @@ class Store:
             going = set() if connection is None else {row[0] for row in connection.execute(
                 "SELECT reminder, sent FROM deliveries WHERE guest=?", (guest.id,)) if json.loads(row[1]).get(OUT)}
         return [r for r in map(_reminder, rows)
-                if granted(guest, r) and not (r.next_at is None and not r.paused and r.id in going)]
+                if granted(guest, r) and not (r.going and r.id in going)]
 
     def _edit(self, guest: guest_records.Guest, reminder_id: Any,
               change: Callable[[Reminder], Optional[Reminder]], req: Optional[str] = None) -> Optional[Reminder]:
@@ -294,6 +297,12 @@ class Store:
             if found is None or not granted(guest, found):
                 raise ReminderError("gone")
             changed = change(found)
+            if changed is not None and (changed.paused or changed.next_at != found.next_at):
+                changed = replace(changed, going=False)
+            elif changed is not None:
+                # What's still to go says it the new way.
+                connection.execute("UPDATE deliveries SET text=?, how=? WHERE reminder=? AND guest=?",
+                                   (changed.text, changed.how, found.id, guest.id))
             if changed is None or changed.paused or changed.next_at != found.next_at:
                 # What's on its way and hasn't reached them yet goes with it.
                 connection.execute("DELETE FROM deliveries WHERE reminder=? AND guest=?", (found.id, guest.id))
@@ -423,17 +432,17 @@ class Store:
 
     def claim_due(self) -> int:
         """Turns every due reminder into a delivery and moves it on to its next
-        time, in one write. One that happens once stays, with no next time, until
+        time, in one write. One that happens once stays, marked ``going``, until
         it's delivered: its guest can still see and stop it. Returns how many."""
         now = self._now()
         with self._read() as connection:
             if connection is None or connection.execute(
-                    "SELECT 1 FROM reminders WHERE paused=0 AND next_at<=? LIMIT 1", (now,)).fetchone() is None:
+                    "SELECT 1 FROM reminders WHERE paused=0 AND going=0 AND next_at<=? LIMIT 1", (now,)).fetchone() is None:
                 return 0
         claimed = 0
         with self._write() as connection:
             for row in connection.execute(
-                    f"SELECT {_COLUMNS} FROM reminders WHERE paused=0 AND next_at<=? ORDER BY next_at LIMIT ?",
+                    f"SELECT {_COLUMNS} FROM reminders WHERE paused=0 AND going=0 AND next_at<=? ORDER BY next_at LIMIT ?",
                     (now, _CLAIM)).fetchall():
                 r = _reminder(row)
                 due = times.last_until(r.start, r.zone, r.repeat, r.next_at or now, now)
@@ -444,8 +453,11 @@ class Store:
                         (f"{r.id}.{due}", r.id, r.guest, r.profile, r.identity, r.epoch, r.chat, r.text, r.how, r.zone,
                          due, now, now, int(r.repeat is not None)))
                     claimed += 1
-                following = times.next_after(r.start, r.zone, r.repeat, now) if r.repeat else None
-                connection.execute("UPDATE reminders SET next_at=? WHERE id=?", (following, r.id))
+                if r.repeat is None:
+                    connection.execute("UPDATE reminders SET going=1 WHERE id=?", (r.id,))
+                else:
+                    connection.execute("UPDATE reminders SET next_at=? WHERE id=?",
+                                       (times.next_after(r.start, r.zone, r.repeat, now), r.id))
         return claimed
 
     def waiting(self) -> list[Delivery]:
@@ -473,8 +485,7 @@ class Store:
             if done or now - delivery.made_at >= GIVE_UP_S:
                 connection.execute("DELETE FROM deliveries WHERE id=?", (delivery.id,))
                 # One that happens once was only waiting for this. Paused or moved meanwhile, it stays.
-                connection.execute("DELETE FROM reminders WHERE id=? AND next_at IS NULL AND paused=0",
-                                   (delivery.reminder,))
+                connection.execute("DELETE FROM reminders WHERE id=? AND going=1", (delivery.reminder,))
             else:
                 wait = RETRY_S[min(delivery.tries, len(RETRY_S) - 1)]
                 connection.execute("UPDATE deliveries SET tries=tries+1, next_try=? WHERE id=?",
@@ -486,8 +497,7 @@ class Store:
 
 def row(r: Reminder) -> dict:
     """A reminder as its guest's Reminders screen reads it."""
-    at = r.next_at if r.next_at is not None else times.epoch(times.wall(r.start), r.zone)  # on its way now
-    return {"id": r.id, "bot": r.profile, "text": r.text, "how": r.how, "at": None if r.paused else at,
+    return {"id": r.id, "bot": r.profile, "text": r.text, "how": r.how, "at": None if r.paused else r.next_at,
             "zone": r.zone, "start": r.start, "repeat": r.repeat, "paused": r.paused}
 
 

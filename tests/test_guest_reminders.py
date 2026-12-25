@@ -428,6 +428,29 @@ def test_the_list_read_as_one_arrives_no_longer_has_it(loop, lane, records, rela
     assert listed == [[]]
 
 
+def test_new_words_replace_the_old_on_one_still_to_go(loop, lane, records, relay, store, clock, notes, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    own_chat(loop, guest)
+    monkeypatch.setattr(reminders, "NOTE_WAIT_S", 0.0)
+    kept = keep(store, records.get(guest.id), how="message", repeat={"unit": "day", "interval": 1})
+    notes.fail = True
+    fire(loop, clock, "2026-12-26T17:00")
+    store.update(records.get(guest.id), kept.id, text="Fetch the kids")
+    notes.fail = False
+    fire(loop, clock, "2026-12-26T17:02")
+    (_, text), = notes.written.values()
+    assert text.endswith("\nFetch the kids")
+
+
+def test_a_list_too_long_to_send_goes_without_the_bots_jobs(loop, lane, records, store, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    kept = keep(store, records.get(guest.id))
+    monkeypatch.setattr(reminders, "owner_jobs", lambda *_: [{"bot": "laifu", "name": "x" * 900, "at": 1, "paused": False}])
+    monkeypatch.setattr(protocol, "DONE_PART_BYTES", 800)
+    data = ask(loop, lane, "dev-a", do="pause", id=kept.id)["data"]
+    assert [r["paused"] for r in data["reminders"]] == [True] and data["others"] == []
+
+
 def test_a_request_sent_again_undoes_nothing(loop, lane, records, store):
     guest = add_guest(records, "dev-a")
     kept = keep(store, records.get(guest.id))
@@ -595,7 +618,11 @@ def test_in_minutes_counts_minutes_when_the_clocks_change(records, store, call, 
     store.note_device(guest.id, "dev-a", NY)
     clock.now = now
     call(guest, action="create", text="Tea", in_minutes=20)
-    assert store.of(records.get(guest.id))[0].next_at == now + 1200
+    kept, = store.of(records.get(guest.id))
+    assert kept.next_at == now + 1200
+    clock.now = now + 1200
+    store.claim_due()  # and still says so while it's on its way
+    assert [reminders.row(r)["at"] for r in store.of(records.get(guest.id))] == [now + 1200]
 
 
 def test_a_message_keeps_the_zone_it_was_written_in(records, store, call, clock):
@@ -611,6 +638,7 @@ def test_a_message_keeps_the_zone_it_was_written_in(records, store, call, clock)
 def test_the_bot_says_how_it_really_reaches_them(loop, records, store, call, monkeypatch):
     monkeypatch.setattr(reminders, "can_post", lambda: True)
     guest = add_guest(records, "dev-a")
+    store.note_turn_zone("turn-0001", guest.id, NY)
     args = {"action": "create", "text": "Tea", "at": "2026-12-26T17:00"}
     assert call(guest, **args)["reaches_them"].startswith("Nothing on their side")
     assert "not this one" in call(guest, how="message", **args)["reaches_them"]
