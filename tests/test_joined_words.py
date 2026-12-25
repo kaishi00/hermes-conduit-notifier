@@ -5,6 +5,7 @@ user that goes to another bot (Eric, 2026-12-25).
 """
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -122,6 +123,23 @@ def test_a_result_joined_to_a_hidden_update_is_nobodys_message(home):
     assert preview(home) == {"role": "note", "text": " ".join(NOTE.split()), "at": 20.0}
     assert pulse(home) == [[]] * 4
     assert work._users_words(home, CHAT) == "" and not work_coord.user_wrote(home, CHAT)
+
+
+@pytest.mark.parametrize("fold", [None, "summary first", "summary last"])
+@pytest.mark.parametrize("parts", [(NOTE, MINE), (MINE, NOTE, WAKE)])
+def test_the_board_keeps_only_the_users_words(home, monkeypatch, parts, fold):
+    said, words = [], joined(*parts)
+    store = SimpleNamespace(home=home, get_meta=lambda key: "0", set_meta=lambda *_: None,
+                            event_add=lambda ref, who, kind, text, **_: said.append((who, text)) or True)
+    monkeypatch.setattr(work_coord, "sent_there", lambda *_: [])
+    monkeypatch.setattr(work_coord, "_refile", lambda *_: None)
+    add(home, folded(words, fold) if fold else words, marked(MINE))
+    assert work_coord.read_user_words(home, store, SimpleNamespace(ref="W1", session_id=CHAT, kind="workstream")) == 1
+    assert said == [("user", " ".join(MINE.split()))]
+
+
+def test_the_mark_is_spelled_the_same_in_the_query():
+    assert f'"{joined_words.DRAWN}"' in pulse_hermes._shown()
 
 
 def test_a_message_kept_from_the_model_is_never_read(home):
