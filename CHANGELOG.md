@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.19 (2026-12-25)
+
+### Fixes
+
+- The chat list's preview, Pulse, and the quote of you that goes to another bot no longer take a bot's note for your words
+  when Hermes stored the two as one message.
+
 ## 0.343.18 (2026-12-25)
 
 ### Fixes
