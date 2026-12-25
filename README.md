@@ -5467,6 +5467,11 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control`, from 0.205
 `pc-asks`, and `run-asks` for Run on this computer's asks.
 
+On `/pc/ask`, `id` may also be the `request` a computer sent with Run on this
+computer's ask: when the reply to `POST /pc/asks` is lost, the computer still
+follows, answers and takes back the phone's copy by it. Only that computer's
+own asks answer to it.
+
 ## Asks on the user's computer reach the phone
 
 Hermes' own route to the user's computer ("Execution on this computer": Hermes
