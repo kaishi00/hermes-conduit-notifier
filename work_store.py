@@ -804,6 +804,14 @@ class Store:
             _reads.kept = None
             kept.close()
 
+    def let_go(self) -> None:
+        """For ``reading``, before a wait that isn't the registry's (a request
+        to the gateway): the reads so far are done with, so a registry without
+        WAL can be written meanwhile, and the next read looks afresh."""
+        kept = getattr(_reads, "kept", None)
+        if kept is not None:
+            kept.let_go()
+
     # Settings
 
     def get_meta(self, key: str, default: str = "") -> str:

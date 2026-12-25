@@ -9134,6 +9134,7 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
     row["room"] = str((work.reply_to or {}).get("room") or "") if _in_room(work) else ""
     row["approval"] = None
     if on and broker is not None and work.status == "needs_you" and work.session_id and not work.closed_at:
+        store.let_go()  # Hermes is asked, which can take its time
         row["approval"] = _app_approval(broker, work)
     # With workstreams off the routes refuse every action, so none is offered.
     row["actions"] = _app_actions(work, row["uncertain"]) if on else []
