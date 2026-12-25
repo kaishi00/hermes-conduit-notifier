@@ -289,15 +289,15 @@ def test_a_follow_up_added_to_a_running_turn(worker, home):
     for after in ([steer(f"{worker.note}\nNo, Firefox")], [steer(f"No, Firefox\n{worker.note}")],
                   [steer(worker.note), steer("No, Firefox")]):
         saved, rows, author = turn(home, worker.brief, after=after)
-        assert saved == "No, Firefox".join(STEER) and author is None
-        assert [r["content"] for r in rows] == [saved]
+        assert saved == "No, Firefox" and author is None  # the wrapper is for the model, and stays on the row
+        assert [r["content"] for r in rows] == [saved.join(STEER)]
 
 
 def test_a_turn_condensed_on_the_way_is_still_known(worker, home):
     summary = row("[CONTEXT COMPACTION] What was done so far.")
     assert turn(home, worker.brief, rows=[summary])[::2] == (worker.brief, CONDUIT)
     assert turn(home, worker.brief, rows=[])[2] == CONDUIT
-    assert turn(home, worker.brief, rows=[summary, steer("No, Firefox")])[::2] == ("No, Firefox".join(STEER), None)
+    assert turn(home, worker.brief, rows=[summary, steer("No, Firefox")])[::2] == ("No, Firefox", None)
     # The user's own pasted note, its row kept in another form.
     assert turn(home, worker.note, rows=[row(worker.note + " ", meta=THEIRS)])[2] is None
 
@@ -327,3 +327,67 @@ def test_an_author_hermes_names_and_an_older_store_are_left_alone(wake, on, work
         con.execute("DROP TABLE events")
     assert turn(home, worker.brief)[2] is None
     assert sync(home, report)[2] == CONDUIT  # the Bot Chat's own updates don't need it
+
+
+def attached(icon, body, fence=""):
+    size = (len(body.encode()) + 3) // 4
+    return f"{icon} @x:a ({size} tokens)\n" + (f"```{fence}\n{body}\n```" if fence else body)
+
+
+FILE = attached("\U0001F4C4", "# Title\n\n```\ncode\n```\n\nText", "markdown")
+PAGE = attached("\U0001F310", "# A page\n\nWith Größe — and more.\n\n{\n}")
+ATTACHED = "\n\n--- Context Warnings ---\n- @file:b.md: file not found\n\n--- Attached Context ---\n\n" + FILE
+
+
+@pytest.mark.parametrize("meta", [None, {"submission_ids": [OURS["submission_id"], "app-1"]}])
+def test_a_correction_after_a_notes_files_is_kept(worker, home, meta):
+    saved, rows, author = turn(home, worker.note + ATTACHED + "\n\nUse Firefox", meta=meta)
+    assert saved == rows[0]["content"] == "Use Firefox" and author is None
+    # A web page and a folder have no fence, only their length.
+    for files in (PAGE, attached("\U0001F4C1", "src/\n  main.py"), f"{PAGE}\n\n{FILE}"):
+        files = "\n\n--- Attached Context ---\n\n" + files
+        assert turn(home, worker.note + files + "\n\nok", meta=meta)[::2] == ("ok", None)
+        assert turn(home, worker.note + files + "\nUse Firefox", meta=meta)[::2] == ("Use Firefox", None)
+        assert turn(home, worker.note + files, meta=meta)[2] == CONDUIT
+    # Nothing of theirs after them: all Conduit's. Files that don't add up: only theirs could be lost, so all stays.
+    assert turn(home, worker.note + ATTACHED, meta=meta)[2] == CONDUIT
+    listing = "\n\n--- Attached Context ---\n\n\U0001F4C1 @folder:src (99 tokens)\nmain.py\n\nUse Firefox"
+    saved, _, author = turn(home, worker.note + listing, meta=meta)
+    assert saved.endswith("Use Firefox") and "passes on" not in saved and author is None
+    # All of it Conduit's by its id: whatever the files hold.
+    assert turn(home, worker.note + listing)[2] == CONDUIT
+
+
+def test_a_fact_passed_on_is_known_after_the_ledger_forgets_it(on, home, worker):
+    on.event_add("W1", "inform", "worker", "An older fact.")
+    assert turn(home, memory.PEER_FACT + "An older fact.")[2] == CONDUIT
+    on.outbox_add("W1", "peer", WORKER, memory.PEER_FACT + "W2: The build moved.")
+    with on._db() as con:
+        con.execute("DELETE FROM events")
+    assert turn(home, memory.PEER_FACT + "W2: The build moved.")[2] == CONDUIT
+
+
+def test_a_brief_is_known_however_much_was_sent_since(on, worker, home, monkeypatch):
+    monkeypatch.setattr(memory, "MAX_WAKES", 5)
+    for n in range(12):
+        on.outbox_add("W1", "send", WORKER, work.FOLLOW_UP.format(bot="Furina", text=f"Step {n}"))
+    assert turn(home, worker.brief)[2] == CONDUIT
+
+
+def test_a_work_update_whose_turn_was_condensed_is_still_conduits(wake, home):
+    report = wake(("work", "- Try Sunday"))
+    summary = row("[CONTEXT COMPACTION] What was done so far.")
+    for rows in ([summary], [], [summary, row("Fly Saturday", meta=THEIRS)]):
+        assert turn(home, report, rows=rows, session=BOT_CHAT)[2] == CONDUIT
+    # Pasted by the user, shown, or its row kept in another form.
+    assert turn(home, report, meta=THEIRS, session=BOT_CHAT)[2] is None
+    assert turn(home, report, rows=[row(report + " ", meta=THEIRS)], session=BOT_CHAT)[2] is None
+
+
+def test_an_older_message_of_the_users_says_nothing_of_a_condensed_brief(worker, home):
+    assert turn(home, worker.brief, rows=[row("Look at Safari", meta=THEIRS)])[2] == CONDUIT
+
+
+def test_a_steer_without_words_breaks_nothing(worker, home):
+    odd = [{"role": "user", "display_kind": "steer", "content": [{"type": "text", "text": "x"}]}, steer("No, Firefox")]
+    assert turn(home, worker.brief, after=odd)[0] == "No, Firefox"

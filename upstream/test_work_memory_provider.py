@@ -71,9 +71,23 @@ turn(history, note, ours)
 turn(history, "Look at Safari", theirs, note)
 turn(history, note, theirs)  # a paste
 turn(history, brief, ours, note + "\nNo, Firefox")
+# The files Hermes puts after a message, with what the user added after them.
+from agent.context_references import preprocess_context_references
+work_dir = home / "files"
+(work_dir / "src").mkdir(parents=True)
+(work_dir / "a.md").write_text("# Größe\n\n```\ncode\n```\n\n日本語のメモ\n")
+(work_dir / "src" / "main.py").write_text("print(1)\n")
+(work_dir / "b.bin").write_bytes(bytes(range(256)) * 4)
+naming = tool.FOLLOW_UP.format(bot="Furina", text="Read @file:a.md @folder:src @file:b.bin @file:gone.md")
+store.outbox_add(work.ref, "send", chat, naming)
+expanded = preprocess_context_references(naming, cwd=work_dir, context_length=200000, allowed_root=work_dir).message
+assert expanded.startswith(naming) and len(expanded) > len(naming) + 80, expanded
+guard = plugin("room_memory")
+sent = guard._sent_here(memory)
+files = [guard._persons_part(expanded + after, sent, False) for after in ("", "\n\nUse Firefox", "\nok")]
 memory.on_pre_compress(history)
 memory.on_session_end(history)
-print(json.dumps([brief, note, seen]))
+print(json.dumps([brief, note, seen, files]))
 """
 
 
@@ -90,15 +104,16 @@ def _run(tmp_path: Path) -> Any:
 
 
 def test_a_workstreams_brief_and_follow_ups_are_not_the_users(tmp_path: Path) -> None:
-    brief, note, seen = _run(tmp_path)
-    mixed = seen[4][1]
-    assert "No, Firefox" in mixed and "coordinates" not in mixed
+    brief, note, seen, files = _run(tmp_path)
+    assert files == ["", "Use Firefox", "ok"]
+    mixed = seen[4][3][-1]  # the row keeps the wrapper Hermes put around words added to a turn
+    assert "\nNo, Firefox\n" in mixed and "coordinates" not in mixed
     assert seen == [
         ["turn", brief, "Conduit", [brief]],
         ["turn", note, "Conduit", [note]],
         ["turn", "Look at Safari", None, ["Look at Safari"]],
         ["turn", note, None, ["Look at Safari", note]],  # pasted by the user: Hermes kept that they sent it
-        ["turn", mixed, None, ["Look at Safari", note, mixed]],
+        ["turn", "No, Firefox", None, ["Look at Safari", note, mixed]],
         ["compress", ["Look at Safari", note, mixed]],
         ["end", ["Look at Safari", note, mixed]],
     ]
