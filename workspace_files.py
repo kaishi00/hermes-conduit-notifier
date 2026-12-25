@@ -34,6 +34,7 @@ import stat as stat_module
 import tempfile
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -285,11 +286,13 @@ class LocalWorkspace:
 
     def _walk(self, root: str, deadline: float):
         """Every file under ``root`` (hidden folders and sensitive files left
-        out), until the file budget or the deadline. Yields (path, name, stat)."""
+        out), until the file budget or the deadline. Yields (path, name, stat).
+        Level by level, so one big folder can't use up either before the files
+        near the root are reached."""
         seen = 0
-        stack = [root]
-        while stack:
-            folder = stack.pop()
+        folders = deque([root])
+        while folders:
+            folder = folders.popleft()
             try:
                 with os.scandir(folder) as scan:
                     items = list(scan)
@@ -302,7 +305,7 @@ class LocalWorkspace:
                     continue
                 try:
                     if item.is_dir(follow_symlinks=False):
-                        stack.append(item.path)
+                        folders.append(item.path)
                         yield item.path, item.name, None
                         continue
                     if not item.is_file(follow_symlinks=False):

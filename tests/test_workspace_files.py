@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import importlib.util
 import os
 import pathlib
@@ -105,6 +106,57 @@ def test_a_search_out_of_time_says_so(tree):
     ticks = iter(range(0, 10_000, 5))
     workspace = wf.LocalWorkspace(clock=lambda: next(ticks))
     assert workspace.search(str(tree), "grouping", contents=True)["truncated"] is True
+
+
+@pytest.fixture
+def crowded(tmp_path):
+    """A file one folder down, beside folders that each hold more, deeper."""
+    (tmp_path / "near").mkdir()
+    (tmp_path / "near" / "note.txt").write_text("needle\n")
+    # On both sides of it by name, so either listing order meets a big one first.
+    for name in ("a-big", "z-big"):
+        deep = tmp_path / name / "one" / "two"
+        deep.mkdir(parents=True)
+        for number in range(10):
+            (deep / f"{number}.txt").write_text("hay\n")
+    return tmp_path
+
+
+@pytest.fixture(params=[False, True], ids=["listed", "listed-backwards"])
+def listing_order(request, monkeypatch):
+    """Folders listed in either order: a disk promises none."""
+    scandir = os.scandir
+
+    @contextlib.contextmanager
+    def ordered(path):
+        with scandir(path) as scan:
+            yield iter(sorted(scan, key=lambda item: item.name, reverse=request.param))
+
+    monkeypatch.setattr(wf.os, "scandir", ordered)
+
+
+def test_a_search_out_of_files_has_looked_near_the_root_first(crowded, listing_order, monkeypatch):
+    monkeypatch.setattr(wf, "SEARCH_MAX_FILES", 5)
+    found = ws().search(str(crowded), "needle", contents=True)
+    assert [match["name"] for match in found["matches"]] == ["note.txt"] and found["truncated"] is True
+
+
+def test_a_search_out_of_time_has_looked_near_the_root_first(crowded, listing_order):
+    # A slow disk: each entry looked at takes a second of the eight.
+    ticks = iter(range(10_000))
+    found = wf.LocalWorkspace(clock=lambda: next(ticks)).search(str(crowded), "needle", contents=True)
+    assert [match["name"] for match in found["matches"]] == ["note.txt"] and found["truncated"] is True
+
+
+def test_recent_out_of_files_has_looked_near_the_root_first(crowded, listing_order, monkeypatch):
+    monkeypatch.setattr(wf, "SEARCH_MAX_FILES", 5)
+    recent = ws().recent(str(crowded))
+    assert "note.txt" in [entry["name"] for entry in recent["entries"]] and recent["truncated"] is True
+
+
+def test_a_search_with_room_still_reaches_every_level(crowded, listing_order):
+    found = ws().search(str(crowded), "hay", contents=True)
+    assert len(found["matches"]) == 20 and found["truncated"] is False
 
 
 def test_recent_files_come_newest_first(tree):
