@@ -512,6 +512,51 @@ def test_a_refused_call_gives_its_place_back(host):
     assert provider.open("laifu", OFFER, "rules", "p", lambda session_id: None).id == "live_sess_7"
 
 
+def test_the_owners_switch_changes_one_bots_config_and_nothing_else(monkeypatch, tmp_path):
+    import contextlib
+    import copy
+    import types
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    kept = {"laifu": {"model": {"default": "x"}, "voice": {"gpt_live": {"voice": "marin"}}}, "kumo": {}}
+    before, scope, managed = copy.deepcopy(kept), [], [None]
+
+    @contextlib.contextmanager
+    def scoped(profile):
+        scope.append(profile)
+        yield
+        scope.pop()
+
+    fake = types.SimpleNamespace(managed=lambda: managed[0], read_config=lambda path: kept[path.parent.name],
+                                 write_config=lambda path, config: kept.__setitem__(path.parent.name, config))
+    loop = types.SimpleNamespace(profile_home=lambda bot: tmp_path / bot,
+                                 records=types.SimpleNamespace(_profile_names=lambda: set(kept)))
+    monkeypatch.setattr(plugin_api.guests, "_loop", lambda: loop)
+    monkeypatch.setattr(plugin_api.core._plugin_package_module("room_setup").Hermes, "load", classmethod(lambda cls: fake))
+    monkeypatch.setattr(plugin_api.core, "_profile_scope", scoped)
+    monkeypatch.setattr(gpt_live, "_gpt_live_settings",
+                        lambda: {**(kept[scope[-1]].get("voice") or {}).get("gpt_live", {}), "api_key": "sk-test-secret"})
+    app = FastAPI()
+    app.include_router(plugin_api.router, prefix="/p")
+    client = TestClient(app)
+    assert client.get("/p/guests/live?bots=laifu,kumo").json()["bots"] == {
+        bot: {"enabled": False, "available": True, "reason": None} for bot in ("laifu", "kumo")}
+    turned = client.post("/p/guests/live", json={"bot": "laifu", "enabled": True})
+    assert turned.status_code == 200 and turned.json()["enabled"] is True and "sk-" not in turned.text
+    assert kept["laifu"] == {"model": {"default": "x"}, "voice": {"gpt_live": {"voice": "marin", "conduit_api_billing": True}}}
+    assert kept["kumo"] == {}
+    client.post("/p/guests/live", json={"bot": "laifu", "enabled": False})
+    assert kept["laifu"]["voice"]["gpt_live"] == {"voice": "marin", "conduit_api_billing": False}
+    for body in ({"bot": "laifu", "enabled": 1}, {"bot": "../x", "enabled": True}, {"bot": "laifu"}):
+        assert client.post("/p/guests/live", json=body).json()["code"] == "invalid"
+    assert client.post("/p/guests/live", json={"bot": "gone", "enabled": True}).json()["code"] == "unknown_bot"
+    managed[0] = "Your administrator manages this Hermes."
+    assert client.post("/p/guests/live", json={"bot": "laifu", "enabled": True}).status_code == 409
+    assert kept["laifu"]["voice"]["gpt_live"]["conduit_api_billing"] is False and before["kumo"] == kept["kumo"]
+
+
 def test_the_hosts_socket_attaches_reads_and_closes():
     """The real socket code against a local server speaking OpenAI's events."""
     from websockets.sync.server import serve
