@@ -670,3 +670,16 @@ def test_both_are_told_who_answers(runtime,on,hermes,bots,monkeypatch,wakes,nahi
         assert work.work_worker_ask.all_direct(bots['nahida'],{'- A1: Furina asks you'})==(not far)
     assert 'the workstream that already knows this job' in said(wakes)[0]
     if not far:assert 'It answers that bot itself' in said(wakes)[0] and '"from": "W7"' not in said(wakes)[0]
+
+
+def test_a_look_called_off_while_it_runs_arms_no_other(home,monkeypatch):
+    armed=[]
+    class Timer:
+        def __init__(self,wait,run):self.run=run
+        def start(self):armed.append(self)
+        def cancel(self):pass
+    monkeypatch.setattr(stall.threading,'Timer',Timer);monkeypatch.setattr(stall.rt,'enabled',lambda home:True);monkeypatch.setattr(stall.rt,'_stopped',False)
+    stall.cancel();looks=[lambda:30,lambda:stall.cancel() or 30]
+    monkeypatch.setattr(stall,'check',lambda home:looks.pop(0)())
+    stall.watch(home,1);armed[-1].run();assert len(armed)==2  # it looks again
+    armed[-1].run();assert len(armed)==2 and not stall._timers  # called off meanwhile

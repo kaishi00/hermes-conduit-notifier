@@ -2198,6 +2198,8 @@ and every bot's own setting too:
   the row it was (same id, role and words) before Hermes writes it, for any
   engine, and on its first start re-hides the ones already stored that way
   (plugin 0.241.0+).
+  Words added to a running turn keep theirs too, so they don't come back with
+  Hermes' wrapper around them.
 - `work_progress` takes a step's state as done, doing or todo, and reads
   what models write for them (pending, in_progress, completed).
 - `work_start` with `cwd` records the git repository that folder is in. When
