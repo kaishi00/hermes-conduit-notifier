@@ -234,3 +234,13 @@ def test_a_paste_around_a_note_leaves_other_notes_alone(runtime,home,on,hermes):
         put=rows_table(db);put(1,WRAP%NOTE,at=at);put(2,WRAP%ANSWER,uid='u2',at=at);put(3,f'what is this?\n{NOTE}\nthanks',None,uid='u3',at=at+5)
         put(4,f'and "{ANSWER}"?',None,uid='u4',at=at+5)  # inside a line: a question about it
     row=work._app_row(on,on.get('W1'));assert 'coordinator_rows' not in row and [r['row_id'] for r in row['note_rows']]==[2]
+
+
+@pytest.mark.parametrize('ledger',[True,False])
+def test_a_fact_kept_as_sent_is_one_send(runtime,home,on,hermes,ledger):
+    """Kept in the ledger and as sent: counted twice, neither would prove its row."""
+    fact=import_module(work.__package__+'.work_coord').PEER_FACT+FACT
+    at=sent_notes(on,hermes,a=('peer',fact))
+    if ledger:on.event_add('W1','inform','worker',FACT)
+    with sqlite3.connect(runtime.db) as db:rows_table(db)(1,WRAP%fact,at=time.time()+1)
+    assert [(r['row_id'],r['kind']) for r in work._app_row(on,on.get('W1'))['note_rows']]==[(1,'peer')]

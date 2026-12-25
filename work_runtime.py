@@ -308,7 +308,7 @@ def held(con,w):
 
 def frontier(con,w):
     return token(decisions(con,w),con.execute("SELECT max(id) FROM events WHERE ref=? AND kind IN ('user','sent','flag','failed','unconfirmed_overlap') AND key NOT LIKE 'impact:%'",(w.ref,)).fetchone()[0],
-                 con.execute("SELECT max(created_at) FROM outbox WHERE ref=? AND kind NOT IN ('line','wake')",(w.ref,)).fetchone()[0],w.progress,w.title,w.cwd,w.repo)
+                 con.execute("SELECT max(created_at) FROM outbox WHERE ref=? AND kind NOT IN ('line','wake','peer')",(w.ref,)).fetchone()[0],w.progress,w.title,w.cwd,w.repo)
 
 
 def registry():

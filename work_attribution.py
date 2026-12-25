@@ -64,9 +64,10 @@ def rows(store, work):
     try:
         with store._db(write=False) as con:
             sent=[dict(row) for row in con.execute("""SELECT kind,text,target,created_at,outcome FROM outbox
-                WHERE ref=? AND kind IN ('start','send','answer','user_send')""",(work.ref,))]
+                WHERE ref=? AND kind IN ('start','send','answer','user_send','peer')""",(work.ref,))]
+            kept={row['text'] for row in sent if row['kind']=='peer'}
             sent+=[dict(kind='peer',text=PEER_FACT+row['text'],target=work.session_id,created_at=row['at'],outcome='accepted')
-                   for row in con.execute("SELECT text,at FROM events WHERE ref=? AND kind='inform'",(work.ref,))]
+                   for row in con.execute("SELECT text,at FROM events WHERE ref=? AND kind='inform'",(work.ref,)) if PEER_FACT+row['text'] not in kept]
         counts=Counter(row['text'].strip() for row in sent)
         kinds={row['text'].strip():row for row in sent if row['kind']!='user_send' and counts[row['text'].strip()]==1
                and row['outcome'] in ('accepted','queued') and (row['kind']=='start' or row['target']==work.session_id)

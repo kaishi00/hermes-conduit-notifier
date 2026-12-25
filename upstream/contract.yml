@@ -696,6 +696,17 @@ notes:
     responses so neither becomes a card or a push. upstream/test_compaction_skip.py checks
     Hermes' own verdict (a known failure until Hermes counts the ask) and runs a hidden turn that
     has to compact first on the canary.
+  a workstream's texts in memory: >-
+    Hermes hands its memory provider a turn with the author the turn came in with, none for a message
+    sent through session.submit, so a workstream's brief and follow-ups were kept as the user's
+    (notifier #1957). room_memory wraps MemoryManager.sync_all, on_session_end and on_pre_compress and
+    tells them by the outbox's exact texts. The user row's display_metadata (submission_id,
+    submission_ids for a batch), which gateway.session_display puts there and
+    agent.turn_context._stage_turn_user_message keeps on the live row, says when the user pasted one.
+    A steer's row (agent.prompt_builder.steer_user_row) names no sender, so only its words count.
+    The files Hermes puts after a message (agent.context_references) are measured by the length in
+    each one's first line, counted with agent.model_metadata.estimate_tokens_rough as Hermes does.
+    upstream/test_work_memory_provider.py runs Hermes' own turn code and manager against it.
   a compaction's kept rows: >-
     A context engine's compress() returns the rows it keeps and Hermes writes each dict as it came
     back (persistence.conversation.messages.NewMessage.from_live). LCM-X 0.30.4 dropped a kept row's
@@ -1041,6 +1052,7 @@ imports:
     optional: ["is_core_memory_provider"]
   agent.model_metadata:
     required: ["get_model_context_length"]
+    optional: ["estimate_tokens_rough"]
   agent.oneshot:
     optional: ["run_oneshot"]
   agent.prompt_builder:
