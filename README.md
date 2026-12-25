@@ -1406,7 +1406,8 @@ runtime is made in the dashboard). Hermes doesn't route on that parameter, so th
 process, and the route scopes itself to the profile as Hermes would for
 `?profile=`. It first asks Hermes' own consent check in that profile, so a
 profile that turned the plugin off gets 404. A Hermes Desktop ticket acts for
-its own profile only, so a request carrying one for another profile gets 403. When the request
+its own profile only, so a request carrying one for another profile gets 403,
+whichever of the two parameters names it. When the request
 also sends `?profile=`, the two must name the same profile (400 otherwise).
 The capabilities route lists `dashboard-profiles`, and Conduit sends
 `?conduit_profile=` only to a plugin that lists it.
@@ -1421,6 +1422,12 @@ for the dashboard's own profile instead. The other rooms routes that take a
 profile (`/rooms/choices`, `/rooms/defaults` and `DELETE /rooms/sessions`)
 only read and write the profile's home, which works in its plugin host, and
 keep `?profile=`.
+
+What belongs to the whole installation answers the dashboard's owner only, and
+a Hermes Desktop ticket for one profile gets 403: guests (`/guests`), Linked
+Rooms (its links, invites, drafts, rooms, approvals and setup), the dictation
+list, group rooms' boards, kept reviews, and restarting the dashboard. A kept
+diff (`/boards/diffs`) still answers a ticket, since the Desktop half reads it.
 
 So does `POST /self/update`: another profile's update asked with `?profile=`
 lands in that profile's plugin host, which restarts neither the gateway nor
@@ -1972,7 +1979,10 @@ goes into the chat's files, as any attachment does, and Conduit hands it over:
   `interrupt`, the chat's During a response) says what a running reply does with
   it. `turn_surface` is `POST /turn-surface`'s body without its `session_id` and
   `text_sha256`, for the turn's line about where the message was sent from. It
-  answers at once with `{ok, id, state: "writing"}`.
+  answers at once with `{ok, id, state: "writing"}`. A recording in a folder of
+  keys is refused (400), and so is one outside both the files folder of an
+  install that has one (`HERMES_DASHBOARD_FILES_ROOT`) and the profile's
+  `attachments/`; Conduit then sends the message itself.
 - `GET /api/plugins/conduit_push/voice-messages/{id}` answers `writing`, then
   `sent` with the message's `text`, what Hermes did with it (`status`) and its
   `admission_id`; `failed` when it didn't go, or `unsure` when Hermes couldn't
@@ -7084,10 +7094,11 @@ daily limit of messages, and see how many they've sent today and this month.
 
 A guest's turns keep the bot's own Hermes tools (files, web search, images
 and the rest), with the bot's permissions. Running things on this computer is
-the exception: the terminal and its processes, code, scheduled jobs and desktop control are off
-for a guest until you turn on **Can run commands and schedule jobs** for them
+the exception: the terminal and its processes, code, scheduled jobs, desktop control and the
+bot's own browser (it runs as code on this computer) are off for a guest until you turn on **Can run commands and schedule jobs** for them
 (`PATCH /guests/<id>` with `commands`), because a command can read your own
 chats and keys and a scheduled job later runs as you, with none of the guest's
+limits. Web search and reading web pages still work, and so do helper agents the bot starts, which keep the guest's
 limits. While it's off, the bot tells the guest it can't do that here, and its
 file tools keep out of your Hermes folder (its settings, keys and chats);
 files anywhere else work as usual. Turn it on only for someone you'd trust at
