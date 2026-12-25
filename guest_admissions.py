@@ -177,10 +177,13 @@ def _goes_on_from(connection: sqlite3.Connection, chain: list[str], running: lis
             left += before
     if followed and not unknown:
         return ""
-    # Messages that never ran (cancelled in the queue) said nothing to the bot.
+    # Messages that never ran (cancelled in the queue) said nothing to the bot. A job nobody can be named for is
+    # held if a guest ever wrote here, however long ago.
+    back = -1 if unknown else _SENDERS_BACK
     for row in connection.execute(
             f"SELECT principal_id, request_id, payload_json FROM session_admissions WHERE seq < ? AND {where} "
-            f"AND generation IS NOT NULL ORDER BY seq DESC LIMIT {_SENDERS_BACK}", (first, *chain)):
+            "AND generation IS NOT NULL AND (NOT ? OR substr(request_id, 1, ?) = ?) ORDER BY seq DESC LIMIT ?",
+            (first, *chain, unknown, len(GUEST_REQUEST), GUEST_REQUEST, back)):
         if _guest_turn_of(row):
             return _guest_turn_of(row)
         if not unknown and _typed_by_owner(row):
