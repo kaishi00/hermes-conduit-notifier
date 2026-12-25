@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.8 (2026-12-25)
+
+### Fixes
+
+- When the connection dropped just as a bot asked to work on your computer, the ask could stay on your phone for up to nine minutes after you answered it on the computer. With the next Conduit for desktop, it now leaves the phone.
+
 ## 0.343.7 (2026-12-25)
 
 ### Fixes
