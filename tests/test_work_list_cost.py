@@ -128,6 +128,9 @@ def test_reads_kept_together_are_one_bots(bots):
         with pytest.raises(sqlite3.OperationalError):
             with first._db(write=False) as con:con.execute("UPDATE meta SET value='9'")
         assert first.get_meta('a')=='1'
+        other=threading.Thread(target=lambda:first.set_meta('a','3'));other.start();other.join()
+        second.let_go();assert first.get_meta('a')=='1'  # another bot's wait leaves this one's reads be
+        first.let_go();assert first.get_meta('a')=='3'
 
 
 def test_a_switch_is_asked_once_a_list_and_afresh_by_the_next(home,on):
