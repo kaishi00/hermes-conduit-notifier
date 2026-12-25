@@ -81,8 +81,8 @@ def _plugin_functions_where_the_work_tools_look(request, monkeypatch):
             monkeypatch.setattr(package, name, lambda *a, _name=name, **k: getattr(own, _name)(*a, **k), raising=False)
 
 
-# How work runs when nobody chose otherwise (work_passive.DEFAULT). Every other test runs the new way, as a bot of a
-# TestFlight Conduit does. Whole modules, then single tests.
+# How work runs when nobody chose otherwise (work_passive.DEFAULT). Every other test runs the new way, as a bot of
+# Conduit 2.8.0 and later does. Whole modules, then single tests.
 _EARLIER = {
     "test_work_rejoin": None,
     "test_work_event_wait": None,
