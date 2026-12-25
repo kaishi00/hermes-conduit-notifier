@@ -218,6 +218,16 @@ def _pulse_loop_stops_with_the_test():
             pulse.stop(timeout=2.0)
 
 
+@pytest.fixture(autouse=True)
+def _open_request_checks_stop_with_the_test():
+    yield
+    # A workstream's turn that ends arms a look at the open requests
+    # (work_stall.watch), minutes later: in another test by then, whose
+    # stand-in for Hermes' profile scope counts it as the test's own work.
+    for stall in _plugin_copies(("work_stall",)):
+        stall.cancel()
+
+
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
