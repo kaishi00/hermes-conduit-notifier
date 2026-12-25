@@ -223,6 +223,8 @@ def forward(store,source,target,fact,impact='',wake=None,hint=False,chance=None)
             opened=store.reopen(target.ref,running_limit=store.max_running(),if_open=True)
             if not opened:return {'ok':True,'route':'INFORM','key':key,'why':'no-slot'}
         elif not same(target,store.get(target.ref)) or not eligible(store,store.get(target.ref)):raise ValueError
+        # Kept as sent before it goes: the ledger forgets it after two weeks, and its row in the chat would read as the user's.
+        store.outbox_done(store.outbox_add(target.ref,'peer',target.session_id,work_coord.PEER_FACT+text),'accepted')
         status,tip=work_broker.Broker(store.home).send(target.session_id,work_coord.PEER_FACT+text,'add',yolo=False)
         if status not in ('started','queued','steered','accepted') or (tip and tip!=target.session_id):raise ValueError
         return {'ok':True,'route':'WAKE_WORKER','key':key,'sent':status}

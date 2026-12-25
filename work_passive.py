@@ -3,7 +3,9 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -16,7 +18,7 @@ except (OSError, TypeError, ValueError):
 
 
 # Whether a bot runs the new way of working when neither it nor its host chose: no, so a plugin update alone
-# changes nothing for anyone. TestFlight builds of Conduit turn it on for their host (work_store.host_managed_work).
+# changes nothing for anyone. Conduit 2.8.0 and later, which draws it, turns it on for its host (work_store.host_managed_work).
 DEFAULT = False
 PARTS = True  # the parts that stand on it, unless one is turned off for support
 MAIN = 'passive-v1'  # the part the others stand on, so the one the choice is kept for
@@ -57,9 +59,36 @@ def pick(home, value):
         spare.unlink(missing_ok=True)
 
 
+_answers = threading.local()
+
+
+@contextmanager
+def remembering():
+    """Reads each switch once for all this thread asks in here: a list asks for them again on every row, and each
+    answer takes several looks at the disk."""
+    if getattr(_answers, 'kept', None) is not None:
+        yield
+        return
+    _answers.kept = {}
+    try:
+        yield
+    finally:
+        _answers.kept = None
+
+
 def switched(home, name):
     """Whether one part of it is on for this bot: its own choice, else its host's, else DEFAULT. The other parts
     are on unless ``conduit/<name>`` holds ``off``, for support."""
+    kept = getattr(_answers, 'kept', None)
+    if kept is None:
+        return _switched(home, name)
+    key = (str(home), name)
+    if key not in kept:
+        kept[key] = _switched(home, name)
+    return kept[key]
+
+
+def _switched(home, name):
     try:
         root = Path(home).resolve(strict=True)
         said = _said(root, name)

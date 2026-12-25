@@ -515,21 +515,22 @@ class PresentStore:
         return self._keep(title, preview, "Allow", spoken_yes=["allow it"], session_id=session_id,
                           ttl_minutes=RUN_ASK_TTL_MINUTES, pc=kept)[0]
 
-    def pc_ask(self, prompt_id: Any) -> dict[str, Any] | None:
-        """A computer's ask as it stands, with its computer and request (``pc``). Only reads, and one that can't be
-        read raises rather than reading as no ask (as room_ask), so the computer's dialog keeps following it."""
-        prompt = _find(self._load(for_write=True), prompt_id)
-        if prompt is None or not prompt.get("pc"):
+    def pc_ask(self, prompt_id: Any, computer: str = "") -> dict[str, Any] | None:
+        """A computer's ask as it stands, with its computer and request (``pc``). With ``computer``, only that
+        computer's (``_find_pc``). Only reads, and one that can't be read raises rather than reading as no ask
+        (as room_ask), so the computer's dialog keeps following it."""
+        prompt = _find_pc(self._load(for_write=True), prompt_id, computer)
+        if prompt is None:
             return None
         return {**_shown(prompt), "pc": prompt["pc"], **({"scope": prompt["scope"]} if prompt.get("scope") else {})}
 
     def settle_pc(self, prompt_id: Any, allowed: bool, computer: str = "", once: bool = False) -> str:
         """The computer answered its own ask (its dialog): the first answer counts. The status after:
         ``confirmed`` or ``declined`` (whoever answered first), ``expired`` or ``cancelled``, or ``gone``. With
-        ``computer``, only that computer's ask. ``once``: Run on this computer's Allow Once."""
+        ``computer``, only that computer's ask (``_find_pc``). ``once``: Run on this computer's Allow Once."""
         with self._locked() as state:
-            prompt = _find(state, prompt_id)
-            if prompt is None or not prompt.get("pc") or (computer and prompt["pc"]["computer"] != computer):
+            prompt = _find_pc(state, prompt_id, computer)
+            if prompt is None:
                 return "gone"
             if prompt["status"] == "waiting":
                 # Answered on the computer, not tapped on a phone (hermes-conduit#3424).
@@ -549,11 +550,12 @@ class PresentStore:
                    and (not session_id or prompt.get("session_id") == session_id)
                    for prompt in self._load()["prompts"])
 
-    def withdraw_pc(self, prompt_id: Any) -> str:
-        """The chat's action was answered or given up on: its ask leaves every Conduit. The status after."""
+    def withdraw_pc(self, prompt_id: Any, computer: str = "") -> str:
+        """The chat's action was answered or given up on: its ask leaves every Conduit. With ``computer``, only
+        that computer's ask (``_find_pc``). The status after."""
         with self._locked() as state:
-            prompt = _find(state, prompt_id)
-            if prompt is None or not prompt.get("pc"):
+            prompt = _find_pc(state, prompt_id, computer)
+            if prompt is None:
                 return "gone"
             if prompt["status"] == "waiting":
                 prompt.update(status="cancelled", finished_at=int(self.clock()))
@@ -795,6 +797,19 @@ def _find(state: dict[str, Any], prompt_id: Any) -> dict[str, Any] | None:
     if not isinstance(prompt_id, str):
         return None
     return next((prompt for prompt in state["prompts"] if prompt["id"] == prompt_id), None)
+
+
+def _find_pc(state: dict[str, Any], ask: Any, computer: str = "") -> dict[str, Any] | None:
+    """A computer's ask by its id; with ``computer``, only that computer's. Run on this computer's ask is also
+    known to its computer by the request it sent: one that never heard the id (the reply was lost) still follows,
+    answers and takes back the phone's copy (hermes-conduit-desktop#2522)."""
+    asks = [prompt for prompt in state["prompts"]
+            if prompt.get("pc") and (not computer or prompt["pc"]["computer"] == computer)]
+    found = next((prompt for prompt in asks if prompt["id"] == ask), None)
+    if found is None and computer:
+        found = next((prompt for prompt in reversed(asks)
+                      if prompt["pc"].get("kind") == "run" and prompt["pc"]["request"] == ask), None)
+    return found
 
 
 def _public(prompt: dict[str, Any]) -> dict[str, Any]:

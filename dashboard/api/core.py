@@ -103,6 +103,11 @@ def _note_signed_in(connection: HTTPConnection) -> None:
     session_route.ensure_installed()
     # A bot editor's Tools switches read what the runtime gives (api/bot_toolsets.py).
     bot_toolsets.ensure_installed()
+    # What it waits on isn't held up behind a busy thread (thread_turns.py).
+    try:
+        _plugin_package_module("thread_turns").shorten()
+    except Exception:  # noqa: BLE001 - the request is answered whether or not its wait is shorter
+        logger.debug("conduit_push: couldn't shorten the wait for a turn", exc_info=True)
 
 
 def follows_chats(endpoint: Callable[..., Any]) -> Callable[..., Any]:
@@ -282,16 +287,19 @@ async def _conduit_route_profile(conn: HTTPConnection, profile: Optional[str]) -
     """The profile a route acts for: ?conduit_profile= when sent, else ``profile``
     (?profile=). Raises HTTPException when the request can't act for it."""
     named = _single_query_param(conn.query_params, CONDUIT_PROFILE_PARAM)
+    asked = (profile or "").strip()
+    if named is not None and asked and asked != named:
+        raise HTTPException(status_code=400, detail="profile and conduit_profile name different profiles")
+    # A native ticket is one profile's principal: it may name its own home, not another. Hermes checks
+    # ?profile= against the ticket as well; this holds whichever parameter the profile came in.
+    target = asked if named is None else named
+    ticket_home = _native_ticket_home(conn)
+    if ticket_home is not None and target and not _ticket_may_name(target, ticket_home, _calls_home):
+        raise HTTPException(status_code=403, detail=CONDUIT_PROFILE_TICKET_REASON)
     if named is None:
         return profile
-    if (profile or "").strip() and profile.strip() != named:
-        raise HTTPException(status_code=400, detail="profile and conduit_profile name different profiles")
     if not named:
         return None
-    # A native ticket is one profile's principal: it may name its own home, not another.
-    ticket_home = _native_ticket_home(conn)
-    if ticket_home is not None and not (ticket_home and _job_profile_on_home(named, ticket_home)):
-        raise HTTPException(status_code=403, detail=CONDUIT_PROFILE_TICKET_REASON)
     if await _plugin_refused_on(named):
         raise HTTPException(status_code=404, detail="Plugin not found")
     return named
@@ -810,6 +818,14 @@ def _native_ticket_home(request: Any) -> Optional[str]:
         return ""
 
 
+def _owner_only(request: Request, what: str) -> None:
+    """403 for a native ticket: what acts for the whole installation answers
+    the dashboard's owner, not one profile's ticket."""
+    if _native_ticket_home(request) is not None:
+        raise HTTPException(status_code=403, detail=f"{what} answers the dashboard's owner only",
+                            headers={"Cache-Control": "no-store"})
+
+
 def _job_profile_on_home(name: str, ticket_home: str) -> bool:
     """Whether profile ``name``'s home is the native ticket's ``ticket_home``."""
     if not ticket_home:
@@ -818,6 +834,14 @@ def _job_profile_on_home(name: str, ticket_home: str) -> bool:
         return _profile_dir(name).resolve() == Path(ticket_home).resolve()
     except Exception:  # noqa: BLE001 — an unresolvable home is on no home
         return False
+
+
+def _ticket_may_name(name: str, ticket_home: str, current: Callable[[], Any]) -> bool:
+    """Whether a native ticket for ``ticket_home`` may name profile ``name``:
+    its own only. "current" is the home ``current()`` answers."""
+    if name.lower() == "current":
+        return _home_matches(current(), ticket_home)
+    return _job_profile_on_home(name, ticket_home)
 
 
 def _profile_dir(name: str) -> Path:
@@ -1001,12 +1025,12 @@ def _chats_gateway_home() -> Path:
     return Path(get_hermes_home())
 
 
-def _chats_gateway_ticket(home: Path) -> tuple:
+def _chats_gateway_ticket(home: Path, *, start: bool = True) -> tuple:
     """``(api origin, native-http ticket)`` for ``home``'s gateway, started as
     the relay starts it when none runs; ``(None, reason)`` when it can't be
     reached, or ``(None, None)`` when this process is the home's chat owner
     after all (an attach-only host with no gateway: the relay keeps the chats
-    here too)."""
+    here too). Without ``start`` one that isn't running stays so."""
     try:
         from hermes_cli import web_server_session_relay as relay
         from hermes_cli.gateway_client import _session_ticket
@@ -1014,7 +1038,8 @@ def _chats_gateway_ticket(home: Path) -> tuple:
     except ImportError:  # a Hermes that moved them: said, never a guess
         logger.warning("Conduit: this Hermes moved how a dashboard reaches its gateway", exc_info=True)
         return None, "hermes_changed"
-    found = relay._resolve_gateway(home, CHATS_GATEWAY_SETTLE_S)
+    found = relay._resolve_gateway(home, CHATS_GATEWAY_SETTLE_S) if start \
+        else relay._resolve_gateway(home, 1.0, start=False)
     if not attachable(found):
         if relay._local_owner(found):
             return None, None
@@ -1032,11 +1057,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _chats_gateway_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
-def _chats_gateway_call(url: str, method: str, body: bytes, headers: Dict[str, str]) -> tuple:
+def _chats_gateway_call(url: str, method: str, body: bytes, headers: Dict[str, str],
+                        timeout: float = CHATS_GATEWAY_TIMEOUT_S) -> tuple:
     request = urllib.request.Request(url, data=body if body or method not in ("GET", "HEAD") else None,
                                      method=method, headers=headers)
     try:
-        with _chats_gateway_opener.open(request, timeout=CHATS_GATEWAY_TIMEOUT_S) as answer:
+        with _chats_gateway_opener.open(request, timeout=timeout) as answer:
             return answer.status, dict(answer.headers.items()), _capped_answer(answer)
     except urllib.error.HTTPError as answer:
         with answer:
@@ -1107,8 +1133,7 @@ def _check_forward_ticket_scope(request: Request, home: Path, ticket_home: Optio
     for name in (req_profile, req_conduit):
         if not name:
             continue
-        allowed = _home_matches(home, ticket_home) if name.lower() == "current" else _job_profile_on_home(name, ticket_home)
-        if not allowed:
+        if not _ticket_may_name(name, ticket_home, lambda: home):
             return JSONResponse(status_code=403, headers=no_store,
                                 content={"detail": CONDUIT_PROFILE_TICKET_REASON})
     return None

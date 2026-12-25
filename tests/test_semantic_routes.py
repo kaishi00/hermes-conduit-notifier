@@ -112,6 +112,27 @@ def test_routes(desk):
     assert rt.state(desk.on,'W1')=='waiting'
 
 
+def test_a_fact_sent_into_a_peers_chat_is_kept_as_sent(desk):
+    """The ledger drops it after two weeks; its row in that chat stays, and a memory provider would take it for the user's (#1957)."""
+    memory=import_module(work.__package__+'.room_memory')
+    desk.say={'iOS':('WAKE_WORKER',.9)};desk.report('Took the build machine offline',kind='found')
+    (chat,text,*_),=desk.sent
+    kept,=desk.on.outbox_rows('W2','peer');assert (kept['target'],kept['text'],kept['outcome'])==(chat,text,'accepted')
+    assert not desk.on.outbox_pending()  # nothing for a restart to send again
+    with desk.on._db() as con:con.execute('DELETE FROM events')
+    manager=NS(**{memory.HOME:str(desk.home),memory.SESSION:(chat,)})
+    assert text in memory._sent_here(manager).worker
+    # It's data, not direction: what W2 said about waiting or being done still stands.
+    with desk.on._db() as con:
+        w=desk.on.get('W2');before=rt.frontier(con,w)
+    desk.on.outbox_add('W2','peer',chat,text+' Again.')
+    with desk.on._db() as con:assert rt.frontier(con,w)==before
+    desk.on.outbox_add('W2','send',chat,'Stop.')
+    with desk.on._db() as con:assert rt.frontier(con,w)!=before
+    # One that only waits for the peer's next turn was never a message there.
+    desk.say={'iOS':('INFORM',.9)};desk.report('Moved the device lab');assert len(desk.on.outbox_rows('W2','peer'))==2
+
+
 def test_the_work_panel_shows_what_was_passed_on(desk):
     items=lambda:work.app_list(desk.home)['coordination']['items']
     ev=desk.report()

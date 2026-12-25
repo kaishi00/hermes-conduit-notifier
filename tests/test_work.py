@@ -1,6 +1,7 @@
 """Bot workstreams (work_store, work_broker, work_tool;
 designs/bot-mode-coordinator): a bot's Bot Chat coordinates work sessions
 of its own, names them by ref only, and keeps to its policy."""
+import contextlib
 import contextvars
 import threading
 from collections import OrderedDict
@@ -6313,6 +6314,24 @@ def test_the_work_panel_lists_work_with_its_counts_and_actions(on, hermes):
     assert rows["W1"]["actions"] == ["send", "stop"] and rows["W1"]["result"] == ""
     assert rows["W1"]["session_id"] == WORKER_1
     assert rows["W2"]["result"] == "The NAS has 12% free." and rows["W2"]["actions"] == ["send"]
+
+
+def test_the_registry_can_be_written_while_the_list_asks_hermes_for_an_approval(on, hermes, monkeypatch):
+    """Without WAL a read left open holds every write up, and Hermes can take seconds to answer (notifier #1981)."""
+    start()
+    work.needs_you(WORKER_1, "delete a file")
+    monkeypatch.setattr(store_mod.sqlite_journal, "apply", lambda con, path, **kwargs: "")
+    with contextlib.closing(sqlite3.connect(on.path)) as db:
+        assert db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+
+    def asked(broker, session_id, **kwargs):
+        with contextlib.closing(sqlite3.connect(on.path, timeout=0)) as db, db:
+            db.execute("UPDATE work SET pinned_at=5 WHERE ref='W1'")
+        return [{"request_id": "appr-1", "command": "ls", "description": ""}]
+
+    monkeypatch.setattr(work.work_broker.Broker, "approvals", asked)
+    row, = work.app_list(on.home)["work"]
+    assert row["approval"]["request_id"] == "appr-1" and on.get("W1").pinned_at == 5
 
 
 def test_a_needs_you_card_answers_its_approval_by_its_request(on, hermes, caplog):

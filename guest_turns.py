@@ -412,9 +412,12 @@ def _error_code(raw: bytes) -> Optional[str]:
     return code if isinstance(code, str) else None
 
 
-def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, request_id: str) -> None:
+def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, request_id: str,
+                    generation: Optional[int] = None) -> None:
     """Answers one pending approval of a run (``POST /v1/runs/{run_id}/approval``
-    with ``choice`` and ``request_id``). Raises GuestTurnError
+    with ``choice`` and ``request_id``, and the ``execution_generation`` the
+    request came with when it had one: Hermes' session authority refuses an
+    answer without it, 400). Raises GuestTurnError
     ``api_server_off`` / ``api_key_refused``, ``prompt_closed`` when Hermes has
     no such approval pending (answered, withdrawn or timed out: 404, 409) or
     refuses this answer to it outright (400: a request id, choice or scope it
@@ -424,9 +427,11 @@ def answer_approval(api_url: str, api_key: str, run_id: str, choice: str, reques
         raise ValueError("run_id is required")
     if choice not in ("once", "deny"):
         raise ValueError("a guest's approval reaches Hermes as once or deny")
+    body: dict[str, Any] = {"choice": choice, "request_id": request_id}
+    if type(generation) is int:
+        body["execution_generation"] = generation
     try:
-        status, raw = _request(api_url, api_key, "POST", f"/v1/runs/{quote(run_id, safe='')}/approval",
-                               {"choice": choice, "request_id": request_id})
+        status, raw = _request(api_url, api_key, "POST", f"/v1/runs/{quote(run_id, safe='')}/approval", body)
     except (OSError, http.client.HTTPException) as exc:
         logger.info("Guest approval not answered: the API server didn't answer (%s)", type(exc).__name__)
         raise GuestTurnError("api_server_off", "the API server didn't answer") from None
@@ -481,6 +486,20 @@ def turn_tool_calls(api_url: str, api_key: str, session_id: str, *, since: float
                if row.get("role") == "tool" and isinstance(row.get("tool_call_id"), str)}
     own = [(call_id, name, call_id in results) for call_id, name, _ in _calls(own_rows)]
     return every, own
+
+
+def own_rows(api_url: str, api_key: str, session_id: str, *, since: float, prompt_sha: str) -> list[dict]:
+    """The transcript rows a turn made: those after the user row whose text has
+    the digest ``prompt_sha`` and before the next one. [] when it isn't there."""
+    rows = _rows_since(api_url, api_key, session_id, since=since)
+    at = next((index for index in range(len(rows) - 1, -1, -1) if rows[index].get("role") == "user"
+               and prompt_digest(_content_text(rows[index].get("content"))) == prompt_sha), None)
+    own: list[dict] = []
+    for row in rows[at + 1:] if at is not None else ():
+        if row.get("role") == "user":
+            break
+        own.append(row)
+    return own
 
 
 def _rows_since(api_url: str, api_key: str, session_id: str, *, since: float) -> list[dict]:
@@ -648,7 +667,12 @@ def _stream(turn: _Turn, api_url: str, api_key: str, path: str, body: dict, dead
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             if line:
                 if line.startswith(":"):
-                    continue  # a keepalive
+                    if hasattr(turn, "keepalive"):
+                        try:
+                            turn.keepalive()
+                        except GuestTurnError as exc:
+                            return exc.code
+                    continue
                 key, _, value = line.partition(":")
                 value = value[1:] if value.startswith(" ") else value
                 if key == "event":

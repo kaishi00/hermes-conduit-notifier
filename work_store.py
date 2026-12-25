@@ -641,8 +641,8 @@ def _change_host_defaults(home: Path, change: Any) -> None:
             _managed_cache.pop(str(path), None)
 
 
-# Whether bots of this Hermes that never picked run the new way of working. A
-# TestFlight Conduit turns it on once; nothing kept is off.
+# Whether bots of this Hermes that never picked run the new way of working.
+# Conduit 2.8.0 and later turns it on once; nothing kept is off.
 MANAGED_WORK = ("on", "off")
 _managed_cache: dict[str, tuple[float, Optional[str]]] = {}
 
@@ -680,6 +680,49 @@ def set_host_managed_work(home: Path, value: str, *, only_if_unset: bool = False
     _change_host_defaults(home, change)
 
 
+class _Reads:
+    """The connection ``Store.reading`` keeps for one thread: opened by the
+    first read, and every read after it sees the registry as it was then."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.con: Optional[sqlite3.Connection] = None
+
+    def current(self) -> sqlite3.Connection:
+        if self.con is None:
+            con = _connect(self.path)
+            con.execute("PRAGMA query_only=1")
+            self.con = con
+        if not self.con.in_transaction:
+            self.con.execute("BEGIN DEFERRED")
+        return self.con
+
+    def let_go(self) -> None:
+        """Ends what the reads see: a write of this thread never waits on its
+        own reads, and the reads after it see what it wrote."""
+        if self.con is not None and self.con.in_transaction:
+            self.con.execute("COMMIT")
+
+    def close(self) -> None:
+        if self.con is not None:
+            self.con.close()
+            self.con = None
+
+
+_reads = threading.local()
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(path, timeout=10, isolation_level=None)
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout=10000")
+    except BaseException:
+        con.close()
+        raise
+    return con
+
+
 class Store:
     """One bot's registry. Cheap to make: each call opens its own connection,
     so a Store can be shared between threads and profile copies."""
@@ -692,6 +735,12 @@ class Store:
     def _db(self, write: bool = True) -> Iterator[sqlite3.Connection]:
         """A transaction: a write takes the lock up front; a read (the hooks
         read on every tool call) never waits on one under WAL."""
+        kept = getattr(_reads, "kept", None)
+        if kept is not None and kept.path == self.path:
+            if not write:
+                yield kept.current()
+                return
+            kept.let_go()
         needs_init = False
         ident: Optional[tuple[str, int, int]] = None
         if write:
@@ -702,10 +751,8 @@ class Store:
                 except OSError:
                     pass
             ident = _file_identity(self.path)
-        con = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        con = _connect(self.path)
         try:
-            con.row_factory = sqlite3.Row
-            con.execute("PRAGMA busy_timeout=10000")
             if write:
                 sqlite_journal.apply(con, self.path)
                 ver = con.execute("PRAGMA schema_version").fetchone()[0]
@@ -741,10 +788,35 @@ class Store:
         finally:
             con.close()
 
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """One connection for every read this thread makes in here, for a list
+        that asks a few things of each row. In a busy Hermes each SQLite call
+        can wait its turn for the interpreter (5 ms), so a list that opened a
+        connection for each took seconds."""
+        if getattr(_reads, "kept", None) is not None:
+            yield  # one is kept already: this bot's, or another's it's asked from
+            return
+        kept = _reads.kept = _Reads(self.path)
+        try:
+            yield
+        finally:
+            _reads.kept = None
+            kept.close()
+
+    def let_go(self) -> None:
+        """For ``reading``, before a wait that isn't the registry's (a request
+        to the gateway): the reads so far are done with, so a registry without
+        WAL can be written meanwhile, and the next read looks afresh."""
+        kept = getattr(_reads, "kept", None)
+        if kept is not None and kept.path == self.path:
+            kept.let_go()
+
     # Settings
 
     def get_meta(self, key: str, default: str = "") -> str:
-        if not self.path.is_file():
+        kept = getattr(_reads, "kept", None)
+        if (kept is None or kept.path != self.path or kept.con is None) and not self.path.is_file():
             return default
         with self._db(write=False) as con:
             row = con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()

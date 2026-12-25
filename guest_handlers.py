@@ -66,8 +66,8 @@ from typing import TYPE_CHECKING, Any, Optional
 import json
 from pathlib import Path
 
-from . import (guest_chats, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol, guest_records,
-               guest_turns, room_mailbox, room_setup, sealing, session_titles)
+from . import (guest_chats, guest_desk, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol,
+               guest_records, guest_turns, room_mailbox, room_setup, sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .guest_lane import GuestPeer
@@ -564,12 +564,13 @@ def on_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", 
     if not ledger.close_prompt(turn.id, prompt["prompt"], run_id=turn.run_id):
         return refused(request, "prompt_closed")
     try:
-        endpoint = guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile)
+        home = loop.profile_home(turn.profile)
+        endpoint = guest_turns.api_endpoint(home, turn.profile)
         if not valid_grant() or not loop.holding() or loop.approval_origin(turn) is not original:
             ledger.reopen_prompt(turn.id, prompt["prompt"])
             return refused(request, "not_yours")
-        guest_turns.answer_approval(*endpoint, turn.run_id, "deny" if choice == "deny" else "once",
-                                    prompt["prompt"])
+        guest_desk.send_answer(turn.id, home, endpoint, turn.run_id, "deny" if choice == "deny" else "once",
+                               prompt["prompt"], loop.approval_generation(turn.id, prompt["prompt"]))
     except guest_turns.GuestTurnError as exc:
         if exc.code != "prompt_closed":
             ledger.reopen_prompt(turn.id, prompt["prompt"])  # Hermes never heard it: it can be answered again
@@ -614,8 +615,9 @@ def on_stop(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     if not loop.stop_turn(turn.id) and turn.run_id:
         # Not a turn this process runs (a restart's orphan, ended lost on the next pass): stop its run anyway.
         try:
-            stopped = guest_turns.stop_run(*guest_turns.api_endpoint(loop.profile_home(turn.profile), turn.profile),
-                                           turn.run_id)
+            home = loop.profile_home(turn.profile)
+            stopped = guest_desk.stop_run(turn.id, home, turn.profile,
+                                          lambda: guest_turns.api_endpoint(home, turn.profile), turn.run_id)
         except guest_turns.GuestTurnError as exc:
             return refused(request, exc.code)
         if not stopped:

@@ -81,8 +81,8 @@ def _plugin_functions_where_the_work_tools_look(request, monkeypatch):
             monkeypatch.setattr(package, name, lambda *a, _name=name, **k: getattr(own, _name)(*a, **k), raising=False)
 
 
-# How work runs when nobody chose otherwise (work_passive.DEFAULT). Every other test runs the new way, as a bot of a
-# TestFlight Conduit does. Whole modules, then single tests.
+# How work runs when nobody chose otherwise (work_passive.DEFAULT). Every other test runs the new way, as a bot of
+# Conduit 2.8.0 and later does. Whole modules, then single tests.
 _EARLIER = {
     "test_work_rejoin": None,
     "test_work_event_wait": None,
@@ -147,7 +147,8 @@ def _earlier_way_of_working(request, monkeypatch):
 # plugin and never unloads it would leave them on the real modules, where a
 # later test's stand-in finds them already installed (notifier #321).
 _GUARDS = ("room_memory", "room_planner", "room_cutoff", "room_wakeups", "room_cleanup", "cron_bot_chat",
-           "compaction_skip", "hidden_silence", "helper_holds", "helper_routes", "cron_recovery_scope", "goal_continuations", "review_notices", "forks", "memory_scan", "dictation_vocabulary")
+           "compaction_skip", "hidden_silence", "helper_holds", "helper_routes", "cron_recovery_scope", "goal_continuations", "review_notices", "forks", "memory_scan", "dictation_vocabulary",
+           "hook_gap")
 
 
 def _plugin_copies(names):
@@ -216,6 +217,16 @@ def _pulse_loop_stops_with_the_test():
         thread = getattr(pulse, "_thread", None)
         if thread is not None and getattr(thread, "is_alive", lambda: False)() and callable(getattr(pulse, "stop", None)):
             pulse.stop(timeout=2.0)
+
+
+@pytest.fixture(autouse=True)
+def _open_request_checks_stop_with_the_test():
+    yield
+    # A workstream's turn that ends arms a look at the open requests
+    # (work_stall.watch), minutes later: in another test by then, whose
+    # stand-in for Hermes' profile scope counts it as the test's own work.
+    for stall in _plugin_copies(("work_stall",)):
+        stall.cancel()
 
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]

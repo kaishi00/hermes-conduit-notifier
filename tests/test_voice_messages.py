@@ -304,6 +304,74 @@ def test_a_link_isnt_followed(client, broker, body, tmp_path):
     assert client.post(f"{BASE}/voice-messages", json={**body, "path": str(link)}).status_code == 400
 
 
+def _recording(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    audio = folder / "voice-message-20261223-101700.m4a"
+    audio.write_bytes(b"audio")
+    return str(audio)
+
+
+@pytest.fixture()
+def hosted(broker, monkeypatch, tmp_path):
+    """An install whose files are kept to one folder, its Hermes home elsewhere."""
+    home, files = tmp_path / "hermes", tmp_path / "files"
+    files.mkdir()
+    monkeypatch.setattr(api.core, "_calls_home", lambda: home)
+    monkeypatch.setattr(api.workspace, "_managed_boundary", lambda: str(files))
+    monkeypatch.setattr(voice, "heard", lambda path: "Hi")
+    return types.SimpleNamespace(home=home, files=files)
+
+
+def test_a_hosted_install_takes_its_own_folders_recordings(client, broker, body, hosted):
+    # Hermes puts what a chat is sent in the profile's attachments, outside the files folder here.
+    for number, folder in enumerate((hosted.home / "attachments", hosted.files / "work")):
+        sent = {**body, "id": f"message-1{number:03}", "path": _recording(folder)}
+        assert client.post(f"{BASE}/voice-messages", json=sent).status_code == 200, folder
+        assert _settled(client, sent["id"])["state"] == "sent"
+
+
+def test_a_hosted_install_reads_no_recording_outside_them(client, broker, body, hosted, monkeypatch, tmp_path):
+    heard = []
+    monkeypatch.setattr(voice, "heard", lambda path: heard.append(path) or "Hi")
+    linked = hosted.files / "linked"
+    _recording(tmp_path / "elsewhere")
+    linked.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    for path in (_recording(tmp_path / "elsewhere"), _recording(tmp_path / "files-old"),
+                 _recording(tmp_path / "other-profile" / "attachments"),
+                 str(linked / "voice-message-20261223-101700.m4a")):
+        answer = client.post(f"{BASE}/voice-messages", json={**body, "path": path})
+        assert answer.status_code == 400 and "files settings" in answer.json()["detail"], path
+    assert heard == [] and not voice._messages and not broker.sent
+
+
+def test_an_unreadable_files_limit_leaves_the_attachments_alone(client, broker, body, hosted, monkeypatch):
+    def unknown():
+        raise api.workspace._BoundaryUnknown()
+
+    monkeypatch.setattr(api.workspace, "_managed_boundary", unknown)
+    assert client.post(f"{BASE}/voice-messages", json={**body, "path": _recording(hosted.files)}).status_code == 400
+    sent = {**body, "path": _recording(hosted.home / "attachments")}
+    assert client.post(f"{BASE}/voice-messages", json=sent).status_code == 200
+    assert _settled(client)["state"] == "sent"
+
+
+def test_a_personal_install_reads_a_recording_anywhere_but_with_the_keys(client, broker, body, monkeypatch, tmp_path):
+    monkeypatch.setattr(voice, "heard", lambda path: "Hi")
+    sent = {**body, "path": _recording(tmp_path / "project")}
+    assert client.post(f"{BASE}/voice-messages", json=sent).status_code == 200
+    assert _settled(client)["state"] == "sent"
+    kept = {**body, "id": "message-0002", "path": _recording(tmp_path / ".ssh")}
+    assert client.post(f"{BASE}/voice-messages", json=kept).status_code == 400
+    # Hermes' own list counts as well.
+    files = types.ModuleType("hermes_cli.web_routers.files")
+    files._is_sensitive_path = lambda path: "vault" in path.parts
+    for name in ("hermes_cli", "hermes_cli.web_routers"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_routers.files", files)
+    kept = {**body, "id": "message-0003", "path": _recording(tmp_path / "vault")}
+    assert client.post(f"{BASE}/voice-messages", json=kept).status_code == 400
+
+
 def test_a_host_that_cant_send_says_so_before_taking_it(client, broker, body):
     broker.unavailable = "no session API"
     assert client.post(f"{BASE}/voice-messages", json=body).status_code == 501

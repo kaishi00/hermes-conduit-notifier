@@ -69,6 +69,7 @@ def edit_vocabulary(body: Any) -> Dict[str, Any]:
 
 
 async def _route(request: Request, profile: Optional[str], run: Any, limiter: Any = None) -> Dict[str, Any]:
+    core._owner_only(request, "The dictation list")
     profile = await core._conduit_route_profile_no_store(request, profile)
     try:
         return {"ok": True, **(await core._run_scoped(profile, core._limited(limiter or _dictation_limiter, profile, run)))}

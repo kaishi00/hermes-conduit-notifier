@@ -99,6 +99,11 @@ jobs:
           printf '%s\n' "$REF" > "$RUNNER_TEMP/ref.txt"
           python3 -m pip install --quiet uv==0.11.32
 
+      - uses: actions/setup-node@v5
+        with:
+          # The guest lane tests run the mailbox themselves (Node 22.13 or later).
+          node-version: "22"
+
       - name: Install Hermes
         env:
           REF: ${{ matrix.ref }}

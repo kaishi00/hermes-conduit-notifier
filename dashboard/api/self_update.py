@@ -296,8 +296,9 @@ def self_restart(schedule: Callable[[float, Callable[[], None]], Any],
 
 
 @router.post("/self/restart")
-async def post_self_restart(response: Response) -> Dict[str, Any]:
+async def post_self_restart(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
+    core._owner_only(request, "Restarting the dashboard")
     loop = asyncio.get_running_loop()
     try:
         # The answer goes out first; the exec follows a moment later.
@@ -1705,17 +1706,11 @@ def _bot_name(client: Any) -> str:
         return ""
 
 
-def _owner_only(request: Request, what: str) -> None:
-    if core._native_ticket_home(request) is not None:
-        raise HTTPException(status_code=403, detail=f"{what} answers the dashboard's owner only",
-                            headers={"Cache-Control": "no-store"})
-
-
 @router.post("/self/update")
 async def post_self_update(request: Request, response: Response, profile: Optional[str] = None,
                            force: bool = False, version: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    _owner_only(request, "Plugin updates")
+    core._owner_only(request, "Plugin updates")
     loop = asyncio.get_running_loop()
 
     def schedule(delay: float, fn: Callable[[], None]) -> None:
@@ -1745,7 +1740,7 @@ async def get_gateway_work(request: Request, response: Response) -> Dict[str, An
     """What a gateway restart waits on now, named, for the update's "Letting running tasks
     finish" (the host's update and one Conduit runs itself alike)."""
     response.headers["Cache-Control"] = "no-store"
-    _owner_only(request, "Gateway work")
+    core._owner_only(request, "Gateway work")
     try:
         return {"ok": True, **await asyncio.to_thread(gateway_work_report)}
     except Exception as exc:
@@ -1758,7 +1753,7 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
     stops the chats it names itself; ``force`` restarts the gateway through its service manager
     for work it can't stop (force_gateway_restart)."""
     response.headers["Cache-Control"] = "no-store"
-    _owner_only(request, "Gateway restarts")
+    core._owner_only(request, "Gateway restarts")
     job = _read_self_update(_self_update_path())
     if job is None:
         # An unreadable file: the load named for the process may still be waiting on its own.
@@ -1811,7 +1806,7 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
 @router.get("/self/update")
 async def get_self_update(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    _owner_only(request, "Update status")
+    core._owner_only(request, "Update status")
     try:
         return {"ok": True, "job": await asyncio.to_thread(self_update_status), "boot_id": capabilities.BOOT_ID,
                 "loaded_version": capabilities.LOADED_VERSION}

@@ -8794,7 +8794,7 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         store.set_coordination(body["coordination"])
     if 'impact_route' in body:store.set_meta('impact_route',body['impact_route'])
     if "managed_work_host" in body:
-        # A TestFlight Conduit's, once per host: a choice already made stands.
+        # Conduit's own ask (2.8.0 and later): a choice already made stands.
         work_store.set_host_managed_work(home, body["managed_work_host"], only_if_unset=True)
     if "managed_work" in body:
         work_passive.pick(home, body["managed_work"])
@@ -8895,6 +8895,14 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
             _sweep(home, store)
         except Exception:  # noqa: BLE001 — the panel still shows the work as it is
             logger.debug("conduit_push: work sweep failed", exc_info=True)
+    with store.reading(), work_passive.remembering():
+        return _app_listed(home, store, out, background, resolved=resolved, before=before, sessions_rev=sessions_rev)
+
+
+def _app_listed(home: Path, store: work_store.Store, out: dict, background: dict[str, int], *, resolved: bool,
+                before: Optional[float], sessions_rev: Optional[str]) -> dict:
+    """``app_list`` past what it needs no work for, all of it one look at the registry."""
+    mode = out["policy"]
     out["max_running"] = store.max_running()
     from . import work_resolution
     kept = work_resolution.listed(store)
@@ -8941,10 +8949,11 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
         asked = work_coord.open_questions(store)
         counts["questions"] = len(asked)
     if resolved:
-        rows = listed_rows
-        out["more"] = len(rows) > APP_RESOLVED_ROWS
-        out["work"] = [_app_row(store, work, on=mode != "off", screen=screen, processes=per_chat)
-                       for work in rows[:APP_RESOLVED_ROWS] if all(work.ref != one.ref for one in kept)]
+        rows = [work for work in listed_rows[:APP_RESOLVED_ROWS] if all(work.ref != one.ref for one in kept)]
+        out["more"] = len(listed_rows) > APP_RESOLVED_ROWS
+        receipts = _receipts(store, rows)
+        out["work"] = [_app_row(store, work, on=mode != "off", screen=screen, processes=per_chat,
+                                receipts=receipts.get(work.ref, [])) for work in rows]
         return out
 
     # Every open row: active work and work cut off first, then the rest
@@ -8955,8 +8964,9 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     broker = None
     if mode != "off" and not work_broker.unavailable_reason() and any(work.status == "needs_you" for work in rows):
         broker = work_broker.Broker(home)
-    out["work"] = [_app_row(store, work, on=mode != "off", broker=broker, screen=screen, processes=per_chat)
-                   for work in rows]
+    receipts = _receipts(store, rows)
+    out["work"] = [_app_row(store, work, on=mode != "off", broker=broker, screen=screen, processes=per_chat,
+                            receipts=receipts.get(work.ref, [])) for work in rows]
     # What the Bot Chat did to keep the work in step, with why (work_coord).
     setting = work_coord.mode(store)
     out["coordination"] = {"mode": setting, "items": []}
@@ -8967,6 +8977,15 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
         except Exception:  # noqa: BLE001 — the panel still shows the work
             logger.debug("conduit_push: couldn't read the coordination list", exc_info=True)
     return out
+
+
+def _receipts(store: work_store.Store, works: list[work_store.Work]) -> dict[str, list]:
+    """Which rows of each workstream's chat Conduit wrote, by ref (work_attribution)."""
+    if not work_runtime.enabled(store.home):
+        return {}
+    from . import work_attribution
+
+    return work_attribution.listed(store, works)
 
 
 def _app_model(work: work_store.Work) -> Optional[dict]:
@@ -9042,7 +9061,7 @@ def chat_processes(home: Path, chats, background: dict[str, int]) -> dict[str, i
 
 def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
              broker: Optional[work_broker.Broker] = None, screen: Optional[dict] = None,
-             processes: Optional[dict] = None) -> dict:
+             processes: Optional[dict] = None, receipts: Optional[list] = None) -> dict:
     row = {"ref": work.ref, "kind": work.kind, "status": work.status, "title": work.title,
            "goal": _cut(work_intent.objective(store,work), APP_GOAL_CHARS), "session_id": work.session_id,
            "profile": str((work.executor or {}).get("bot") or "") if work.kind == "workstream" else "",
@@ -9071,11 +9090,14 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
             row["step"] = _shown_tool(step["tool"]) + (f": {step['summary']}" if step["summary"] else "")
     from . import work_prereqs
     if work_runtime.enabled(store.home):
-        from . import work_attribution
-        receipts=work_attribution.rows(store,work)
+        if receipts is None:
+            from . import work_attribution
+            receipts=work_attribution.rows(store,work)
         # A client that knows only the coordinator's own kinds drops the whole list for another, so those go apart.
         ours=[r for r in receipts if r['kind'] in ('start','send')]
-        others=[r for r in receipts if r['kind'] not in ('start','send')]
+        others=[r for r in receipts if r['kind'] not in ('start','send','joined')]
+        joined=[r for r in receipts if r['kind']=='joined']
+        if joined:row['joined_rows']=joined
         if ours:row['coordinator_rows']=ours
         if others:row['note_rows']=others
     phase=work_prereqs.phase(store,work)
@@ -9112,6 +9134,7 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
     row["room"] = str((work.reply_to or {}).get("room") or "") if _in_room(work) else ""
     row["approval"] = None
     if on and broker is not None and work.status == "needs_you" and work.session_id and not work.closed_at:
+        store.let_go()  # Hermes is asked, which can take its time
         row["approval"] = _app_approval(broker, work)
     # With workstreams off the routes refuse every action, so none is offered.
     row["actions"] = _app_actions(work, row["uncertain"]) if on else []

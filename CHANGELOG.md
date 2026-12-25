@@ -15,6 +15,88 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.16 (2026-12-25)
+
+### Security
+
+- In a very long shared chat, the result of a guest's background job that can't be traced to them no longer comes back with your bot's full tools.
+
+## 0.343.15 (2026-12-25)
+
+### Security
+
+- A guest's limits now hold while Hermes reloads its plugins. For about a second after a start, or when a plugin was added, updated or turned on, nothing checked a guest's tool calls, so one could run a command you hadn't allowed them.
+- Only the guest can answer an approval in their reply. Before, anyone with the chat open could.
+
+### Fixes
+
+- A Shared guest can reply in a chat you started: on Hermes 1.0 and later they could read it, but every reply failed. Their messages keep their own limits there, never yours: only the tools you chose for guests, and approvals go to them alone.
+
+## 0.343.14 (2026-12-25)
+
+### Fixes
+
+- Opening a chat, its older messages and the app's lists no longer take
+  seconds while Hermes is busy with other work: what the app waits on gets its
+  turn five times sooner.
+- The Pulse page no longer takes seconds to open while Hermes is busy: it
+  opens with a fifth of the work it took.
+
+## 0.343.13 (2026-12-25)
+
+### Fixes
+
+- A guest's Allow or Deny reaches the bot again: on current Hermes every answer was refused, and the guest's reply hung until it timed out.
+- In a Shared chat, a guest's message waiting behind your turn no longer blocks your bot's tools or hides your own approval alert, and the bot no longer carries out your message again in the guest's reply.
+- A gateway restart during a guest's reply no longer blocks that chat until you discard the lost turn: the guest can retry, and the next message goes through.
+
+## 0.343.12 (2026-12-25)
+
+### Fixes
+
+- Opening a chat or a workstream no longer waits seconds behind the Work list
+  while Hermes is busy: the list is read in a fraction of the time, and a
+  workstream's chat is read again only once it changed.
+
+## 0.343.11 (2026-12-25)
+
+### Security
+
+- A guest whose Can run commands and schedule jobs switch is off can no longer have the bot run code through its own
+  browser tool or the Codemode plugin. Web search, reading web pages and the bot's helper agents work as before; turn
+  the switch on for a guest who should have the bot's browser.
+- Guests, Linked Rooms, the dictation list, group rooms' boards, kept reviews and restarting the dashboard now answer
+  the dashboard's owner only, not a Hermes Desktop sign-in for a single profile.
+- A Hermes Desktop sign-in for one profile is held to that profile by the plugin too, not only by Hermes.
+- On a Hermes whose files are kept to one folder, a voice message is read only from there or from the chat's own
+  attachments.
+
+## 0.343.10 (2026-12-25)
+
+### Fixes
+
+- Memory plugins no longer save a workstream's brief, or what your bot passes on to it, as things you said. They're saved as Conduit's, and your own messages there stay yours. Facts already saved aren't changed.
+
+## 0.343.9 (2026-12-25)
+
+### Fixes
+
+- When two bot notes reached a workstream at the same moment, they showed as one message that looked like yours. With the next Conduit update each shows as its own card, and anything you added beside them stays yours.
+- In a very long chat, a bot's message could still look like yours after the chat was condensed. It keeps its card.
+
+## 0.343.8 (2026-12-25)
+
+### Fixes
+
+- When the connection dropped just as a bot asked to work on your computer, the ask could stay on your phone for up to nine minutes after you answered it on the computer. With the next Conduit for desktop, it now leaves the phone.
+
+## 0.343.7 (2026-12-25)
+
+### Fixes
+
+- In a workstream's chat, another bot's answer or note could turn into a message that looked like yours once the chat had been condensed. They show as cards again, in chats you already have too.
+- A message you added while a bot was working could later show with Hermes' own markers around it. It shows as you wrote it again.
+
 ## 0.343.6 (2026-12-24)
 
 ### Fixes

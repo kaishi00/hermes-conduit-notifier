@@ -928,3 +928,45 @@ def release(transport: Any) -> None:
     link = getattr(transport, "_conduit_authority_link", None)
     if callable(getattr(link, "close", None)):
         link.close()
+
+
+class _SettleTransport:
+    """A view that shows nobody anything: for settling a chat's lost turns."""
+
+    def write(self, frame: Any) -> bool:
+        return True
+
+
+def discard_lost(session_id: str, profile: str, lost: Dict[str, int]) -> bool:
+    """Discards turns a gateway restart cut off in a chat (``{admission id:
+    generation}``), as Conduit's or Desktop's Discard does: never run again, and
+    the messages behind them go on. For turns whose sender has no Hermes to do
+    it from (a guest's). True once none of them holds the chat."""
+    chats = session_api()
+    if chats is None or not lost:
+        return not lost
+    transport = _SettleTransport()
+    done = True
+    try:
+        opened = chats.dispatch({"id": f"conduit-pending-{uuid.uuid4().hex}", "method": "session.resume",
+                                 "params": {"session_id": session_id, "profile": profile, "omit_messages": True}},
+                                transport)
+        result = opened.get("result") if isinstance(opened, dict) else None
+        if not isinstance(result, dict) or result.get("session_id") != session_id:
+            logger.info("Conduit: a chat with a guest's lost turn couldn't be read: %s", _reason(opened))
+            return False
+        for admission_id, generation in lost.items():
+            answer = chats.dispatch({"id": f"conduit-discard-{uuid.uuid4().hex}", "method": "prompt.resolve_unknown",
+                                     "params": {"session_id": session_id, "profile": profile,
+                                                "admission_id": admission_id, "execution_generation": generation}},
+                                    transport)
+            reason = _reason(answer)
+            if (not isinstance(answer, dict) or answer.get("error")) and reason not in _SETTLED_LOST_REASONS:
+                logger.info("Conduit: Hermes kept a guest's lost turn in %s: %s", session_id, reason)
+                done = False
+    except Exception as exc:  # noqa: BLE001 — still held: tried again
+        logger.info("Conduit: a guest's lost turn wasn't settled (%s)", type(exc).__name__)
+        done = False
+    finally:
+        release(transport)
+    return done

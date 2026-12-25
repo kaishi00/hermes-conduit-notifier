@@ -13,6 +13,7 @@ AGAIN_S=60    # the Bot Chat is mid-turn: look again
 GIVEN='ask-work:';WOKE='ask-woke:';TOLD='ask-told:'
 _lock=threading.Lock()
 _timers={}  # home: (timer, when it fires)
+_round=0  # goes up when every look is called off, so one that's under way then doesn't arm another
 
 
 def given(store,ask,ref,since=0,more=False):
@@ -179,22 +180,23 @@ def check(home):
     return max(1,min(waits)) if waits else None
 
 
-def watch(home,delay=None):
+def watch(home,delay=None,of=None):
     """Looks once, later. Armed by a request coming in, a workstream's turn ending and a restart: nothing polls between."""
     if not rt.enabled(home):return
     key=str(home)
     def run():
         with _lock:
             if _timers.get(key,(None,))[0] is not timer:return
-            _timers.pop(key)
+            _timers.pop(key);mine=_round
         again=AGAIN_S
         try:
             from . import work_watch
             with work_watch._profile_scope(home):again=check(home)
         except Exception:log.warning('conduit_push: the open request check failed',exc_info=True)
-        if again is not None:watch(home,again)
+        if again is not None:watch(home,again,mine)
     with _lock:
         wait=REPORTED_S+5 if delay is None else max(1,delay);at=time.monotonic()+wait
+        if of is not None and of!=_round:return
         if rt._stopped or key in _timers and _timers[key][1]<=at:return  # one look covers every open request
         old=_timers.pop(key,None)
         if old:old[0].cancel()
@@ -203,5 +205,7 @@ def watch(home,delay=None):
 
 
 def cancel():
+    global _round
     with _lock:
+        _round+=1
         while _timers:_timers.popitem()[1][0].cancel()

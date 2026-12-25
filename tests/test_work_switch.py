@@ -1,4 +1,4 @@
-"""Who gets the new way of working: nobody by a plugin update alone, a TestFlight Conduit's host, and a bot whose user picked it."""
+"""Who gets the new way of working: nobody by a plugin update alone, the host of a Conduit that draws it, and a bot whose user picked it."""
 import json
 
 import pytest
@@ -24,14 +24,14 @@ def test_an_update_alone_changes_nothing(home):
     assert "decision_model" not in said
 
 
-def test_a_testflight_conduit_turns_it_on_for_every_bot_that_never_picked(bots):
+def test_conduits_ask_turns_it_on_for_every_bot_that_never_picked(bots):
     first, other = bots["hermes"], bots["nahida"]
     assert save(first, managed_work_host="on")["managed_work"] == "on"
     assert ways(first) == ways(other) == (True, True, True)
     assert "decision_model" in work.app_settings(other)
 
 
-def test_a_bots_own_pick_wins_and_a_later_testflight_connection_leaves_it(bots):
+def test_a_bots_own_pick_wins_and_a_later_connection_leaves_it(bots):
     first, other = bots["hermes"], bots["nahida"]
     save(first, managed_work_host="on")
     said = save(first, managed_work="off")

@@ -91,6 +91,8 @@ watch_paths:
   # through sys.modules, which the scanner can't see; a rename there would fall back
   # to the default profile's settings for Predictions.
   - gateway/session_authorities.py
+  # guest_desk wraps SessionAuthority.register_approval in it, by name.
+  - gateway/session_authority.py
   # Hermes' legacy fallback that serves Conduit's host verbs (projects, profiles, MCP)
   # on the listener (test_conduits_host_verbs_answer_on_the_listener).
   - tui_gateway/ws_legacy_fallback.py
@@ -143,6 +145,50 @@ notes:
     distinct owner alert. Without that lookup, an ambiguous alert stays suppressed.
     A muted source's held approval (_queued_approval) finds its own request with list_gateway_approvals and
     sends its push only while that request waits; without it, while any does.
+  guest lane chat queue: >-
+    guest_admissions reads the session authority's queue, state.db's session_admissions (admission_id,
+    principal_id uid:/sid: for the owner and api for the API server, request_id, payload_json with
+    api_turn_v1.turn_author.id, local_automation_v1 and native_text_v1.automation, status started, queued or
+    unknown, generation, target_session_id): whose turn runs in a Shared chat, so a guest's message waiting
+    behind the owner's turn doesn't put a guest's rules on it, and when a guest's message may go. A renamed
+    column or status holds the owner's tools to the guest rules again, or makes a guest's messages time out
+    busy. gateway_chats.discard_lost gives up a guest's own message a gateway restart cut off with
+    session.resume and prompt.resolve_unknown (admission_id, execution_generation); a lane in a standalone
+    dashboard asks its gateway to, on the native-http ticket its forwarded routes use. Without it the chat
+    stays held until the owner discards the turn. upstream/test_guest_lane_upstream.py holds all of it.
+  guest lane owner chats: >-
+    guest_desk sends a Shared guest's message into a chat the owner started (sessions.source not api_server or
+    bot_room, which the API server refuses) through the session authority, as gateway_chats does: session.resume,
+    prompt.submit (submission_id conduit-plugin-guest-<turn>, turn_author, api_text, attachments staged in
+    gateway.platforms.base.get_image_cache_dir), the chat's events by admission_id (tool.start, tool.complete,
+    message.delta, approval.request, message.complete outcome and content, error), prompt.receipt's usage and
+    prompt.cancel. It goes over the owner's connection, so the plugin's hooks hold the turn: guest_admissions
+    finds the mark in session_admissions.request_id, pre_llm_call takes the turn for the guest's before the model
+    is asked (action block ends it), and pre_tool_call refuses every tool outside
+    tools.toolsets._get_platform_tools(config, "api_server"). gateway.session_managed_worker.managed_policy tells
+    a chat whose turns run where no hook does. An approval in any guest's turn is settled with the guest's answer
+    inside pre_approval_request, before Hermes shows it (approval.gate.list_gateway_approvals,
+    resolve_gateway_approval, withdraw_gateway_approval), and the owner's grants for the chat are read from
+    approval.gate (_session_approved, _session_grant_key, _command_findings, _approval_scope,
+    is_session_yolo_enabled). A renamed one refuses the guest's tool or denies the approval; a hook that ran after
+    the approval was shown stops the turn. upstream/test_guest_owner_chats_upstream.py holds all of it, with the
+    lane in the gateway and in a standalone dashboard.
+  whose background job a turn brings back: >-
+    guest_admissions.sender follows a turn nobody typed to whoever started its job: the job ids in the admission's
+    local_automation_v1 / native_text_v1.automation identity and identities ([kind, id, incarnation], ids proc_* and
+    deleg_*), the terminal or delegate_task answer in messages that handed the id out (session_id, delegation_id,
+    units[].delegation_id), and session_admissions.transcript_mark, the newest message when a turn was taken up.
+    Without any of them the job counts as the last guest's who wrote in the chat, so an owner's own job loses tools
+    there but a guest's never gains any. upstream/test_guest_owner_chats_upstream.py runs both.
+  hooks during a plugin reload: >-
+    PluginManager.discover_and_load(force) empties _hooks and loads every plugin again, and invoke_hook in between
+    finds no pre_tool_call and lets the call run. hook_gap wraps PluginManager.invoke_hook and has_hook for the hooks
+    that carry a rule: when none of the plugin's own ran, it waits for _discovery_lock and asks them, or refuses a
+    guest's call. It needs _hooks (name to callbacks), _discovery_lock and the context's _manager; without them
+    install says so and a guest gets no turn in a chat the owner started. guest_desk wraps
+    gateway.session_authority.SessionAuthority.register_approval, so an approval its guest answered isn't shown to
+    the chat; without it the card shows, answered, until the turn ends.
+    upstream/test_guest_owner_chats_upstream.py reloads the plugins under a guest's turns.
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for
@@ -696,6 +742,17 @@ notes:
     responses so neither becomes a card or a push. upstream/test_compaction_skip.py checks
     Hermes' own verdict (a known failure until Hermes counts the ask) and runs a hidden turn that
     has to compact first on the canary.
+  a workstream's texts in memory: >-
+    Hermes hands its memory provider a turn with the author the turn came in with, none for a message
+    sent through session.submit, so a workstream's brief and follow-ups were kept as the user's
+    (notifier #1957). room_memory wraps MemoryManager.sync_all, on_session_end and on_pre_compress and
+    tells them by the outbox's exact texts. The user row's display_metadata (submission_id,
+    submission_ids for a batch), which gateway.session_display puts there and
+    agent.turn_context._stage_turn_user_message keeps on the live row, says when the user pasted one.
+    A steer's row (agent.prompt_builder.steer_user_row) names no sender, so only its words count.
+    The files Hermes puts after a message (agent.context_references) are measured by the length in
+    each one's first line, counted with agent.model_metadata.estimate_tokens_rough as Hermes does.
+    upstream/test_work_memory_provider.py runs Hermes' own turn code and manager against it.
   a compaction's kept rows: >-
     A context engine's compress() returns the rows it keeps and Hermes writes each dict as it came
     back (persistence.conversation.messages.NewMessage.from_live). LCM-X 0.30.4 dropped a kept row's
@@ -857,7 +914,8 @@ notes:
     guest lane: approvals. An approval in a guest's turn (guest access, stage 2) arrives on the session
     stream as approval.request (request_id, pattern_key, pattern_keys, command and description
     redacted, choices, session_id), and guest_turns.answer_approval answers it with POST
-    /v1/runs/{run_id}/approval {choice once or deny, request_id} on the profile's API server, a 400,
+    /v1/runs/{run_id}/approval {choice once or deny, request_id, and the event's execution_generation,
+    which a gateway with a session authority refuses an answer without} on the profile's API server, a 400,
     404 or 409 read as the prompt closed. A guest's Always allow is offered, and a kept one answers,
     only when the request's choices include always; it is kept by the plugin and sent as once,
     never as session or always, so Hermes' allowlist never changes. The gateway's
@@ -918,6 +976,12 @@ moved_modules:
 # A listed test xfails while it fails with this signature, and fails when it
 # passes (upstream fixed it: review the workaround) or fails differently.
 known_failures:
+  - test: test_hermes_asks_a_plugins_rules_while_it_loads_again
+    signature: no rule to ask during a reload
+    issue: kaishi00/hermes-conduit-notifier#1982
+    upstream: hermes_cli/plugins.py PluginManager.discover_and_load(force) empties _hooks before the plugins register again, so a tool call in between is asked of nobody and runs
+    since: v1.1.1 (the oldest checked)
+    workaround: hook_gap.py waits for the reload and asks the plugin's rules then
   - test: test_a_gateway_turns_history_keeps_its_rows_display
     signature: rebuilt without its display kind
     issue: kaishi00/hermes-conduit-notifier#1959
@@ -1041,6 +1105,7 @@ imports:
     optional: ["is_core_memory_provider"]
   agent.model_metadata:
     required: ["get_model_context_length"]
+    optional: ["estimate_tokens_rough"]
   agent.oneshot:
     optional: ["run_oneshot"]
   agent.prompt_builder:
@@ -1059,10 +1124,17 @@ imports:
     optional: ["generate_title"]
   agent.web_search_registry:
     optional: ["get_active_search_provider"]
+  approval:
+    required: ["gate"]
   approval.clarify_gateway:
     optional: ["get_clarify_timeout"]
+  approval.context:
+    required: ["get_current_session_key"]
+    optional: ["_get_approval_timeout"]
   approval.gate:
     optional: ["get_pending_gateway_approval", "list_gateway_approvals"]
+  approval.human_wait:
+    optional: ["activity_heartbeat", "human_wait_window"]
   bots.live_delivery:
     optional: ["*"]
   cron:
@@ -1076,20 +1148,27 @@ imports:
   gateway.config:
     optional: ["Platform"]
   gateway.platforms.base:
+    required: ["get_image_cache_dir"]
     optional: ["BasePlatformAdapter", "validate_media_delivery_path"]
   gateway.response_filters:
     optional: ["is_autonomous_silence_response", "is_intentional_silence_response", "strip_trailing_silence_marker"]
   gateway.restart:
     optional: ["DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT", "parse_restart_after_turn_timeout"]
+  gateway.run:
+    required: ["_redact_approval_command"]
   gateway.run_notifications:
     required: ["completion_event_scope_or_refuse"]
   gateway.session_authorities:
     required: ["active_authority"]
+  gateway.session_contract:
+    optional: ["SessionRef"]
   gateway.session_controls:
     required: ["AuthorityConnection"]
   gateway.session_finite:
     required: ["held_for_finite_turn"]
     optional: ["finite_turn_required"]
+  gateway.session_managed_worker:
+    optional: ["managed_policy"]
   gateway.session_policy:
     optional: ["SURFACES"]
   gateway.status:
@@ -1114,7 +1193,7 @@ imports:
   hermes_cli.auth_xai:
     optional: ["resolve_xai_http_credentials"]
   hermes_cli.config:
-    required: ["load_config"]
+    required: ["load_config", "load_config_readonly"]
     optional: ["get_env_value", "get_project_root"]
   hermes_cli.config_backend:
     optional: ["CONFIG_MUTATION_LOCK"]
@@ -1159,7 +1238,8 @@ imports:
   hermes_cli.providers:
     optional: ["resolve_provider_full"]
   hermes_cli.tools_config:
-    optional: ["_get_platform_tools", "_get_plugin_toolset_keys"]
+    required: ["_get_platform_tools"]
+    optional: ["_get_plugin_toolset_keys"]
   hermes_cli.update_cmd_drain_report:
     optional: ["_cron_job_name"]
   hermes_cli.web_routers:
@@ -1239,6 +1319,8 @@ imports:
     optional: ["_find_skill"]
   tools.tool_backend_helpers:
     optional: ["*"]
+  tools.toolsets:
+    optional: ["_get_platform_tools", "resolve_toolset"]
   tools.transcription_tools:
     optional: ["transcribe_audio"]
   tools.url_safety:
@@ -1253,6 +1335,7 @@ imports:
   tools.xai_http:
     optional: ["resolve_xai_http_credentials"]
   toolsets:
+    required: ["resolve_toolset"]
     optional: ["*"]
   tui_gateway:
     optional: ["turn_marker"]
@@ -1278,8 +1361,11 @@ module_paths:
   - agent/subagents/registry
   - agent/title_generator
   - agent/web_search_registry
+  - approval
   - approval/clarify_gateway
+  - approval/context
   - approval/gate
+  - approval/human_wait
   - bots/live_delivery
   - cron
   - cron/executions
@@ -1289,10 +1375,13 @@ module_paths:
   - gateway/platforms/base
   - gateway/response_filters
   - gateway/restart
+  - gateway/run
   - gateway/run_notifications
   - gateway/session_authorities
+  - gateway/session_contract
   - gateway/session_controls
   - gateway/session_finite
+  - gateway/session_managed_worker
   - gateway/session_policy
   - gateway/status
   - gateway/user_device_bridge
@@ -1363,6 +1452,7 @@ module_paths:
   - tools/registry
   - tools/skill_manager_tool
   - tools/tool_backend_helpers
+  - tools/toolsets
   - tools/transcription_tools
   - tools/url_safety
   - tools/voice_live
@@ -1458,6 +1548,10 @@ routes:
   - GET /guests
   - GET /guests/chat-authors
   - POST /guests/invites
+  - POST /guests/lost-turns
+  - POST /guests/turns/answer
+  - POST /guests/turns/run
+  - POST /guests/turns/stop
   - DELETE /guests/{guest_id}
   - PATCH /guests/{guest_id}
   - DELETE /guests/{guest_id}/allowed

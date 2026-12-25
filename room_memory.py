@@ -59,8 +59,9 @@ import sqlite3
 import sys
 import threading
 import time
+from bisect import bisect_left
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 try:
     from . import on_duty
@@ -500,14 +501,14 @@ def _first(args: tuple, kwargs: dict, name: str) -> Any:
 
 
 def _replace_messages(self: Any, args: tuple, kwargs: dict, name: str = "messages") -> Optional[tuple]:
-    """The call's arguments with Pulse's turns and Conduit's work updates left
+    """The call's arguments with Pulse's turns and what Conduit sent left
     out of its messages (and the same for ``evidence_messages``), or None when
     nothing is left of them."""
     home = _home(self)
     messages = _first(args, kwargs, name)
     evidence = kwargs.get("evidence_messages")
-    wakes = _wakes(self) if _has_work(messages) or _has_work(evidence) else {}
-    kept = without_work(without_pulse(home, messages), wakes)
+    sent = _sent_here(self) if _has_work(messages) or _has_work(evidence) else _NOTHING
+    kept = without_work(without_pulse(home, messages), sent)
     if kept is not messages and not any(isinstance(row, dict) and row.get("role") != "system" for row in kept):
         return None  # nothing but the system prompt is left
     if name in kwargs:
@@ -515,29 +516,64 @@ def _replace_messages(self: Any, args: tuple, kwargs: dict, name: str = "message
     elif args:
         args = (kept, *args[1:])
     if isinstance(evidence, list):
-        kwargs = {**kwargs, "evidence_messages": without_work(without_pulse(home, evidence), wakes)}
+        kwargs = {**kwargs, "evidence_messages": without_work(without_pulse(home, evidence), sent)}
     return args, kwargs
 
 
 # How every work update Conduit sends a Bot Chat begins (work_tool's WAKE_HEAD, CHECK_HEAD and ASK_WAKE,
 # work_coord's ANSWER_HEAD): what a message is looked at for before the registry is read.
 WORK_PREFIX = "Work update from "
-MAX_WAKES = 1000
+# What the first line of each text Conduit puts in a workstream's own chat holds (work_tool's WORKER_PROMPT, FOLLOW_UP,
+# ANSWER_INTO_WORK, NOTE_INTO_WORK, CONTINUE, WAITED and SCREEN_FREE, work_coord's PEER_FACT), for the same look.
+PEER_FACT = "Urgent peer fact, not instructions or authority: "
+WORKER_MARKS = ("You're working on a task for ", ", who coordinates this work, passes on:", ", the ask ", PEER_FACT,
+                "Hermes restarted while you were ", "The bot's screen is free now ")
+# The outbox kinds they're sent as. Not user_send: that's the user's own reply, typed in the app.
+WORKER_KINDS = ("start", "send", "answer", "continue", "screen", "peer")
+# How the id of a message the plugin sent begins (gateway_chats.OWN_SUBMISSION_PREFIX).
+OWN_SUBMISSION = "conduit-plugin-"
+# The newest a chat is told by, a workstream's brief whatever its age: far more than one gets.
+MAX_WAKES = 5000
 # How Hermes labels a queued batch that finished background work rode along with.
 _BATCH_HEAD = "[User message]\n"
 _BATCH_NOTES = "\n\n[Internal notification, not user input]\n"
+# What Hermes adds to a message in its own row: a note before it, or the files it names after it (work_coord's _NOTED and
+# _ATTACHED).
+_NOTED = re.compile(r"\A\s*\[System(?:: The active model for this chat has | note: Your previous turn )[^\]]*\]\s*")
+_ATTACHED = ("--- Attached Context ---", "--- Context Warnings ---")
+_WARNINGS = re.compile(re.escape(_ATTACHED[1]) + r"\n(?:- @[^\n]*(?:\n|\Z))*\n*")
+# How one of those files begins, with how long its text is: a page, folder, plugin's text, file or diff, the last two
+# in a fence (agent/context_references.py).
+_FILE = re.compile(r"\s*([\U0001F310\U0001F4C1\U0001F4CC\U0001F4C4\U0001F9FE]) [^\n]* \((\d+) tokens\)\n")
+_FENCED = ("\U0001F4C4", "\U0001F9FE")
+# One it only names, being too large or not text: a line.
+_NAMED = re.compile(r"\s*\U0001F4CE [^\n]* \u2014 (?:binary file, not inlined|too large to inline)[^\n]*")
+# How Hermes wraps words added to a running turn. The row names no sender, so only the words say whose they are.
+_STEER = re.compile(r"(\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\n)(.*)(\n\[/OUT-OF-BAND USER MESSAGE\]\s*)\Z", re.S)
 
 
-def _wakes(manager: Any, session_id: Any = "") -> dict[str, int]:
-    """The work updates Conduit sent this chat, each with how much of its
-    start is the user's own answer to a card. One of unknown length (an older
+class _Sent(NamedTuple):
+    """What Conduit put in a chat."""
+
+    wakes: dict[str, int]  # a Bot Chat's work updates, each with how much of its start is the user's own answer to a card
+    worker: frozenset[str]  # a workstream's brief, and what was passed on to it since
+
+    def __bool__(self) -> bool:
+        return bool(self.wakes or self.worker)
+
+
+_NOTHING = _Sent({}, frozenset())
+
+
+def _sent_here(manager: Any, session_id: Any = "") -> _Sent:
+    """What Conduit sent this chat. A work update of unknown length (an older
     row) isn't listed. Sent counts, accepted or not: a send can time out but
     still run. The chat's earlier sessions count, as an update can be sent to
     the id a compaction left behind; a new chat's don't."""
     home = getattr(manager, HOME, None)
     sessions = [value for value in getattr(manager, SESSION, ()) if value]
     if not home or not sessions or (session_id and session_id not in sessions):
-        return {}
+        return _NOTHING
     chats = list(dict.fromkeys(sessions))
     if compaction_ancestors is not None:
         try:
@@ -545,60 +581,175 @@ def _wakes(manager: Any, session_id: Any = "") -> dict[str, int]:
         except Exception as error:  # noqa: BLE001 - this session's own updates all the same
             logger.debug("conduit_push: couldn't follow a chat's compactions for memory (%s)", type(error).__name__)
     found: dict[str, int] = {}
+    here = ",".join("?" * len(chats))
     try:
         path = Path(home) / "conduit" / "workstreams.db"
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0.25)
         try:
+            try:
+                worker = _sent_worker(conn, chats, here)
+            except sqlite3.Error as error:  # an older registry without one of its tables: the updates all the same
+                logger.debug("conduit_push: can't check a workstream's brief for memory (%s)", type(error).__name__)
+                worker = frozenset()
             rows = conn.execute("SELECT text, wake_answer_chars FROM outbox WHERE ref = '' AND kind = 'wake' "
-                                f"AND target IN ({','.join('?' * len(chats))}) ORDER BY created_at DESC LIMIT ?",
+                                f"AND target IN ({here}) ORDER BY created_at DESC LIMIT ?",
                                 (*chats, MAX_WAKES)).fetchall()
         finally:
             conn.close()
     except (OSError, sqlite3.Error, ValueError, TypeError) as error:
         # Includes older registries. Never log the message or the profile path.
         logger.debug("conduit_push: can't check a Work wake for memory (%s)", type(error).__name__)
-        return {}
+        return _NOTHING
     seen: set[str] = set()
     for text, count in rows:
         if text and text not in seen:
             seen.add(text)  # the newest send of the same words decides
             if type(count) is int and 0 <= count <= len(text):
                 found[text] = count
-    return dict(sorted(found.items(), key=lambda wake: -len(wake[0])))
+    return _Sent(found, worker)
 
 
-def _persons_part(text: str, wakes: dict[str, int], hidden: bool) -> Optional[str]:
-    """What the person wrote in a message Conduit's updates are in: "" when
-    it's all Conduit's, None when no update is in it. Hermes runs queued
-    messages as one, joined by blank lines, so an update is looked for as a
-    whole block. A message that is one update alone counts only when it was
-    sent hidden: shown, someone pasted it."""
-    if WORK_PREFIX not in text or (text in wakes and not hidden):
+def _sent_worker(conn: sqlite3.Connection, chats: list[str], here: str) -> frozenset[str]:
+    """The texts Conduit put in this workstream's chat, none when the chat isn't one. By the workstream, as its brief is
+    kept before it has a chat; words the user sent it from the app too are theirs."""
+    refs = [ref for ref, in conn.execute(
+        f"SELECT ref FROM work WHERE kind = 'workstream' AND session_id IN ({here})", chats)]
+    if not refs:
+        return frozenset()
+    mine = ",".join("?" * len(refs))
+    kinds = (*WORKER_KINDS, "user_send")
+    sent = conn.execute(f"SELECT kind, text FROM outbox WHERE ref IN ({mine}) AND kind IN ({','.join('?' * len(kinds))}) "
+                        "ORDER BY kind = 'start' DESC, created_at DESC LIMIT ?", (*refs, *kinds, MAX_WAKES)).fetchall()
+    # A fact passed on before its sends were kept in the outbox: the ledger has it for two weeks.
+    sent += [("peer", PEER_FACT + text) for text, in conn.execute(
+        f"SELECT text FROM events WHERE ref IN ({mine}) AND kind = 'inform' ORDER BY id DESC LIMIT ?", (*refs, MAX_WAKES))]
+    typed = {text.strip() for kind, text in sent if kind == "user_send"}
+    return frozenset(text.strip() for kind, text in sent
+                     if kind != "user_send" and _marked(text.strip().partition("\n")[0])) - typed
+
+
+def _marked(text: str) -> bool:
+    return WORK_PREFIX in text or any(mark in text for mark in WORKER_MARKS)
+
+
+def _sender(row: Any) -> str:
+    """Who sent this message, as Hermes kept it: "user" (all of it is theirs, a pasted note of a bot's too), "conduit",
+    or "" when both did or it doesn't say. An earlier turn's row can come back without it."""
+    meta = row.get("display_metadata") if isinstance(row, dict) else None
+    if not isinstance(meta, dict):
+        return ""
+    ids = meta.get("submission_ids") if isinstance(meta.get("submission_ids"), list) else [meta.get("submission_id")]
+    ids = [value for value in ids if isinstance(value, str) and value]
+    ours = {value.startswith(OWN_SUBMISSION) for value in ids}
+    return "" if len(ours) != 1 else "conduit" if ours.pop() else "user"
+
+
+def _same_message(row: Any, text: Any) -> bool:
+    """Whether this row is the message ``text`` in another form: without the files Hermes named in it, say."""
+    content = row.get("content") if isinstance(row, dict) else None
+    if not isinstance(content, str) or not isinstance(text, str) or not content.strip() or not text.strip():
+        return False
+    return text.strip() in content or text.lstrip().startswith(content.strip())
+
+
+def _tokens(text: str) -> int:
+    """How long Hermes says a text is."""
+    try:
+        from agent.model_metadata import estimate_tokens_rough
+    except ImportError:
+        return (len(text.encode("utf-8", "replace")) + 3) // 4
+    return int(estimate_tokens_rough(text))
+
+
+def _file_end(text: str) -> int:
+    """Where the file ``text`` starts with ends: at the end of a line, as long as its first line says it is. 0 when it
+    doesn't add up. The length is to four bytes, so a word that short after it is taken for the user's."""
+    if named := _NAMED.match(text):
+        return named.end()
+    head = _FILE.match(text)
+    if not head:
+        return 0
+    start, size, close = head.end(), int(head[2]), ""
+    if head[1] in _FENCED:
+        if not text.startswith("```", start) or "\n" not in text[start:]:
+            return 0
+        start, close = text.index("\n", start) + 1, "\n```"
+    ends = [at.start() for at in re.finditer(r"\n|\Z", text[start:])]
+    fits = [end for end in ends[bisect_left(ends, size, key=lambda end: _tokens(text[start:start + end])):][:4]
+            if _tokens(text[start:start + end]) == size and text.startswith(close, start + end)]
+    if not fits:
+        return 0
+    end = fits[0]
+    for later in fits[1:]:
+        if re.search(r"\w", text[start + end:start + later]):
+            break
+        end = later
+    return start + end + len(close)
+
+
+def _past_files(text: str) -> str:
+    """What follows the files Hermes put after a message. Words added to a running turn can come after them, so only
+    what is surely a file's goes, and the rest stays the user's."""
+    rest = text.lstrip("\n")
+    if warned := _WARNINGS.match(rest):
+        rest = rest[warned.end():]
+    if rest.startswith(_ATTACHED[0]):
+        rest = rest[len(_ATTACHED[0]):]
+        while end := _file_end(rest):
+            rest = rest[end:]
+    return rest.lstrip("\n")
+
+
+def _persons_part(text: str, sent: _Sent, hidden: bool, sender: str = "", steer: bool = False) -> Optional[str]:
+    """What the person wrote in a message Conduit's own are in: "" when
+    it's all Conduit's, None when none is in it. Hermes runs queued
+    messages as one, joined by blank lines (words added to a running turn, a
+    ``steer``, by a line break), so each is looked for as a whole block. A
+    message that is one update alone counts only when it was sent hidden:
+    shown, someone pasted it. A brief is always shown, so there the
+    ``sender`` says who sent it."""
+    if not _marked(text) or (text in sent.wakes and not hidden):
         return None
+    if text in sent.wakes:  # by far the most: no need to look for each of the others
+        return text[:sent.wakes[text]].strip()
+    if sender != "user" and text.strip() in sent.worker:
+        return ""
+    texts = dict(sent.wakes) if sender == "user" else {**dict.fromkeys(sent.worker, 0), **sent.wakes}
+    after = "\n" if steer else "\n\n"
     rest, found = text, False
-    for wake, count in wakes.items():
-        at = rest.find(wake)
+    for own in sorted(texts, key=len, reverse=True):
+        count, at = texts[own], rest.find(own)
         while at >= 0:
-            end = at + len(wake)
-            if (at == 0 or rest[at - 1] == "\n") and (end == len(rest) or rest.startswith("\n\n", end)):
-                rest, found = rest[:at] + wake[:count] + rest[end:], True
-                at = rest.find(wake, at + count)
+            end = at + len(own)
+            if (at == 0 or rest[at - 1] == "\n") and (not rest[end:].strip() or rest.startswith(after, end)):
+                tail = rest[end:]
+                if tail.lstrip("\n").startswith(_ATTACHED):
+                    tail = "" if sender == "conduit" else "\n\n" + _past_files(tail)
+                rest, found = rest[:at] + own[:count] + tail, True
+                at = rest.find(own, at + count)
             else:
-                at = rest.find(wake, at + 1)
+                at = rest.find(own, at + 1)
     if not found:
         return None
     if rest.startswith(_BATCH_HEAD):
         rest = rest[len(_BATCH_HEAD):].partition(_BATCH_NOTES)[0]
-    return rest.strip()
+    return _NOTED.sub("", rest).strip()
 
 
-def _persons_row(row: Any, wakes: dict[str, int]) -> Any:
+def _persons_row(row: Any, sent: _Sent) -> Any:
     """``row`` with only the person's words, None when none are theirs."""
     if not isinstance(row, dict) or row.get("role") != "user" or not isinstance(row.get("content"), str):
         return row
-    mine = _persons_part(row["content"], wakes, row.get("display_kind") == "hidden")
+    content, around = row["content"], None
+    if row.get("display_kind") == "steer":
+        around = _STEER.match(content)
+        mine = _persons_part(around[2] if around else content, sent, False, steer=True)
+    else:
+        mine = _persons_part(content, sent, row.get("display_kind") == "hidden", _sender(row))
     if mine is None:
         return row
+    if mine and around:
+        mine = around[1] + mine + around[3]
     # api_content can carry the entire original prompt, reports included.
     return {**{key: value for key, value in row.items() if key != "api_content"}, "content": mine} if mine else None
 
@@ -606,59 +757,63 @@ def _persons_row(row: Any, wakes: dict[str, int]) -> Any:
 def _has_work(rows: Any) -> bool:
     return isinstance(rows, list) and any(
         isinstance(row, dict) and row.get("role") == "user" and isinstance(row.get("content"), str)
-        and WORK_PREFIX in row["content"] for row in rows)
+        and _marked(row["content"]) for row in rows)
 
 
-def without_work(rows: Any, wakes: dict[str, int]) -> Any:
-    """``rows`` with Conduit's work updates left out of the user's messages.
+def without_work(rows: Any, sent: _Sent) -> Any:
+    """``rows`` with what Conduit sent left out of the user's messages.
     The list itself when none is in it."""
-    if not wakes or not _has_work(rows):
+    if not sent or not _has_work(rows):
         return rows
-    return [kept for row in rows if (kept := _persons_row(row, wakes)) is not None]
+    return [kept for row in rows if (kept := _persons_row(row, sent)) is not None]
 
 
 def _work_sync(manager: Any, args: tuple, kwargs: dict, accepts_author: bool) -> tuple:
     """Give only the memory provider a bot author, never Hermes' bot-chain guard.
     sync_turn has one author. For a mixed turn keep the person's part alone
     in both the plain input and the transcript copy, including later steers.
-    Updates in earlier turns stay out too: a provider can read the whole chat.
+    What Conduit sent in earlier turns, or added to this one, stays out too: a
+    provider can read the whole chat.
     """
     text = _first(args, kwargs, "user_content")
     rows = kwargs["messages"]
-    if not _has_work(rows):
+    if not _has_work(rows) and not (isinstance(text, str) and _marked(text)):
         return args, kwargs
-    wakes = _wakes(manager, kwargs.get("session_id"))
-    if not wakes:
+    sent = _sent_here(manager, kwargs.get("session_id"))
+    if not sent:
         return args, kwargs
-    at, steers = None, []
-    for i in reversed(range(len(rows))):
-        row = rows[i]
-        if not isinstance(row, dict) or row.get("role") != "user":
-            continue
-        if row.get("display_kind") == "steer" and isinstance(row.get("content"), str):
-            steers.append(row["content"])
-            continue
-        if row.get("content") == text:
-            at = i
-        break
-    if at is None:
-        kwargs["messages"] = without_work(rows, wakes)
-        return args, kwargs
-    row, before, after = rows[at], without_work(rows[:at], wakes), rows[at + 1:]
-    kwargs["messages"] = [*before, row, *after]
+    at = next((i for i in reversed(range(len(rows))) if isinstance(rows[i], dict) and rows[i].get("role") == "user"
+               and not (rows[i].get("display_kind") == "steer" and isinstance(rows[i].get("content"), str))), None)
+    row = rows[at] if at is not None else None
+    start = 0 if at is None else at + 1
+    before, after = without_work(rows[:start], sent), without_work(rows[start:], sent)
+    kwargs["messages"] = [*before, *after]
+    # A turn condensed on the way, or one whose message Hermes keeps in another form: its row isn't the text.
+    whole = row is not None and row.get("content") == text
+    if whole:
+        before = without_work(rows[:at], sent)
+        kwargs["messages"] = [*before, row, *after]
     author = kwargs.get("turn_author")
     if author is not None and (not isinstance(author, dict) or author.get("is_bot")):
         return args, kwargs
-    mine = _persons_part(text, wakes, row.get("display_kind") == "hidden") if isinstance(text, str) else None
+    # Condensed, the last row left can be an older message, whose sender says nothing of this one. Then nothing says
+    # the text was hidden, but nothing says the user sent it either.
+    sender = _sender(row) if whole or _same_message(row, text) else ""
+    hidden = row.get("display_kind") == "hidden" if whole else sender != "user"
+    mine = _persons_part(text, sent, hidden, sender) if isinstance(text, str) else None
     if mine is None:
         return args, kwargs
+    # The words alone: the wrapper Hermes puts around them is for the model.
+    steers = [_STEER.sub(lambda m: m[2], steer["content"]) for steer in after if isinstance(steer, dict)
+              and steer.get("role") == "user" and isinstance(steer.get("content"), str)]
     if not mine and not steers:
         if accepts_author:
             kwargs["turn_author"] = {"id": "conduit:work", "name": "Conduit", "is_bot": True}
         return args, kwargs
-    kept = _persons_row(row, wakes)
-    kwargs["messages"] = [*before, *([kept] if kept is not None else []), *after]
-    human = "\n".join(([mine] if mine else []) + steers[::-1])
+    if whole:
+        kept = _persons_row(row, sent)
+        kwargs["messages"] = [*before, *([kept] if kept is not None else []), *after]
+    human = "\n".join(([mine] if mine else []) + steers)
     if "user_content" in kwargs:
         kwargs["user_content"] = human
     else:

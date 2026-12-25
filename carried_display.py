@@ -28,9 +28,12 @@ Two parts:
   ``message_uid``, role and content, as the engine was given it or, for a
   user row given without them, as this chat's store has it. A row the engine
   changed keeps what it returned, and so does an answer that changed nothing
-  (Hermes tells one by comparing). Any engine, any display kind but a /steer row's (the user's own
-  words, which Hermes shows as it decides); the model sees no difference,
-  since Hermes strips display fields from every request.
+  (Hermes tells one by comparing). Any engine, any display kind; the model
+  sees no difference, since Hermes strips display fields from every request.
+  Words added to a running turn (``steer``) count only when the row is all
+  Hermes' wrapper: without its kind the wrapper itself is drawn, and no client
+  can read whose words it holds. A steer row that carries the turn's prompt
+  as well is left to Hermes.
 - ``repair_once`` puts them back on rows already stored that way, once per
   profile (again since the store is asked): a row the chat draws, live or archived, with no display kind takes the display fields of a
   row in the same store with the same ``message_uid``, role and content. The
@@ -46,6 +49,7 @@ import hashlib
 import importlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -71,10 +75,11 @@ _GUARD_FLAG = "__conduit_carried_display__"
 ON_DUTY = "conduit_push_carried_display_guards"
 STATE_DB = "state.db"
 # Written in the profile's conduit folder once its stored rows were put right.
-REPAIRED = "carried-display-repaired-2"
+REPAIRED = "carried-display-repaired-3"
 ROLES = ("user", "assistant")
-# A /steer row is the user's own words (Hermes' STEER_DISPLAY_KIND): Hermes decides how it shows.
+# Words added to a running turn (Hermes' STEER_DISPLAY_KIND), the user's or Conduit's, in the wrapper Hermes puts around them.
 STEER = "steer"
+WRAPPED = re.compile(r"\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\n(.*)\n\[/OUT-OF-BAND USER MESSAGE\]\s*\Z", re.S)
 _CHUNK = 400
 
 _lock = threading.Lock()
@@ -87,6 +92,11 @@ def _uid(message: Any) -> str:
     return uid if isinstance(uid, str) and uid else ""
 
 
+def _tells(kind: Any, content: Any) -> bool:
+    """Whether a row with this kind says how a copy of it is shown."""
+    return bool(kind) and (kind != STEER or (isinstance(content, str) and WRAPPED.match(content) is not None))
+
+
 def restore(before: Any, after: Any) -> int:
     """Puts each row of ``after`` that came back without a display kind
     back to how its row in ``before`` (same ``message_uid``, role and
@@ -95,7 +105,7 @@ def restore(before: Any, after: Any) -> int:
         return 0
     shown: dict[str, list[dict]] = {}
     for message in before:
-        if _uid(message) and message.get("display_kind") and message.get("display_kind") != STEER:
+        if _uid(message) and _tells(message.get("display_kind"), message.get("content")):
             shown.setdefault(_uid(message), []).append(message)
     if not shown:
         return 0
@@ -137,8 +147,8 @@ def stored(db_path: Path, session_id: str, kept: Any) -> list[dict]:
             for uid, content, kind, metadata in conn.execute(
                     "SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? "
                     f"AND message_uid IN ({','.join('?' * len(uids))}) AND role = 'user' AND display_kind IS NOT NULL "
-                    "AND display_kind != ? ORDER BY id", (session_id, *uids, STEER)):
-                text = texts[uid].get(content.strip()) if isinstance(content, str) else None
+                    "ORDER BY id", (session_id, *uids)):
+                text = texts[uid].get(content.strip()) if isinstance(content, str) and _tells(kind, content) else None
                 if text is None:
                     continue
                 try:
@@ -248,6 +258,8 @@ def _chunks(items: list, size: int = _CHUNK) -> Iterable[list]:
 
 
 def _digest(content: Any) -> str:
+    # A history is rebuilt without a row's outer blank space, so that never tells two apart (``stored``).
+    content = content.strip() if isinstance(content, str) else content
     data = content if isinstance(content, bytes) else repr(content).encode("utf-8", "surrogatepass")
     return hashlib.blake2b(data, digest_size=16).hexdigest()
 
@@ -266,10 +278,12 @@ def repair(db_path: Path) -> int:
         shown: dict[str, dict[tuple[str, str], tuple[str, Any]]] = {}
         for uid, role, content, kind, metadata in conn.execute(
                 "SELECT message_uid, role, content, display_kind, display_metadata FROM messages "
-                "WHERE display_kind IS NOT NULL AND display_kind != ? AND message_uid IS NOT NULL AND role IN (?, ?) "
+                "WHERE display_kind IS NOT NULL AND message_uid != '' AND role IN (?, ?) "
                 # A reply is hidden while Hermes holds it and shown once it's settled, so a hidden copy proves nothing.
                 "AND NOT (role = 'assistant' AND display_kind = 'hidden') "
-                "ORDER BY id", (STEER, *ROLES)):
+                "ORDER BY id", ROLES):
+            if not _tells(kind, content):
+                continue
             shown.setdefault(uid, {}).setdefault((role, _digest(content)), (kind, metadata))
         if not shown:
             return 0

@@ -1273,6 +1273,7 @@ def test_the_gateway_work_route_answers_and_restart_now_sets_the_flag(monkeypatc
     monkeypatch.setattr(api.self_update, "_restart_now", api.self_update.threading.Event())
     monkeypatch.setattr(api.self_update, "gateway_work_report",
                         lambda: {"units": [], "count": 0, "draining": False, "restart_timeout_s": None})
+    monkeypatch.setattr(api.self_update, "self_restart", lambda schedule: {"restarting": True})
     app = FastAPI()
     app.include_router(api.router)
     client = TestClient(app)
@@ -1283,6 +1284,7 @@ def test_the_gateway_work_route_answers_and_restart_now_sets_the_flag(monkeypatc
     assert client.post("/self/gateway-work/restart-now").json() == {"ok": True, "forced": False}
     assert api.self_update._restart_now.is_set()
     assert noted == [False]  # before anything is stopped
+    assert client.post("/self/restart").json() == {"ok": True, "restarting": True}
     assert "gateway-work" in api.capabilities.ROUTE_CAPABILITIES
 
 
@@ -1295,6 +1297,7 @@ def test_self_update_and_gateway_work_routes_refuse_a_native_ticket(monkeypatch)
     monkeypatch.setattr(api.self_update, "start_self_update", lambda *a, **k: pytest.fail("should not start update"))
     monkeypatch.setattr(api.self_update, "self_update_status", lambda *a, **k: pytest.fail("should not read update status"))
     monkeypatch.setattr(api.self_update, "force_gateway_restart", lambda: pytest.fail("should not restart gateway"))
+    monkeypatch.setattr(api.self_update, "self_restart", lambda *a, **k: pytest.fail("should not restart dashboard"))
     app = FastAPI()
     app.include_router(api.router)
     client = TestClient(app)
@@ -1302,12 +1305,14 @@ def test_self_update_and_gateway_work_routes_refuse_a_native_ticket(monkeypatch)
         ("get", "/self/gateway-work"),
         ("post", "/self/gateway-work/restart-now"),
         ("post", "/self/gateway-work/restart-now?force=true"),
+        ("post", "/self/restart"),
         ("post", "/self/update"),
         ("get", "/self/update"),
     ):
         answer = getattr(client, method)(path)
         assert answer.status_code == 403, f"{method} {path} returned {answer.status_code}"
         assert answer.headers["cache-control"] == "no-store"
+    assert "Restarting the dashboard answers the dashboard's owner only" in client.post("/self/restart").json()["detail"]
     assert not api.self_update._restart_now.is_set()
 
 
@@ -2017,8 +2022,8 @@ def test_a_job_runs_on_in_the_load_that_started_it_when_hermes_loads_the_files_a
         # Restart now reaches the load whose job waits on it.
         monkeypatch.setattr(first.self_update, "_restart_now", threading.Event())
         monkeypatch.setattr(second.self_update, "_restart_now", threading.Event())
-        monkeypatch.setattr(first.self_update, "_owner_only", lambda *_: None)
-        monkeypatch.setattr(second.self_update, "_owner_only", lambda *_: None)
+        monkeypatch.setattr(first.core, "_owner_only", lambda *_: None)
+        monkeypatch.setattr(second.core, "_owner_only", lambda *_: None)
         answer = asyncio.run(second.self_update.post_gateway_restart_now(
             types.SimpleNamespace(query_params={}, headers={}), types.SimpleNamespace(headers={})))
         assert answer == {"ok": True, "forced": False}
@@ -2144,7 +2149,7 @@ def test_a_job_of_an_earlier_load_in_this_process_may_wait_out_the_chats_before_
 
 def test_restart_now_with_an_unreadable_job_file_reaches_the_load_named_for_the_process(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(api.self_update, "_owner_only", lambda *_: None)
+    monkeypatch.setattr(api.core, "_owner_only", lambda *_: None)
     monkeypatch.setattr(api.self_update, "_read_self_update", lambda path: None)
     heard = []
 

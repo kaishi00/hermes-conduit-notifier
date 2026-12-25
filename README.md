@@ -1406,7 +1406,8 @@ runtime is made in the dashboard). Hermes doesn't route on that parameter, so th
 process, and the route scopes itself to the profile as Hermes would for
 `?profile=`. It first asks Hermes' own consent check in that profile, so a
 profile that turned the plugin off gets 404. A Hermes Desktop ticket acts for
-its own profile only, so a request carrying one for another profile gets 403. When the request
+its own profile only, so a request carrying one for another profile gets 403,
+whichever of the two parameters names it. When the request
 also sends `?profile=`, the two must name the same profile (400 otherwise).
 The capabilities route lists `dashboard-profiles`, and Conduit sends
 `?conduit_profile=` only to a plugin that lists it.
@@ -1421,6 +1422,12 @@ for the dashboard's own profile instead. The other rooms routes that take a
 profile (`/rooms/choices`, `/rooms/defaults` and `DELETE /rooms/sessions`)
 only read and write the profile's home, which works in its plugin host, and
 keep `?profile=`.
+
+What belongs to the whole installation answers the dashboard's owner only, and
+a Hermes Desktop ticket for one profile gets 403: guests (`/guests`), Linked
+Rooms (its links, invites, drafts, rooms, approvals and setup), the dictation
+list, group rooms' boards, kept reviews, and restarting the dashboard. A kept
+diff (`/boards/diffs`) still answers a ticket, since the Desktop half reads it.
 
 So does `POST /self/update`: another profile's update asked with `?profile=`
 lands in that profile's plugin host, which restarts neither the gateway nor
@@ -1972,7 +1979,10 @@ goes into the chat's files, as any attachment does, and Conduit hands it over:
   `interrupt`, the chat's During a response) says what a running reply does with
   it. `turn_surface` is `POST /turn-surface`'s body without its `session_id` and
   `text_sha256`, for the turn's line about where the message was sent from. It
-  answers at once with `{ok, id, state: "writing"}`.
+  answers at once with `{ok, id, state: "writing"}`. A recording in a folder of
+  keys is refused (400), and so is one outside both the files folder of an
+  install that has one (`HERMES_DASHBOARD_FILES_ROOT`) and the profile's
+  `attachments/`; Conduit then sends the message itself.
 - `GET /api/plugins/conduit_push/voice-messages/{id}` answers `writing`, then
   `sent` with the message's `text`, what Hermes did with it (`status`) and its
   `admission_id`; `failed` when it didn't go, or `unsure` when Hermes couldn't
@@ -2191,6 +2201,12 @@ and every bot's own setting too:
   last day. If a message arrives mid-turn, the user's correction stays theirs.
   This applies to `sync_turn`, not to plugins saving the prompt at turn start
   or reading the whole session separately.
+- What Conduit puts in a workstream's own chat (its brief, what the bot passes
+  on, another bot's answer) reaches memory providers with Conduit as the author
+  too, and is left out of the user's messages in the history they're handed.
+  What you write there stays yours, also beside such a note, when you paste one
+  whole, or when you reply from the app. Your words quoted inside a brief stay
+  in it, introduced as yours. Facts a provider already saved aren't changed.
 - A work update stays hidden through the Bot Chat's compactions. A context
   engine that hands back the rows it keeps without their display kind
   (LCM-X 0.30.4) turned every work update it carried into what looked like
@@ -2198,6 +2214,8 @@ and every bot's own setting too:
   the row it was (same id, role and words) before Hermes writes it, for any
   engine, and on its first start re-hides the ones already stored that way
   (plugin 0.241.0+).
+  Words added to a running turn keep theirs too, so they don't come back with
+  Hermes' wrapper around them.
 - `work_progress` takes a step's state as done, doing or todo, and reads
   what models write for them (pending, in_progress, completed).
 - `work_start` with `cwd` records the git repository that folder is in. When
@@ -2682,10 +2700,13 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 
 ### The new way of working (beta)
 
-Off unless someone turns it on, so a plugin update alone changes nothing. A
-TestFlight build of Conduit turns it on for the Hermes it connects to
-(`managed_work_host`), and Edit Bot > Work has each bot's own switch, which
-always wins (`managed_work`). It reports as the `managed-work` capability.
+Off unless someone turns it on, so a plugin update alone changes nothing.
+Conduit 2.8.0 and later, which has the screens for it, turns it on for the
+Hermes it connects to (`managed_work_host`), and Edit Bot > Work has each bot's
+own switch, which always wins (`managed_work`). An older Conduit never turns it
+on. On a Hermes where a newer one did, it still works but draws it plainer: a
+workstream's result as a System note, its brief as plain text. It reports as the
+`managed-work` capability.
 
 With it on:
 
@@ -5475,6 +5496,11 @@ typed or seen); requests and answers are deleted once the tool reads them.
 too, and its answer `stopped`. Capabilities `pc-control`, from 0.205
 `pc-asks`, and `run-asks` for Run on this computer's asks.
 
+On `/pc/ask`, `id` may also be the `request` a computer sent with Run on this
+computer's ask: when the reply to `POST /pc/asks` is lost, the computer still
+follows, answers and takes back the phone's copy by it. Only that computer's
+own asks answer to it.
+
 ## Asks on the user's computer reach the phone
 
 Hermes' own route to the user's computer ("Execution on this computer": Hermes
@@ -7063,7 +7089,8 @@ Each guest is **Shared** or **Private**, and it applies to the chats they
 start from then on:
 
 - Shared: their chats are the bot's ordinary chats, and you see them in your
-  chat list, marked with who started them. They see the bot's chats too.
+  chat list, marked with who started them. They see the bot's chats too, and
+  you can both write in any of them, whoever started it.
 - Private: their chats are theirs alone. You don't see them in your chat list,
   the bot doesn't learn from them (no memory or skills), and the bot's other
   chats never see them.
@@ -7077,12 +7104,30 @@ allow or Deny. Always allow is kept for that guest on that bot only, never
 added to the bot's own list, and you can clear it. You can give a guest a
 daily limit of messages, and see how many they've sent today and this month.
 
+A guest's message is always theirs, in your chats too. A chat you started runs
+with everything your bot can do, so there a guest's message is also held to the
+tools you chose for guests in **Settings > Multiplayer**; your own messages in
+the same chat keep every tool. An approval in a guest's turn is put to that
+guest and never to you, even while you have the chat open. What you allowed
+"for this chat" doesn't count as their yes: they're asked. While approvals are
+off in a chat, a guest's message there runs nothing that could need one. What
+a guest's background job finds is held to their limits too, even if you've
+written since, and yours keeps your tools. When it can't be told who started a
+job, it's held to the limits of the guest who last wrote there. If Conduit can't
+tell whose message is running, or the guest has been revoked, no tool runs.
+These limits hold while Hermes reloads its plugins too: a guest's tool call
+waits for the reload, and is refused if Conduit's plugin doesn't come back.
+A few chats can't be held to this and don't take a guest's message: ones that
+run without plugins (safe mode, or a separate worker) and ones on a messaging
+app. In your chats an `@file:` or `@url:` a guest types stays plain words.
+
 A guest's turns keep the bot's own Hermes tools (files, web search, images
 and the rest), with the bot's permissions. Running things on this computer is
-the exception: the terminal and its processes, code, scheduled jobs and desktop control are off
-for a guest until you turn on **Can run commands and schedule jobs** for them
+the exception: the terminal and its processes, code, scheduled jobs, desktop control and the
+bot's own browser (it runs as code on this computer) are off for a guest until you turn on **Can run commands and schedule jobs** for them
 (`PATCH /guests/<id>` with `commands`), because a command can read your own
 chats and keys and a scheduled job later runs as you, with none of the guest's
+limits. Web search and reading web pages still work, and so do helper agents the bot starts, which keep the guest's
 limits. While it's off, the bot tells the guest it can't do that here, and its
 file tools keep out of your Hermes folder (its settings, keys and chats);
 files anywhere else work as usual. Turn it on only for someone you'd trust at
@@ -7091,7 +7136,12 @@ they can choose Always allow. If an approval arrives before the guest's run
 is identified, Conduit holds the owner's notification, not the guest's prompt.
 Only a confirmed different run can release that notification while the same
 request is pending. If the run cannot be identified, no owner alert is sent.
-This does not change which tools a guest can use or grant approval.
+This does not change which tools a guest can use or grant approval. In a Shared chat, a
+guest's message sent while your own reply is running waits for it (up to ten
+minutes) and never changes what your turn can do. If a gateway restart cuts a
+guest's turn off, Conduit gives that turn up so the chat goes on: it is never
+run again by itself, and the guest sees Retry. A turn of yours that was cut
+off still waits for your Retry or Discard.
 
 Guests send pictures, files (up to 16 MB each, 10 to a message) and voice
 messages, as you do. A picture goes to the bot as a picture; any other file,

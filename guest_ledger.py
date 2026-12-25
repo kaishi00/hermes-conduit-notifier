@@ -1011,6 +1011,15 @@ def live_for_hooks(home: Path) -> tuple[bool, bool]:
     return _hook_read(home, read, (False, False))
 
 
+def turn_for_hooks(home: Path, turn_id: str) -> Optional[Turn]:
+    """``Ledger.get`` for the gateway's hooks: a guest's turn by its id, ended ones too."""
+    def read(connection: sqlite3.Connection) -> Optional[Turn]:
+        row = connection.execute(f"SELECT {_turn_columns(connection)} FROM turns WHERE id=?", (turn_id,)).fetchone()
+        return _turn(connection, row) if row else None
+
+    return _hook_read(home, read, None)
+
+
 def chat_for_hooks(home: Path, chat_id: str) -> Optional[Chat]:
     """``Ledger.chat`` for the gateway's hooks (read-only, never cached)."""
     def read(connection: sqlite3.Connection) -> Optional[Chat]:

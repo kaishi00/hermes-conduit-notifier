@@ -33,7 +33,8 @@ jobs:
     # The daily run is the persona suite's alone.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 12 to 18 minutes as of 2026-12-24; 20 cut off a run at 99% on a slow runner.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:

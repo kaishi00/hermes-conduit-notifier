@@ -213,8 +213,38 @@ def test_a_guest_runs_no_commands_code_or_jobs_unless_the_owner_turns_it_on(ledg
 
     records = sys.modules["conduit_push.guest_records"].GuestRecords(tmp_path, profile_names=set)
     records.update("g-a", commands=True)
-    for name in ("terminal", "execute_code", "cronjob_manage", "process", "cronjob"):
+    for name in ("terminal", "execute_code", "cronjob_manage", "process", "cronjob", "browser_exec", "codemode"):
         assert not _blocked(_tool("api_priv_a", name, {"command": "ls"})), name
+
+
+def test_the_browser_and_codemode_scripts_follow_the_commands_switch(ledger, home, tmp_path):
+    ledger.begin("turn-0918", "g-a", "api_priv_a", "laifu")
+    for name in ("browser_exec", "codemode"):
+        for result in (_tool("api_priv_a", name, {"code": "x"}),
+                       _tool("api_priv_a", "tool_call", {"name": name, "arguments": {"code": "x"}})):
+            assert _blocked(result) and result["message"] == f"{name} {COMMANDS_OFF}", name
+        assert not _blocked(_tool("owner_chat", name, {"code": "x"})), name
+    sys.modules["conduit_push.guest_records"].GuestRecords(tmp_path, profile_names=set).update("g-a", commands=True)
+    for name in ("browser_exec", "codemode"):
+        assert not _blocked(_tool("api_priv_a", name, {"code": "x"})), name
+        assert not _blocked(_tool("api_priv_a", "tool_call", {"name": name, "arguments": {"code": "x"}})), name
+
+
+def test_a_guest_can_start_a_helper_agent_and_it_keeps_their_rules(ledger, home, tmp_path):
+    """delegate_task stays with a guest: the agent it starts runs nothing they couldn't."""
+    ledger.begin("turn-0919", "g-a", "api_priv_a", "laifu")
+    assert not _blocked(_tool("api_priv_a", "delegate_task", {"tasks": [{"goal": "g"}]}))
+    assert not _blocked(_tool("api_priv_a", "tool_call", {"name": "delegate_task", "arguments": {}}))
+    plugin._subagent_start(parent_session_id="api_priv_a", child_session_id="helper_g", child_goal="g")
+    plugin._subagent_start(parent_session_id="owner_chat", child_session_id="helper_o", child_goal="g")
+    try:
+        for name in ("terminal", "execute_code", "browser_exec", "codemode"):
+            assert _blocked(_tool("helper_g", name, {"code": "x"}, task_id="helper_g")), name
+            assert not _blocked(_tool("helper_o", name, {"code": "x"}, task_id="helper_o")), name
+        assert not _blocked(_tool("helper_g", "web_search", {"query": "x"}, task_id="helper_g"))
+    finally:
+        plugin._subagent_stop(child_session_id="helper_g", parent_session_id="api_priv_a")
+        plugin._subagent_stop(child_session_id="helper_o", parent_session_id="owner_chat")
 
 
 def test_a_guests_background_child_keeps_their_rules_after_the_turn_ends(ledger, home, tmp_path):

@@ -2353,9 +2353,49 @@ def test_conduit_profile_takes_a_desktop_ticket_only_for_its_own_profile(hermes,
         with pytest.raises(api.local_live.HTTPException) as refused:
             asyncio.run(api.core._conduit_route_profile(conn, None))
         assert refused.value.status_code == 403
-    conn = own
-    without = types.SimpleNamespace(query_params={}, state=conn.state)
-    assert asyncio.run(api.core._conduit_route_profile(without, "home")) == "home"
+    assert asyncio.run(api.core._conduit_route_profile(own, "work")) == "work"
+
+
+def test_profile_takes_a_desktop_ticket_only_for_its_own_profile(monkeypatch, tmp_path):
+    """?profile= is held as ?conduit_profile= is, whatever Hermes checked before the route."""
+    monkeypatch.setattr(api.core, "_profile_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(api.core, "_calls_home", lambda: tmp_path / "work")
+
+    def asked(profile, **state):
+        conn = types.SimpleNamespace(query_params={}, state=types.SimpleNamespace(**state))
+        return asyncio.run(api.core._conduit_route_profile(conn, profile))
+
+    work, home = ({"profile_id": str(tmp_path / name)} for name in ("work", "home"))
+    # Its own profile, by name, as the one it's in, or left out.
+    for profile in ("work", " work ", "current", "", None):
+        assert asked(profile, native_http_principal=work) == profile
+    # Another one, or a ticket that names no home it could match.
+    for profile, principal in (("home", work), ("work", home), ("current", home), ("work", {}), ("work", None)):
+        with pytest.raises(api.local_live.HTTPException) as refused:
+            asked(profile, native_http_principal=principal)
+        assert refused.value.status_code == 403
+        assert refused.value.detail == api.core.CONDUIT_PROFILE_TICKET_REASON
+    # The dashboard's owner names any.
+    for profile in ("home", "work", "current", None):
+        assert asked(profile) == profile
+
+
+def test_a_native_ticket_profile_scope_applies_to_websocket_routes(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(api.core, "_profile_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: str(tmp_path / "work"))
+    monkeypatch.setattr(api.terminals, "_why_not", lambda profile: (403, f"reached {profile}"))
+    with client.websocket_connect(f"{BASE}/terminals/socket?profile=home") as ws:
+        refused = ws.receive()
+    assert refused["type"] == "websocket.close"
+    assert refused["code"] == api.terminals.CLOSE_REFUSED
+    assert api.core.CONDUIT_PROFILE_TICKET_REASON in refused["reason"]
+    with client.websocket_connect(f"{BASE}/terminals/socket?profile=work") as ws:
+        reached = ws.receive()
+    assert reached["reason"] == "reached work"
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: None)
+    with client.websocket_connect(f"{BASE}/terminals/socket?profile=home") as ws:
+        owner = ws.receive()
+    assert owner["reason"] == "reached home"
 
 
 def test_dashboard_profiles_is_a_capability():
