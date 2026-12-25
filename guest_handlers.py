@@ -569,7 +569,7 @@ def on_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", 
             ledger.reopen_prompt(turn.id, prompt["prompt"])
             return refused(request, "not_yours")
         guest_turns.answer_approval(*endpoint, turn.run_id, "deny" if choice == "deny" else "once",
-                                    prompt["prompt"])
+                                    prompt["prompt"], loop.approval_generation(turn.id, prompt["prompt"]))
     except guest_turns.GuestTurnError as exc:
         if exc.code != "prompt_closed":
             ledger.reopen_prompt(turn.id, prompt["prompt"])  # Hermes never heard it: it can be answered again

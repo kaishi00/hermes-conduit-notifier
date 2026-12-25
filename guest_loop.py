@@ -111,8 +111,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import (guest_chats, guest_files, guest_handlers, guest_lane, guest_ledger, guest_protocol, guest_records,
-               guest_stream, guest_turns, room_envelope, room_links, room_mailbox)
+from . import (guest_admissions, guest_chats, guest_files, guest_handlers, guest_lane, guest_ledger, guest_protocol,
+               guest_records, guest_stream, guest_turns, room_envelope, room_links, room_mailbox)
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +125,12 @@ MAX_FILE_WINDOWS = 8
 BATCH_INTERVAL_S = 0.25
 # How long a finished turn waits for its pump to send the close before the ledger is ended without it.
 CLOSE_GRACE_S = 300.0
+# How long a guest's message waits for the turn already running in its chat, and how often it looks.
+QUEUE_WAIT_S = 600.0
+QUEUE_POLL_S = 0.5
+# Behind a turn a restart cut off, only this long: a guest's own is settled at once (``_settle_lost_runs``), and the
+# owner's waits for the owner's Retry or Discard.
+LOST_WAIT_S = 10.0
 IDLE_S = 2
 # How long ``stop`` waits for the reader to let go (a long-poll read may hold it longer).
 STOP_JOIN_S = 1.0
@@ -228,6 +234,8 @@ class _Stop:
     def __init__(self) -> None:
         self.original: Optional[guest_records.Guest] = None
         self.run_id: Optional[str] = None
+        # Each approval's ``execution_generation`` (Hermes' session authority), which its answer names.
+        self.generations: dict[str, int] = {}
         self.asked = threading.Event()
         self.stop_run: Optional[Callable[[], Optional[bool]]] = None
         # The worker's let_go, once it runs: a revoke whose run stop Hermes didn't confirm silences
@@ -288,6 +296,7 @@ class GuestLoop:
         self._lease: Any = None
         self._lease_gen = 0
         self._recovered = False
+        self._recover_misses = 0
         # When this lease's last invite sweep ran (None: not yet).
         self._swept_at: Optional[float] = None
         # The reader thread's stop; each start() gets a fresh one, so a reader
@@ -464,7 +473,10 @@ class GuestLoop:
             self.sweep_invite_senders()
         self.files.sweep_if_due()
         handled = 0
-        read = self.lane.read_once(wait)
+        # A turn a restart cut off keeps its chat busy until it ends here, and a gateway still starting
+        # can't end it yet: look again soon, then less often, not a whole long read later.
+        self._recover_misses = 0 if self._recovered else min(self._recover_misses + 1, 8)
+        read = self.lane.read_once(wait if self._recovered else min(wait, 2 ** (self._recover_misses - 1)))
         for index, (peer, opened) in enumerate(read):
             if not self.holding():
                 # stop() came, or the lease went, while the read was out: nothing more starts here.
@@ -598,6 +610,12 @@ class GuestLoop:
             if not stop or stop.asked.is_set() or not turn.run_id or stop.run_id != turn.run_id:
                 return None
             return stop.original
+
+    def approval_generation(self, turn_id: str, request_id: str) -> Optional[int]:
+        """The run generation Hermes asked this approval in, None when it named none."""
+        with self._lock:
+            stop = self._stops.get(turn_id)
+            return stop.generations.get(request_id) if stop else None
 
     def still_theirs(self, guest: guest_records.Guest, turn_id: str) -> bool:
         """Whether a turn may run on: its ledger row still running or waiting,
@@ -864,7 +882,7 @@ class GuestLoop:
             logger.info("Guest lane ended %d turns a restart left running as lost", len(orphans))
 
     def _end_lost(self, turn: guest_ledger.Turn) -> None:
-        if turn.run_id and not self._stop_run(turn):
+        if not self._settle_lost_runs(turn) or (turn.run_id and not self._stop_run(turn)):
             # Its run may still be going on Hermes': the row stays live, so the hooks keep the
             # guest's rules on it, and the next pass tries again.
             raise guest_turns.GuestTurnError("run_still_going")
@@ -886,6 +904,24 @@ class GuestLoop:
         # Its last_n, the n its guest.failed takes, comes after every batch kept, in the same write.
         self.ledger.end_lost(turn.id)
 
+    def _settle_lost_runs(self, turn: guest_ledger.Turn) -> bool:
+        """Gives up the guests' own messages a gateway restart cut off in the
+        turn's chat: Hermes never runs one again, but holds every later message
+        behind it until someone says so, and a guest has no Hermes to say it
+        from. Their turn ends lost, with its Retry. The owner's own stays for
+        the owner. False while one still holds the chat."""
+        try:
+            guests = {turn.guest_id, *(guest.id for guest in self.records.all())}
+            lost = guest_admissions.lost_runs(self.profile_home(turn.profile), turn.chat_id, guests)
+        except (guest_records.GuestRecordError, OSError) as exc:
+            logger.info("Guest's lost runs unread (%s)", type(exc).__name__)
+            return False
+        if not lost:
+            return True
+        from . import gateway_chats
+
+        return gateway_chats.discard_lost(turn.chat_id, turn.profile, lost)
+
     # --- Turns ---------------------------------------------------------------------
 
     def start_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
@@ -904,6 +940,38 @@ class GuestLoop:
             self._audiences[turn.id] = audience
             self._stops[turn.id] = stop
         self._pool.submit(turn.id, lambda: self._serve_turn(guest, peer, turn, endpoint, text, audience, stop))
+
+    def _wait_for_chat(self, turn: guest_ledger.Turn, stop: _Stop, still_granted: Callable[[], bool]) -> bool:
+        """Holds a guest's message until nothing runs or waits in its chat, up
+        to ``QUEUE_WAIT_S``: Hermes' API server reads the history as a message
+        arrives, so one given to it during the owner's turn shows the model the
+        owner's request still unanswered, and it may be carried out again in
+        the guest's turn. False when the chat stayed busy, the guest stopped
+        it or lost their access: nothing was sent. A Hermes with no queue to
+        read (``guest_admissions``) takes the message at once, as before."""
+        began = time.monotonic()
+        noted = settled = False
+        while True:
+            try:
+                waiting = guest_admissions.waiting(self.profile_home(turn.profile), turn.chat_id)
+            except (sqlite3.Error, OSError) as exc:
+                logger.info("Guest turn's chat queue unread (%s)", type(exc).__name__)
+                waiting = "running"  # a locked store: look again
+            if stop.asked.is_set():
+                return False
+            if not waiting:
+                return True
+            if waiting == "lost" and not settled:
+                settled = True
+                if self._settle_lost_runs(turn):
+                    continue  # a guest's own: the chat goes on at once
+            if not noted:
+                noted = True
+                logger.info("A guest's message waits for the turn running in its chat")
+            limit = LOST_WAIT_S if waiting == "lost" else QUEUE_WAIT_S
+            if time.monotonic() - began >= limit or not still_granted() or not self.holding():
+                return False
+            stop.asked.wait(QUEUE_POLL_S)
 
     def _serve_turn(self, guest: guest_records.Guest, peer: guest_lane.GuestPeer, turn: guest_ledger.Turn,
                     endpoint: tuple[str, str], message: Any, audience: Optional[_Audience] = None,
@@ -1087,11 +1155,15 @@ class GuestLoop:
             if not run_id or data.get("run_id") != run_id or not self.holding() or stop.asked.is_set():
                 let_go()
                 raise guest_turns.GuestTurnError("lost")
+            generation = data.get("execution_generation")
+            if type(generation) is int:
+                stop.generations[request_id] = generation
             # A grant answers only an approval Hermes itself offers Always for: never broader than Hermes.
             if (run_id is not None and _offers_always(data)
                     and ledger.is_allowed(guest.id, turn.profile, patterns)):
                 try:
-                    guest_turns.answer_approval(api_url, api_key, run_id, "once", request_id)
+                    guest_turns.answer_approval(api_url, api_key, run_id, "once", request_id,
+                                                stop.generations.get(request_id))
                 except guest_turns.GuestTurnError as exc:
                     logger.info("Guest's Always allow not answered (%s): the guest is asked", exc.code)
                     if exc.code == "prompt_closed":
@@ -1174,10 +1246,14 @@ class GuestLoop:
                             ledger.set_prompt_sha(turn.id, guest_turns.prompt_digest(message))
                         except _LEDGER_ERRORS as exc:
                             logger.info("A guest turn's message digest not kept (%s)", type(exc).__name__)
-                    if not still_granted():  # transcription may have waited through a grant change
+                    clear = self._wait_for_chat(turn, stop, still_granted)
+                    if not still_granted():  # transcription or the wait may have outlasted the grant
                         raise guest_turns.GuestTurnError("lost")
-                    result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
-                                                  author=author, on_item=on_item, on_event=on_event)
+                    if clear:
+                        result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
+                                                      author=author, on_item=on_item, on_event=on_event)
+                    else:
+                        result = guest_turns.TurnResult(text="", failed="busy")
                 except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end
                     logger.warning("Guest turn's run raised (%s)", type(exc).__name__)
                     result = guest_turns.TurnResult(text="", failed="turn_failed")
