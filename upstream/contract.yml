@@ -704,6 +704,8 @@ notes:
     submission_ids for a batch), which gateway.session_display puts there and
     agent.turn_context._stage_turn_user_message keeps on the live row, says when the user pasted one.
     A steer's row (agent.prompt_builder.steer_user_row) names no sender, so only its words count.
+    The files Hermes puts after a message (agent.context_references) are measured by the length in
+    each one's first line, counted with agent.model_metadata.estimate_tokens_rough as Hermes does.
     upstream/test_work_memory_provider.py runs Hermes' own turn code and manager against it.
   a compaction's kept rows: >-
     A context engine's compress() returns the rows it keeps and Hermes writes each dict as it came
@@ -1050,6 +1052,7 @@ imports:
     optional: ["is_core_memory_provider"]
   agent.model_metadata:
     required: ["get_model_context_length"]
+    optional: ["estimate_tokens_rough"]
   agent.oneshot:
     optional: ["run_oneshot"]
   agent.prompt_builder:
