@@ -535,6 +535,7 @@ jobs:
           path: .feature-map
           sparse-checkout: |
             docs/FEATURE_MAP.md
+            docs/guides
             scripts/affected-features.py
             scripts/check-feature-map.py
           sparse-checkout-cone-mode: false
@@ -889,6 +890,20 @@ jobs:
               (hermes-conduit-desktop) needs the change; CI checks that it
               answers. A Not needed whose reason doesn't hold, for a tool,
               route or push the desktop app reads too, is a minor finding.
+            - Discovery: a PR that adds something people can do, or changes how
+              they start it, says in its Discovery section None and why, or
+              Hint, Showcase or Guided and the guide that covers it
+              (hermes-conduit's docs/guides/<id>.json, with the benefit, where people meet it,
+              what it needs, the setup and the first success). Each of these
+              is a minor finding: such a PR with no answer; None for
+              something people won't come across, or can't use before setting
+              it up; a guide that calls available what the code doesn't have;
+              a Guided one that repeats steps already done, changes a setting
+              or spends money without asking, or puts its demo in the chat's
+              history. Name what's missing and the lightest level that would
+              do. Fixes, refactors, internal work, CI, docs and a feature
+              whose guide still holds need nothing: never ask one of those
+              for a guide or a tutorial.
 
             If you find no issues, say so explicitly. Don't summarize what you did
             or describe your process. Output only the review.
