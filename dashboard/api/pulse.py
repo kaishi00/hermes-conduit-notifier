@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import tempfile
 from pathlib import Path
 from typing import Any, Dict
@@ -50,7 +51,8 @@ def _pulse_call(action: Any, reads_only: bool = False) -> Any:
 
 
 def _acted(action: Any, control: Any, store: Any, home: Any) -> Any:
-    with store.one_connection():
+    # An older store loaded before the plugin was replaced has no one_connection().
+    with getattr(store, "one_connection", contextlib.nullcontext)():
         return action(control, store, home)
 
 
