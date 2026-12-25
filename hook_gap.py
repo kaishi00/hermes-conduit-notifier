@@ -13,7 +13,7 @@ come back (the plugin was turned off, or failed to load), ``refuse`` answers
 for a tool call: a guest's doesn't run.
 
 Unlike the plugin's other guards this one isn't taken off when the plugin
-unloads: that is when it's needed. A later load puts its own in its place.
+unloads: that is when it's needed. One serves every load in the process.
 
 ``kept`` holds what a reload must not forget, for every load of the plugin in
 this process: whose the running turns and helpers are.
@@ -29,6 +29,8 @@ import sys
 import types
 from typing import Any, Callable, Optional
 
+from . import on_duty
+
 logger = logging.getLogger(__name__)
 
 HOOKS = frozenset({"pre_tool_call", "pre_llm_call", "pre_approval_request", "transform_tool_result", "subagent_start",
@@ -39,6 +41,7 @@ PLUGINS = "hermes_cli.plugins"
 _SHARED = "conduit_push_hook_gap"
 _HELD = "__conduit_held_hook__"
 _GUARD_FLAG = "__conduit_hook_gap__"
+ON_DUTY = "conduit_push_hook_gap_guards"
 # On a plugin manager that has loaded the plugin: its ``refuse``.
 _REFUSE = "_conduit_hook_gap_refuse"
 
@@ -87,26 +90,22 @@ def _asked_late(manager: Any, hook_name: str, kwargs: dict[str, Any]) -> list[An
     return results
 
 
-def _own(owner: Any, name: str) -> Any:
-    own = getattr(owner, name, None)
-    while callable(own) and getattr(own, _GUARD_FLAG, False):
-        own = getattr(own, "__wrapped__", None)
-    return own
-
-
 def install(ctx: Any, refuse: Callable[..., Any]) -> bool:
     """Watches the plugin manager loading this plugin. False when this Hermes'
     can't be: then a guest gets no turn in a chat the owner started (``watching``)."""
     manager = getattr(ctx, "_manager", None)
     try:
         owner = importlib.import_module(PLUGINS).PluginManager
-        invoke, has = _own(owner, "invoke_hook"), _own(owner, "has_hook")
-        if (not isinstance(manager, owner) or not callable(invoke) or not callable(has)
-                or not isinstance(manager._hooks, dict) or not callable(manager._discovery_lock.acquire)):
+        invoke, has = owner.invoke_hook, owner.has_hook
+        if (not isinstance(manager, owner) or not isinstance(manager._hooks, dict)
+                or not callable(manager._discovery_lock.acquire)):
             raise TypeError("another shape of plugin manager")
     except Exception as exc:  # noqa: BLE001 - not in Hermes' process, or an older Hermes
         logger.info("conduit_push: plugin reloads aren't watched on this Hermes (%s)", type(exc).__name__)
         return False
+    setattr(manager, _REFUSE, refuse)
+    if getattr(invoke, _GUARD_FLAG, False):
+        return True  # an earlier load's, which serves every load
 
     @functools.wraps(invoke)
     def invoke_hook(self: Any, hook_name: str, **kwargs: Any) -> list[Any]:
@@ -126,8 +125,7 @@ def install(ctx: Any, refuse: Callable[..., Any]) -> bool:
 
     for name, guard in (("invoke_hook", invoke_hook), ("has_hook", has_hook)):
         setattr(guard, _GUARD_FLAG, True)
-        setattr(owner, name, guard)
-    setattr(manager, _REFUSE, refuse)
+        on_duty.put_on(ON_DUTY, owner, name, guard)
     return True
 
 
@@ -144,11 +142,10 @@ def watching() -> bool:
 
 def uninstall(manager: Optional[Any] = None) -> None:
     """For tests: Hermes' own methods back, and ``manager`` no longer watched."""
-    owner: Optional[Any] = getattr(sys.modules.get(PLUGINS), "PluginManager", None)
-    if owner is not None:
-        for name in ("invoke_hook", "has_hook"):
-            own = _own(owner, name)
-            if callable(own):
-                setattr(owner, name, own)
+    owner = getattr(sys.modules.get(PLUGINS), "PluginManager", None)
+    for name in ("invoke_hook", "has_hook"):
+        guard = getattr(owner, name, None)
+        if getattr(guard, _GUARD_FLAG, False):
+            on_duty.hand_back(ON_DUTY, owner, name, guard.__wrapped__, guard)
     if manager is not None and hasattr(manager, _REFUSE):
         delattr(manager, _REFUSE)

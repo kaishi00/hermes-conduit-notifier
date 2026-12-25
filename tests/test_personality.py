@@ -214,7 +214,7 @@ def test_register_adds_the_hook():
     ctx = types.SimpleNamespace(profile_name="default", register_hook=lambda name, fn: hooks.setdefault(name, fn),
                                 register_cli_command=lambda **kwargs: None)
     plugin.register(ctx)
-    assert hooks["pre_llm_call"] is plugin._pre_llm_call
+    assert hooks["pre_llm_call"].__wrapped__ is plugin._pre_llm_call
 
 
 def test_hook_fires_on_a_voice_live_turn_with_string_content():

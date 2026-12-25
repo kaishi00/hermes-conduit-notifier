@@ -96,9 +96,10 @@ def test_other_hooks_and_a_manager_without_the_plugin_are_hermes_own(hermes):
     _load(hermes, lambda **kwargs: None)()
     assert other.invoke_hook("pre_tool_call") == [] and not other.has_hook("pre_tool_call")
     assert not hermes.has_hook("post_llm_call") and gap.watching()
-    # A second load wraps Hermes' own methods, not the first load's.
+    # A second load uses the guard that's there.
+    guard = type(hermes).invoke_hook
     _load(hermes, lambda **kwargs: None)()
-    assert not getattr(type(hermes).invoke_hook.__wrapped__, "__conduit_hook_gap__", False)
+    assert type(hermes).invoke_hook is guard and not getattr(guard.__wrapped__, "__conduit_hook_gap__", False)
     assert not gap.install(types.SimpleNamespace(), lambda **kwargs: None)
 
 

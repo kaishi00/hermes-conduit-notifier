@@ -666,8 +666,13 @@ def _owner_chat_turn(session_id: Any, turn_id: Any, home: Any = None) -> tuple[s
 
 def _in_owner_chat(kwargs: dict[str, Any]) -> bool:
     """Whether a call may be a guest's in a chat the owner started: then every
-    tool is checked. With no guest ledger, one stat."""
-    if not _guest_ledger_exists(get_hermes_home()):
+    tool is checked. With no guest ledger, one stat. With no Hermes home there
+    is none (_guest_sandbox), and no guest's turn starts (_guest_may_start)."""
+    try:
+        home = get_hermes_home()
+    except Exception:  # noqa: BLE001 — no home, no ledger to read
+        return False
+    if not _guest_ledger_exists(home):
         return False
     return (_guest_child_turn(_guest_ids(kwargs)) is not None
             or _owner_chat_turn(kwargs.get("session_id"), kwargs.get("turn_id")) is not None)
