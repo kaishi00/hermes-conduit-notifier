@@ -48,6 +48,8 @@ def _load(manager, rule, refuse=lambda **kwargs: {"action": "block", "message": 
     def load():
         assert gap.install(types.SimpleNamespace(_manager=manager), refuse)
         manager._hooks.setdefault("pre_tool_call", []).append(gap.held(rule))
+        manager._hooks.setdefault("pre_llm_call", []).append(gap.held(lambda **kwargs: None))
+        manager._hooks.setdefault("pre_approval_request", []).append(gap.held(lambda **kwargs: None))
     return load
 
 
@@ -75,6 +77,7 @@ def test_a_plugin_that_doesnt_come_back_leaves_its_refusal(hermes, monkeypatch):
     _load(hermes, lambda **kwargs: None)()
     hermes.reload(lambda: None)
     assert hermes.invoke_hook("pre_tool_call", tool_name="a") == [{"action": "block", "message": "gone"}]
+    assert not gap.watching()  # so no guest's message is taken into the owner's chats
     assert hermes.invoke_hook("pre_llm_call") == [] and hermes.invoke_hook("post_tool_call") == []
     # A reload that hangs isn't waited for forever.
     stuck, go = threading.Event(), threading.Event()

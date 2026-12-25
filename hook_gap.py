@@ -130,12 +130,18 @@ def install(ctx: Any, refuse: Callable[..., Any]) -> bool:
 
 
 def watching() -> bool:
-    """Whether this profile's plugin manager is watched."""
+    """Whether this profile's plugin manager is watched, and has the plugin's
+    rules to ask now (waiting out a reload): a plugin turned off has none."""
     try:
         plugins = importlib.import_module(PLUGINS)
         manager = plugins.get_plugin_manager()
-        return (getattr(manager, _REFUSE, None) is not None
-                and getattr(plugins.PluginManager.invoke_hook, _GUARD_FLAG, False))
+        if getattr(manager, _REFUSE, None) is None \
+                or not getattr(plugins.PluginManager.invoke_hook, _GUARD_FLAG, False):
+            return False
+        if manager._discovery_lock.acquire(timeout=WAIT_S):
+            manager._discovery_lock.release()
+        return all(any(getattr(callback, _HELD, False) for callback in tuple(manager._hooks.get(name) or ()))
+                   for name in ("pre_tool_call", "pre_llm_call", "pre_approval_request"))
     except Exception:  # noqa: BLE001 - can't tell: not held
         return False
 

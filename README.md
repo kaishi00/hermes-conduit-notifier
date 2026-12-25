@@ -7103,7 +7103,9 @@ the same chat keep every tool. An approval in a guest's turn is put to that
 guest and never to you, even while you have the chat open. What you allowed
 "for this chat" doesn't count as their yes: they're asked. While approvals are
 off in a chat, a guest's message there runs nothing that could need one. What
-a guest's background job finds is held to their limits too. If Conduit can't
+a guest's background job finds is held to their limits too, even if you've
+written since, and yours keeps your tools. When it can't be told who started a
+job, it's held to the limits of the guest who last wrote there. If Conduit can't
 tell whose message is running, or the guest has been revoked, no tool runs.
 These limits hold while Hermes reloads its plugins too: a guest's tool call
 waits for the reload, and is refused if Conduit's plugin doesn't come back.

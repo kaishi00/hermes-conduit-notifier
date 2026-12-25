@@ -46,6 +46,8 @@ RUN_PREFIX = "host_"
 # message before the bot sees it, with the owner's access and past every tool rule. In what a guest sends, a word
 # joiner (invisible) after its ``@`` keeps it words; the saved message stays as written (``api_text``).
 _REFERENCE = re.compile(r"@(?=[A-Za-z][\w-]*:|(?:diff|staged)\b)")
+# What ``guest_files.turn_message`` starts a file's line with.
+_FILE_LINE = "@file:"
 # How long an approval may wait for its own turn's run to be known (its first event is on its way).
 BIND_WAIT_S = 10.0
 _ASK_POLL_S = 0.25
@@ -111,18 +113,20 @@ class Desk:
                 return "deny"
             self.sink("approval.request", {**data, "run_id": self.run_id})
             with self._cond:
-                while request_id not in self._answers:
-                    if self._over or stopped() or time.monotonic() >= deadline:
-                        return "deny"
+                while True:
+                    if stopped() or self._over or time.monotonic() >= deadline:
+                        return "deny"  # an answer that came with the turn's end or after the time is up isn't one
+                    if request_id in self._answers:
+                        return self._answers[request_id]
                     self._cond.wait(_ASK_POLL_S)
                     beat()
-                return self._answers.pop(request_id)
         except Exception as exc:  # noqa: BLE001 - whatever went wrong, nobody said yes
             logger.info("A guest wasn't asked for an approval (%s): denied", getattr(exc, "code", type(exc).__name__))
             return "deny"
         finally:
             with self._cond:
                 self._open.discard(request_id)
+                self._answers.pop(request_id, None)
 
 
 def _desks() -> Optional[dict]:
@@ -275,6 +279,10 @@ class _Relay:
             self.desk.bind(data.get("run_id"))
         return over is True or name == "done"
 
+    def keepalive(self) -> None:
+        """The run is quiet: whoever reads it may still have gone."""
+        self.desk.sink("keepalive", {})
+
 
 def run_api(turn_id: str, endpoint: tuple[str, str], chat_id: str, message: Any, author: dict,
             sink: Callable[[str, dict], Any], deadline: float, clock: Callable[[], float] = time.monotonic
@@ -308,9 +316,10 @@ def _call(chats: Any, view: Any, method: str, params: dict) -> dict:
 
 def _hooks_hold(chat_id: str) -> bool:
     """Whether the chat's turns run in this process, where the plugin's hooks
-    are, and stay asked through a plugin reload (hook_gap). A safe-mode chat, one that ignores the profile's config and a managed
-    worker's run elsewhere without them, and a chat on a messaging app has
-    other people in it: a guest can't write in those."""
+    are, and stay asked through a plugin reload (hook_gap). A safe-mode chat,
+    one that ignores the profile's config and a managed worker's run elsewhere
+    without them, and a chat on a messaging app has other people in it: a guest
+    can't write in those, or in any while the plugin is turned off."""
     found = gateway_chats.authority_session(chat_id)
     if found is None:
         return False
@@ -330,11 +339,23 @@ def _hooks_hold(chat_id: str) -> bool:
         return False
 
 
-def _staged(chat_id: str, parts: list, turn_id: str) -> tuple[str, list[dict], list[Path]]:
-    """A message's text, and its pictures as files in Hermes' own staging folder."""
+def _model_text(message: str) -> str:
+    """The message as the bot reads it: the lane's own file lines, which come
+    before the guest's words (guest_files.turn_message), as plain paths, and
+    every reference in those words kept words."""
+    lines = message.split("\n")
+    own = 0
+    while own < len(lines) and lines[own].startswith(_FILE_LINE):
+        own += 1
+    return "\n".join([*("Attached file: " + line[len(_FILE_LINE):] for line in lines[:own]),
+                      _REFERENCE.sub("@\u2060", "\n".join(lines[own:]))])
+
+
+def _staged(chat_id: str, parts: list, files: list[Path]) -> tuple[str, list[dict]]:
+    """A message's text, and its pictures as files in Hermes' own staging
+    folder, each added to ``files`` before it's written."""
     text = "\n".join(part["text"] for part in parts if part.get("type") == "text")
     found = gateway_chats.authority_session(chat_id)
-    files: list[Path] = []
     attached = []
     with gateway_chats.authority_scope(found[1]) if found else contextlib.nullcontext():
         from gateway.platforms.base import get_image_cache_dir
@@ -345,12 +366,13 @@ def _staged(chat_id: str, parts: list, turn_id: str) -> tuple[str, list[dict], l
         head, _, data = part["image_url"]["url"].partition(",")
         mime = head.removeprefix("data:").removesuffix(";base64")
         path = folder / f"guest-{uuid.uuid4().hex}-{index}{_IMAGE_SUFFIX[mime]}"
+        picture = base64.b64decode(data)
+        files.append(path)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "wb") as handle:
-            handle.write(base64.b64decode(data))
-        files.append(path)
+            handle.write(picture)
         attached.append({"path": str(path), "mime": mime})
-    return text, attached, files
+    return text, attached
 
 
 def run_host(turn_id: str, home: Any, profile: str, chat_id: str, message: Any, author: dict,
@@ -363,8 +385,9 @@ def run_host(turn_id: str, home: Any, profile: str, chat_id: str, message: Any, 
         return "api_server_off"
     view = _View()
     staged: list[Path] = []
+    request = guest_admissions.GUEST_REQUEST + turn_id
     run: Optional[tuple[str, str]] = None
-    settled = False
+    sent = settled = False
     with opened(turn_id, sink) as desk:
         if find(turn_id) is not desk:
             return "turn_failed"
@@ -378,11 +401,11 @@ def run_host(turn_id: str, home: Any, profile: str, chat_id: str, message: Any, 
                 return "turn_failed"
             attached: list[dict] = []
             if isinstance(message, list):
-                message, attached, staged = _staged(chat, message, turn_id)
-            request = guest_admissions.GUEST_REQUEST + turn_id
+                message, attached = _staged(chat, message, staged)
+            sent = True
             answered = _call(chats, view, "prompt.submit", {
                 "session_id": chat, "profile": profile, "text": message, "submission_id": request,
-                "api_text": _REFERENCE.sub("@\u2060", message),
+                "api_text": _model_text(message),
                 "turn_author": {"id": author["id"], "name": author["name"]},
                 **({"attachments": attached} if attached else {})})
             row = guest_admissions.admission(home, request)  # what Hermes kept, whatever the answer said
@@ -404,8 +427,13 @@ def run_host(turn_id: str, home: Any, profile: str, chat_id: str, message: Any, 
         except guest_turns.GuestTurnError as exc:  # the lane let the turn go
             return exc.code
         finally:
-            if run is not None and not settled:
-                cancel(home, profile, *run)
+            if sent and not settled:
+                if run is None:  # Hermes may have kept it all the same
+                    with contextlib.suppress(Exception):
+                        row = guest_admissions.admission(home, request)
+                        run = (row["id"], row["chat"]) if row else None
+                if run is not None:
+                    cancel(home, profile, *run)
             gateway_chats.release(view)
             for path in staged:
                 with contextlib.suppress(OSError):
@@ -521,14 +549,22 @@ def run_turn(turn: Any, home: Any, endpoint: tuple[str, str], message: Any, *, a
         return plain()
     host = not guest_admissions.made_by_api(home, turn.chat_id)
     said = guest_turns._Turn(on_item, clock, on_event)
+    sessions = [turn.chat_id]  # where its rows are: a compaction moves the turn to a new one
+
+    def heard(name: str, data: dict) -> bool:
+        session = data.get("session_id")
+        if isinstance(session, str) and session and session not in sessions:
+            sessions.append(session)
+        return said.event(name, data)
+
     if _desks() is not None:
         deadline = clock() + timeout_s
-        code = (run_host(turn.id, home, turn.profile, turn.chat_id, message, author, said.event, deadline, clock) if host
-                else run_api(turn.id, endpoint, turn.chat_id, message, author, said.event, deadline, clock))
+        code = (run_host(turn.id, home, turn.profile, turn.chat_id, message, author, heard, deadline, clock) if host
+                else run_api(turn.id, endpoint, turn.chat_id, message, author, heard, deadline, clock))
     elif remote is not None:
         try:
             code = remote.run({"turn": turn.id, "bot": turn.profile, "chat": turn.chat_id, "message": message,
-                               "author": author, "host": host, "timeout": timeout_s}, said.event)
+                               "author": author, "host": host, "timeout": timeout_s}, heard)
         except NotReached:
             if not host:
                 return plain()  # talks as before; what needs an approval is denied (settle_with_guest)
@@ -541,8 +577,11 @@ def run_turn(turn: Any, home: Any, endpoint: tuple[str, str], message: Any, *, a
     result = said.result()
     if host and not result.failed:
         try:
-            result.messages = guest_turns.own_rows(*endpoint, turn.chat_id, since=turn.started_at,
-                                                   prompt_sha=guest_turns.prompt_digest(message))
+            prompt = guest_turns.prompt_digest(message)
+            for session in reversed(sessions):
+                result.messages = guest_turns.own_rows(*endpoint, session, since=turn.started_at, prompt_sha=prompt)
+                if result.messages:
+                    break
         except (guest_turns.GuestTurnError, ValueError, OSError) as exc:
             logger.info("A guest turn's rows unread for its files and cards (%s)", getattr(exc, "code", type(exc).__name__))
     logger.info("Guest turn %s, %d items, %d chars", result.failed or "done", said.items, len(result.text))

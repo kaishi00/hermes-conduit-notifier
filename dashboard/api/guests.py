@@ -122,7 +122,11 @@ class _OnGateway:
             answer = core._chats_gateway_opener.open(request, timeout=turns.FRAME_TIMEOUT_S)
         except urllib.error.HTTPError as exc:
             exc.close()
-            raise desk.NotReached(str(exc.code)) from None
+            if exc.code in (404, 405):  # a gateway whose plugin is older: it has no such route
+                raise desk.NotReached(str(exc.code)) from None
+            # It answered, and said no: that turn mustn't be sent another way.
+            logger.info("Conduit: the gateway refused a guest's turn (%s)", exc.code)
+            return "turn_failed"
         except ConnectionRefusedError as exc:
             raise desk.NotReached("refused") from exc
         except OSError as exc:
@@ -541,14 +545,13 @@ async def post_guest_lost_turns(request: Request, response: Response) -> Any:
 GUEST_TURN_MAX_BYTES = 96 * 1024 * 1024
 _TURN_KEEPALIVE_S = 5.0
 _BOT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-_TURN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
 def _turn_fields(body: Any, *names: str) -> tuple:
     fields = _object(body)
     values = tuple(fields.get(name) for name in names)
     if not all(isinstance(value, str) and 0 < len(value) <= 256 for value in values) \
-            or not _TURN_ID.fullmatch(fields.get("turn") or "") \
+            or not _module("guest_protocol").TURN_ID.match(fields.get("turn") or "") \
             or ("bot" in names and not _BOT.fullmatch(fields["bot"])):
         raise _Refused("invalid", ", ".join(names) + " are needed")
     return values

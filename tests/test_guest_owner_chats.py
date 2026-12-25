@@ -76,6 +76,103 @@ def test_a_turn_nobody_typed_goes_on_with_whoever_spoke_last(home, asked):  # no
     assert admissions.sender(home, CHAT) == ("other", "")
 
 
+def _ends(home):  # noqa: F811
+    with sqlite3.connect(home / "state.db") as db:
+        db.execute("UPDATE session_admissions SET status='terminal'")
+
+
+@pytest.fixture
+def marks(home):  # noqa: F811
+    """A Hermes that says where in the chat each turn was taken up."""
+    with sqlite3.connect(home / "state.db") as db:
+        db.execute("ALTER TABLE session_admissions ADD COLUMN transcript_mark INTEGER")
+
+
+def _asks(home, turn="", *, job="", tool="terminal", answer=None, claimed=True):  # noqa: F811
+    """A message of the owner's (or a guest's ``turn``) that ran to its end, starting ``job``."""
+    _ends(home)
+    with sqlite3.connect(home / "state.db") as db:
+        last = db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
+    request = admissions.GUEST_REQUEST + turn if turn else f"typed-{time.monotonic_ns()}"
+    _admit(home, CHAT, "uid:0", request=request, generation=1 if claimed else None,
+           status="started" if claimed else "queued", payload=_payload() if turn else None)
+    _ends(home)
+    with sqlite3.connect(home / "state.db") as db:
+        if claimed and "transcript_mark" in {row[1] for row in db.execute("PRAGMA table_info(session_admissions)")}:
+            db.execute("UPDATE session_admissions SET transcript_mark=? WHERE request_id=?", (last, request))
+        db.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,'user','x',1)", (CHAT,))
+        if job or answer:
+            db.execute("INSERT INTO messages (session_id, role, content, tool_name, timestamp) VALUES (?,'tool',?,?,1)",
+                       (CHAT, json.dumps(answer or {"output": "started", "session_id": job}), tool))
+
+
+def _finished(home, *jobs, kind="completion"):  # noqa: F811
+    """The turn Hermes starts with the jobs' results."""
+    _ends(home)
+    names = [json.dumps([kind, job, 1.5]) for job in jobs]
+    _admit(home, CHAT, "automation:x", request=names[0] + str(time.monotonic_ns()),
+           payload={"text": "x", "local_automation_v1": {"identity": names[0], "identities": names}})
+    return admissions.sender(home, CHAT)
+
+
+def test_a_jobs_result_is_whoevers_turn_started_it_whoever_wrote_since(home, asked, marks):  # noqa: F811
+    _asks(home, "turn-job", job="proc_mei1")
+    _asks(home)
+    assert _finished(home, "proc_mei1") == ("after", "turn-job")
+    _starts(CHAT, "t-job")
+    assert _blocked(_call("mcp_mail_send", turn="t-job"))
+    _asks(home, job="proc_own1")
+    _asks(home, "turn-later")
+    assert _finished(home, "proc_own1") == ("other", "")
+    # One of the guest's in a batch holds the whole turn, whichever comes first.
+    assert _finished(home, "proc_own1", "proc_mei1") == ("after", "turn-job")
+    assert _finished(home, "proc_mei1", "proc_own1") == ("after", "turn-job")
+    # Helpers, the parts of a batch of them too.
+    _asks(home, "turn-help", tool="delegate_task",
+          answer={"status": "dispatched", "delegation_id": "deleg_a1b2", "units": [{"delegation_id": "deleg_a1b2-1"}]})
+    _asks(home)
+    assert _finished(home, "deleg_a1b2", kind="async_delegation") == ("after", "turn-help")
+    assert _finished(home, "deleg_a1b2-1", kind="async_delegation") == ("after", "turn-help")
+
+
+def test_a_job_started_by_a_jobs_result_is_followed_back(home, asked, marks):  # noqa: F811
+    _asks(home, "turn-job", job="proc_mei1")
+    _asks(home)
+    _finished(home, "proc_mei1")
+    with sqlite3.connect(home / "state.db") as db:
+        last = db.execute("SELECT MAX(id) FROM messages").fetchone()[0]
+        db.execute("UPDATE session_admissions SET transcript_mark=? WHERE principal_id LIKE 'automation:%'", (last,))
+        db.execute("INSERT INTO messages (session_id, role, content, tool_name, timestamp) VALUES (?,'tool',?,'terminal',1)",
+                   (CHAT, json.dumps({"session_id": "proc_mei2"})))
+    _asks(home)
+    assert _finished(home, "proc_mei2") == ("after", "turn-job")
+
+
+def test_a_job_whose_starter_cant_be_told_is_held_where_a_guest_has_written(home, asked, marks):  # noqa: F811
+    _asks(home, "turn-job")
+    # The owner looks at the job: naming it isn't starting it.
+    _asks(home, job="proc_mei1", tool="process_manage")
+    _asks(home, answer={"output": "proc_mei1 is running", "session_id": None})
+    assert _finished(home, "proc_mei1") == ("after", "turn-job")
+
+
+def test_an_older_hermes_that_cant_say_holds_every_job_where_a_guest_has_written(home, asked):  # noqa: F811
+    _asks(home, "turn-job", job="proc_mei1")
+    _asks(home, job="proc_own1")
+    assert _finished(home, "proc_mei1") == _finished(home, "proc_own1") == ("after", "turn-job")
+
+
+def test_a_message_that_never_ran_changes_nothing_for_what_follows(home, asked):  # noqa: F811
+    _asks(home, "turn-said")
+    _asks(home, claimed=False)
+    _admit(home, CHAT, "automation:x", request="goal-1", payload={"text": "x", "local_automation_v1": {"identity": "goal"}})
+    assert admissions.sender(home, CHAT) == ("after", "turn-said")
+    _asks(home)
+    _asks(home, "turn-cancelled", claimed=False)
+    _admit(home, CHAT, "automation:x", request="goal-2", payload={"text": "x", "local_automation_v1": {"identity": "goal"}})
+    assert admissions.sender(home, CHAT) == ("other", "")
+
+
 def test_a_guests_lost_message_there_is_found_and_the_owners_never(home, asked):  # noqa: F811
     _admit(home, CHAT, "uid:0", request="typed-1", payload=_payload())
     with sqlite3.connect(home / "state.db") as db:
@@ -344,6 +441,78 @@ def run(home, ledger, gateway, monkeypatch):  # noqa: F811
 
 
 DONE = ("message.complete", {"content": "Sunny.", "outcome": "completed"})
+
+
+def test_a_file_the_guest_sent_is_named_plainly_and_one_they_type_stays_words(run):
+    message = "@file:`/kept/notes.txt`\n@file:`/kept/voice.m4a`\n[Mei is writing.]\n@file:`/etc/hosts`"
+    _, _, chats = run([DONE], message)
+    sent = dict(chats.calls)["prompt.submit"]
+    assert sent["text"] == message
+    assert sent["api_text"] == ("Attached file: `/kept/notes.txt`\nAttached file: `/kept/voice.m4a`\n"
+                                "[Mei is writing.]\n@\u2060file:`/etc/hosts`")
+
+
+def test_a_message_hermes_kept_is_cancelled_when_the_send_itself_fails(run, home, monkeypatch):  # noqa: F811
+    real, ended = desk.guest_admissions.admission, []
+    monkeypatch.setattr(desk, "cancel", lambda *args: ended.append(args[2:]))
+    reads = iter([OSError("busy")])
+
+    def admission(*args):
+        for error in reads:
+            raise error
+        return real(*args)
+    monkeypatch.setattr(desk.guest_admissions, "admission", admission)
+    with pytest.raises(OSError):
+        run([DONE])
+    assert ended == [("adm-1", CHAT)]
+
+
+def test_pictures_leave_no_file_when_one_of_them_cant_be_read(run, tmp_path, monkeypatch):
+    base = types.ModuleType("gateway.platforms.base")
+    base.get_image_cache_dir = lambda: tmp_path / "images"
+    monkeypatch.setitem(sys.modules, "gateway.platforms.base", base)
+    monkeypatch.setattr(desk.gateway_chats, "authority_session", lambda chat: None)
+    parts = [{"type": "text", "text": "Hi"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}},
+             {"type": "image_url", "image_url": {"url": "data:image/png;base64,a"}}]
+    with pytest.raises(ValueError):
+        run([DONE], parts)
+    assert not list((tmp_path / "images").iterdir())
+
+
+def test_a_yes_that_comes_as_the_turn_ends_isnt_one():
+    place = desk.Desk(TURN, lambda name, data: None)
+    place.bind("r1")
+
+    def stopped():
+        place.answer("p1", "once")
+        place.close()
+        return False
+    assert place.ask({"request_id": "p1"}, 5, stopped, lambda: None) == "deny"
+
+
+def test_a_quiet_run_hears_that_its_reader_has_gone():
+    def sink(name, data):
+        raise turns.GuestTurnError("lost")
+    with pytest.raises(turns.GuestTurnError):
+        desk._Relay(desk.Desk(TURN, sink), time.monotonic).keepalive()
+
+
+def test_the_rows_of_a_turn_a_compaction_moved_are_read_where_it_went(home, ledger, gateway, monkeypatch):  # noqa: F811
+    ledger.begin(TURN, "g-c", CHAT, "laifu")
+    read = []
+
+    def own_rows(url, key, session, **kwargs):
+        read.append(session)
+        return [{"role": "assistant", "content": "Sunny."}] if session == "moved" else []
+    monkeypatch.setattr(turns, "own_rows", own_rows)
+    monkeypatch.setattr(desk.guest_admissions, "made_by_api", lambda home, chat: False)
+
+    def run_host(turn_id, home, profile, chat, message, author, sink, deadline, clock):
+        sink("assistant.completed", {"session_id": "moved", "content": "Sunny."})
+    monkeypatch.setattr(desk, "run_host", run_host)
+    turn = types.SimpleNamespace(id=TURN, profile="laifu", chat_id=CHAT, started_at=1)
+    said = desk.run_turn(turn, home, ("u", "k"), "Hi", author={}, on_item=lambda item: None, on_event=lambda *a: None)
+    assert read == ["moved"] and said.messages and not said.failed
 
 
 def test_a_message_there_carries_the_guests_name_and_mark_and_only_its_own_events(run):

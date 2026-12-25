@@ -91,6 +91,8 @@ watch_paths:
   # through sys.modules, which the scanner can't see; a rename there would fall back
   # to the default profile's settings for Predictions.
   - gateway/session_authorities.py
+  # guest_desk wraps SessionAuthority.register_approval in it, by name.
+  - gateway/session_authority.py
   # Hermes' legacy fallback that serves Conduit's host verbs (projects, profiles, MCP)
   # on the listener (test_conduits_host_verbs_answer_on_the_listener).
   - tui_gateway/ws_legacy_fallback.py
@@ -171,6 +173,13 @@ notes:
     is_session_yolo_enabled). A renamed one refuses the guest's tool or denies the approval; a hook that ran after
     the approval was shown stops the turn. upstream/test_guest_owner_chats_upstream.py holds all of it, with the
     lane in the gateway and in a standalone dashboard.
+  whose background job a turn brings back: >-
+    guest_admissions.sender follows a turn nobody typed to whoever started its job: the job ids in the admission's
+    local_automation_v1 / native_text_v1.automation identity and identities ([kind, id, incarnation], ids proc_* and
+    deleg_*), the terminal or delegate_task answer in messages that handed the id out (session_id, delegation_id,
+    units[].delegation_id), and session_admissions.transcript_mark, the newest message when a turn was taken up.
+    Without any of them the job counts as the last guest's who wrote in the chat, so an owner's own job loses tools
+    there but a guest's never gains any. upstream/test_guest_owner_chats_upstream.py runs both.
   hooks during a plugin reload: >-
     PluginManager.discover_and_load(force) empties _hooks and loads every plugin again, and invoke_hook in between
     finds no pre_tool_call and lets the call run. hook_gap wraps PluginManager.invoke_hook and has_hook for the hooks
@@ -967,6 +976,12 @@ moved_modules:
 # A listed test xfails while it fails with this signature, and fails when it
 # passes (upstream fixed it: review the workaround) or fails differently.
 known_failures:
+  - test: test_hermes_asks_a_plugins_rules_while_it_loads_again
+    signature: no rule to ask during a reload
+    issue: kaishi00/hermes-conduit-notifier#1982
+    upstream: hermes_cli/plugins.py PluginManager.discover_and_load(force) empties _hooks before the plugins register again, so a tool call in between is asked of nobody and runs
+    since: v1.1.1 (the oldest checked)
+    workaround: hook_gap.py waits for the reload and asks the plugin's rules then
   - test: test_a_gateway_turns_history_keeps_its_rows_display
     signature: rebuilt without its display kind
     issue: kaishi00/hermes-conduit-notifier#1959

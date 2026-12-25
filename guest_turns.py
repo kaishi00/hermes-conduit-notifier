@@ -667,7 +667,12 @@ def _stream(turn: _Turn, api_url: str, api_key: str, path: str, body: dict, dead
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             if line:
                 if line.startswith(":"):
-                    continue  # a keepalive
+                    if hasattr(turn, "keepalive"):
+                        try:
+                            turn.keepalive()
+                        except GuestTurnError as exc:
+                            return exc.code
+                    continue
                 key, _, value = line.partition(":")
                 value = value[1:] if value.startswith(" ") else value
                 if key == "event":

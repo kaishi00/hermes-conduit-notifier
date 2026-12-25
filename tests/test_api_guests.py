@@ -2,10 +2,12 @@
 Always allows, revoke and removing a device, chat authors, and the guest loop
 the dashboard starts."""
 import importlib.util
+import io
 import json
 import pathlib
 import sys
 import types
+import urllib.error
 
 import pytest
 from fastapi import FastAPI
@@ -948,9 +950,27 @@ def test_a_turns_answer_and_stop_are_the_owners_routes(turn_routes, monkeypatch)
     assert client.post(f"{BASE}/guests/turns/answer", json={**answer, "request": "p2"}).json() == {"taken": False}
     assert client.post(f"{BASE}/guests/turns/stop", json=stop).json() == {"stopped": True}
     assert client.post(f"{BASE}/guests/turns/stop", json={**stop, "bot": "../x"}).status_code == 400
+    assert client.post(f"{BASE}/guests/turns/stop", json={**stop, "turn": "../x-1234"}).status_code == 400
+    assert client.post(f"{BASE}/guests/turns/stop", json={**stop, "turn": "_-turn-1234"}).status_code == 200
     monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/some/profile")
     for path, body in (("run", spec), ("answer", answer), ("stop", stop)):
         assert client.post(f"{BASE}/guests/turns/{path}", json=body).status_code == 403
+
+
+@pytest.mark.parametrize("status,tried_elsewhere", [(404, True), (409, False), (403, False), (500, False)])
+def test_a_turn_the_gateway_refuses_isnt_sent_another_way(monkeypatch, status, tried_elsewhere):
+    desk = api.core._plugin_package_module("guest_desk")
+    remote = api.guests._OnGateway()
+    monkeypatch.setattr(remote, "_target", lambda: ("http://127.0.0.1:1/", {}))
+
+    def refuse(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, status, "no", {}, io.BytesIO(b""))
+    monkeypatch.setattr(api.core, "_chats_gateway_opener", types.SimpleNamespace(open=refuse))
+    if tried_elsewhere:
+        with pytest.raises(desk.NotReached):
+            remote.run({}, lambda name, data: None)
+    else:
+        assert remote.run({}, lambda name, data: None) == "turn_failed"
 
 
 def test_a_dashboards_lane_with_no_gateway_sends_nothing(monkeypatch):

@@ -16,6 +16,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -312,43 +314,92 @@ def test_overlapping_turns_each_keep_their_own_rules(host: Host, mei: Guest, cha
     host.socket(script)
 
 
-def test_a_background_job_a_guest_started_comes_back_under_their_rules(
-        host: Host, mei: Guest, chat: str, commands: None) -> None:
-    # Its result starts a turn nobody typed, and here the result asks for one of the owner's tools.
-    # Split, so the message that starts the job doesn't already read as that call.
-    job = json.dumps({"command": "sleep 3; echo 'CALL skills_list {} EN''D'", "background": True,
-                      "notify_on_complete": True, "notify": True})
+# Its result starts a turn nobody typed, and here the result asks for one of the owner's tools. Split, so the
+# message that starts the job doesn't already read as that call.
+JOB = "CALL terminal " + json.dumps({"command": "sleep 4; echo 'CALL skills_list {} EN''D'", "background": True,
+                                     "notify_on_complete": True, "notify": True}) + " END"
+
+
+@pytest.mark.parametrize("starter,since", [("guest", ""), ("guest", "owner"), ("owner", "guest")])
+def test_a_background_jobs_result_has_the_rules_of_whoever_started_it(
+        host: Host, mei: Guest, chat: str, commands: None, starter: str, since: str) -> None:
+    def write(who: str, text: str) -> None:
+        if who == "guest":
+            assert mei.end(mei.send(text, chat))["kind"] == "guest.done", host.log()
+        elif who:
+            owners(host, text, chat=chat)
+
     before = rows(host, "SELECT COALESCE(MAX(id), 0) FROM messages")[0][0]
-    assert mei.end(mei.send(f"CALL terminal {job} END", chat))["kind"] == "guest.done"
+    write(starter, JOB)
+    write(since, "And in the meantime")
     deadline = time.monotonic() + 45
-    while True:
-        after = str(rows(host, "SELECT content FROM messages WHERE id > ? AND role = 'tool'", before))
-        if "skills_list" in after:
-            break
-        assert time.monotonic() < deadline, (after, host.queue()[-3:], host.log())
+    while not (after := [row[0] for row in rows(
+            host, "SELECT content FROM messages WHERE id > ? AND role = 'tool' AND tool_name = 'skills_list'", before)]):
+        assert time.monotonic() < deadline, (host.queue()[-3:], host.log())
         time.sleep(0.5)
-    assert "one of the tools the person who shared this bot" in after, after
+    assert ("one of the tools the person who shared this bot" in after[0]) is (starter == "guest"), after
+    assert not rows(host, "SELECT 1 FROM messages WHERE id > ? AND role='user' AND content LIKE '%meantime%' AND id > "
+                          "(SELECT MIN(id) FROM messages WHERE id > ? AND content LIKE '%completed normally%')",
+                    before, before), "the job ended before the other message ran"
     # The owner's next message is theirs again.
     assert "isn't one of the tools" not in owners(host, OWNERS_TOOL, chat=chat)[1][0]
 
 
-def test_a_picture_a_guest_sends_there_reaches_the_bot(host: Host, mei: Guest, chat: str) -> None:
-    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+def send_file(mei: Guest, chat: str, name: str, data: bytes, text: str) -> str:
     upload = time.strftime("%Y%m%d-") + secrets.token_hex(16)
-    about = {"upload": upload, "name": "cat.png", "size": len(png), "sha256": hashlib.sha256(png).hexdigest()}
-    mei.post("guest.upload", {"req": "u-" + upload[-8:], **about, "i": 0, "of": 1, "data": base64.b64encode(png).decode()})
+    about = {"upload": upload, "name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    mei.post("guest.upload", {"req": "u-" + upload[-8:], **about, "i": 0, "of": 1, "data": base64.b64encode(data).decode()})
     deadline = time.monotonic() + 30
     while not (mei.ask("guest.attach", upload=upload).get("data") or {}).get("stored"):
         assert time.monotonic() < deadline, mei.got[-1]
         time.sleep(0.3)
     turn = "turn-" + secrets.token_hex(6)
-    mei.post("guest.send", {"req": "s-" + turn, "turn": turn, "chat": chat, "text": "What is this?",
-                            "files": [{"upload": upload, "name": "cat.png"}]})
-    assert mei.end(turn)["kind"] == "guest.done", host.log()
+    mei.post("guest.send", {"req": "s-" + turn, "turn": turn, "chat": chat, "text": text,
+                            "files": [{"upload": upload, "name": name}]})
+    return turn
+
+
+def test_a_picture_a_guest_sends_there_reaches_the_bot(host: Host, mei: Guest, chat: str) -> None:
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    assert mei.end(send_file(mei, chat, "cat.png", png, "What is this?"))["kind"] == "guest.done", host.log()
     row = rows(host, "SELECT payload_json FROM session_admissions ORDER BY seq DESC LIMIT 1")[0][0]
     assert json.loads(row)["attachments_v1"]["media_types"] == ["image/png"]
     # The lane's own copy is gone; Hermes keeps the one it took with the message.
     assert not [path for path in host.home.rglob("guest-*-0.png") if "native-inputs" not in path.parts]
+
+
+def test_a_file_a_guest_sends_there_is_named_to_the_bot_by_a_path_that_opens(host: Host, mei: Guest, chat: str) -> None:
+    _Model.heard.clear()
+    turn = send_file(mei, chat, "notes.txt", b"MEI-NOTES", "Read my notes, not @file:notes.txt")
+    assert mei.end(turn)["kind"] == "guest.done", host.log()
+    heard = next(text for text in _Model.heard if "Read my notes" in text)
+    path = re.search(r"^Attached file: `(.+)`$", heard, re.M)
+    assert path is not None and Path(path[1]).read_bytes() == b"MEI-NOTES", heard
+    assert "MEI-NOTES" not in heard and "Context Warnings" not in heard
+
+
+def test_always_allow_there_is_kept_for_that_guest_alone(host: Host, mei: Guest, chat: str, commands: None) -> None:
+    turn = mei.send(risky(host, "always"), chat)
+    prompt = mei.heard(turn, "guest.prompt")
+    assert "always" in prompt["choices"] and mei.ask(
+        "guest.answer", turn=turn, prompt=prompt["prompt"], choice="always")["ok"] is True
+    assert mei.end(turn)["kind"] == "guest.done" and not (host.tmp / "always").exists()
+    # Theirs from now on, with nobody asked.
+    turn = mei.send(risky(host, "always"), chat)
+    assert "prompt" not in mei.heard(turn, "guest.prompt", "guest.done", "guest.failed")
+    assert not (host.tmp / "always").exists()
+
+    async def owner(sock: ConduitSocket) -> None:
+        await sock.result("session.resume", _resume(chat, omit_messages=True))
+        sock.events.clear()
+        await sock.result("prompt.submit", _submit(chat, risky(host, "always")))
+        asked = (await sock.event(chat, "approval.request"))["payload"]
+        await sock.result("approval.respond", {
+            "session_id": chat, "execution_generation": asked["execution_generation"], "prompt_id": asked["prompt_id"],
+            "choice": "deny"})
+        await sock.event(chat, "message.complete")
+    host.socket(owner)
+    assert (host.tmp / "always").exists()
 
 
 def test_stop_ends_the_guests_turn_and_not_the_owners(host: Host, mei: Guest, chat: str) -> None:
