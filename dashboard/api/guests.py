@@ -569,7 +569,9 @@ async def post_guest_turn_run(request: Request) -> Any:
         turn_id, bot, chat = _turn_fields(body, "turn", "bot", "chat")
         message, author, timeout = body.get("message"), body.get("author"), body.get("timeout")
         parts = message if isinstance(message, list) else [{"type": "text", "text": message}]
-        if not parts or not all(isinstance(part, dict) and part.get("type") in ("text", "image_url") for part in parts) \
+        if not parts or not all(isinstance(part, dict) and (
+                part.get("type") == "image_url" or (part.get("type") == "text" and isinstance(part.get("text"), str)))
+                for part in parts) \
                 or not isinstance(author, dict) or not isinstance(author.get("id"), str) \
                 or not isinstance(author.get("name"), str) or not isinstance(body.get("host"), bool) \
                 or not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:

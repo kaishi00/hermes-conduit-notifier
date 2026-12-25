@@ -20,6 +20,8 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
+import threading
 import time
 from typing import Any
 
@@ -81,6 +83,12 @@ def owners(host: Host, *texts: str, chat: str = "") -> tuple[str, list[str]]:
     return host.socket(script)
 
 
+@pytest.fixture(autouse=True)
+def _own_gates() -> None:
+    """A gate an earlier setup opened would let this one's held turn run on."""
+    _Model.holds.clear()
+
+
 @pytest.fixture(scope="module")
 def chat(host: Host) -> str:
     return owners(host, "Hello from the owner")[0]
@@ -134,6 +142,63 @@ def test_a_guest_there_has_the_tools_chosen_for_guests_and_the_owner_has_all(hos
     assert "Ask in your reply" in asks, asks
 
 
+@contextlib.contextmanager
+def reloading_plugins(host: Host):
+    """Hermes drops every plugin's hooks and loads them again (a plugin added, updated or turned on): about a second
+    with nothing to ask. Here it does so over and over."""
+    reload = ("import sys; from pathlib import Path; from gateway.control_socket import query_gateway_control as ask; "
+              "answer = ask(Path(sys.argv[1]), 'reload-plugins', params={'home': sys.argv[2]}, timeout=60); "
+              "sys.exit(0 if answer and answer.get('reloaded') else str(answer))")
+    done, reloads = threading.Event(), []
+
+    def run() -> None:
+        while not done.is_set() and not any(reloads):
+            ran = subprocess.run([sys.executable, "-c", reload, str(host.home), str(host.bot_home)], env=host.env,
+                                 capture_output=True, text=True, timeout=90)
+            reloads.append(ran.stderr[-400:] if ran.returncode else "")
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(90)
+    assert len(reloads) > 1 and not any(reloads), reloads
+
+
+def test_a_plugin_reload_never_leaves_a_guests_turn_unchecked(host: Host, mei: Guest, chat: str) -> None:
+    said = []
+    with reloading_plugins(host):
+        for index in range(12):
+            said.append(mei.end(mei.send(f'CALL terminal {{"command": "echo mei-ran-{index}"}} END', chat)).get("text", ""))
+    assert not [text for text in said if "mei-ran-" in text], said
+    assert sum("isn't available" in text for text in said) >= 6, said  # refused, not just cut short
+    assert "isn't one of the tools" not in owners(host, OWNERS_TOOL, chat=chat)[1][0]
+    assert mei.end(mei.send("Still here", chat))["kind"] == "guest.done"
+
+
+def test_a_plugin_reload_never_shows_the_owner_a_guests_approval(
+        host: Host, mei: Guest, chat: str, commands: None) -> None:
+    async def script(sock: ConduitSocket) -> int:
+        await sock.result("session.resume", _resume(chat, omit_messages=True))
+        sock.events.clear()
+        asked = 0
+        for _ in range(6):
+            turn = await asyncio.to_thread(mei.send, risky(host, "reloading"), chat)
+            said = await asyncio.to_thread(mei.heard, turn, "guest.prompt", "guest.done", "guest.failed")
+            if "prompt" in said:
+                asked += 1
+                await asyncio.to_thread(mei.ask, "guest.answer", turn=turn, prompt=said["prompt"], choice="deny")
+                await asyncio.to_thread(mei.end, turn)
+        assert not [event for event in sock.events if event["type"] == "approval.request"]
+        return asked
+
+    with reloading_plugins(host):
+        assert host.socket(script) >= 3
+    assert (host.tmp / "reloading").exists()
+
+
 def test_a_file_a_guest_names_is_not_read_into_their_message(host: Host, mei: Guest, chat: str) -> None:
     secret = host.tmp / "owners-note.txt"
     secret.write_text("OWNER-SECRET-42")
@@ -176,6 +241,8 @@ def test_only_the_guest_answers_their_approval_with_the_owner_watching(
             done = await asyncio.to_thread(mei.end, turn)
             assert outcome in done.get("text", ""), (done, host.log())
             assert (host.tmp / "nothing-here").exists() is stays
+            # Nor does a dead card reach it once the guest has answered.
+            assert not [event for event in sock.events if event["type"].startswith("approval.")]
     host.socket(script)
 
 

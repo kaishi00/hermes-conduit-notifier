@@ -171,6 +171,15 @@ notes:
     is_session_yolo_enabled). A renamed one refuses the guest's tool or denies the approval; a hook that ran after
     the approval was shown stops the turn. upstream/test_guest_owner_chats_upstream.py holds all of it, with the
     lane in the gateway and in a standalone dashboard.
+  hooks during a plugin reload: >-
+    PluginManager.discover_and_load(force) empties _hooks and loads every plugin again, and invoke_hook in between
+    finds no pre_tool_call and lets the call run. hook_gap wraps PluginManager.invoke_hook and has_hook for the hooks
+    that carry a rule: when none of the plugin's own ran, it waits for _discovery_lock and asks them, or refuses a
+    guest's call. It needs _hooks (name to callbacks), _discovery_lock and the context's _manager; without them
+    install says so and a guest gets no turn in a chat the owner started. guest_desk wraps
+    gateway.session_authority.SessionAuthority.register_approval, so an approval its guest answered isn't shown to
+    the chat; without it the card shows, answered, until the turn ends.
+    upstream/test_guest_owner_chats_upstream.py reloads the plugins under a guest's turns.
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for

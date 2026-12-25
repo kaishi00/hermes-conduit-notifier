@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
-               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_admissions, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_admissions, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -34,10 +34,11 @@ from .events import chat_root as _chat_root, session_key as _event_session_key
 
 
 logger = logging.getLogger(__name__)
-_child_sessions: set[str] = set()
+# Whose the running turns and helpers are outlives a plugin reload, which runs in the middle of them (hook_gap.kept).
+_child_sessions: set[str] = hook_gap.kept("child_sessions", set)
 # Id a reported child moved to on compaction -> the id it was reported by.
-_compacted_children: dict[str, str] = {}
-_children_lock = threading.Lock()
+_compacted_children: dict[str, str] = hook_gap.kept("compacted_children", dict)
+_children_lock = hook_gap.kept("children_lock", threading.Lock)
 _profile = "default"
 _clarify_loop_active = False
 # turn_id -> when its pre_llm_call ran (#87, time.monotonic()), oldest first.
@@ -214,7 +215,9 @@ def register(ctx: Any) -> None:
     except Exception:  # noqa: BLE001
         logger.warning("conduit_push: pre_transcription hook unavailable; Hermes' speech to text doesn't get the "
                        "user's dictation words", exc_info=True)
-    ctx.register_hook("pre_tool_call", _pre_tool_call)
+    # The hooks that carry a rule are asked even while Hermes reloads its plugins (hook_gap).
+    hook_gap.install(ctx, _refuse_guests)
+    ctx.register_hook("pre_tool_call", hook_gap.held(_pre_tool_call))
     ctx.register_hook("post_llm_call", _post_llm_call)
     ctx.register_hook("on_session_end", _on_session_end)
     # A chat's close also says it ended on_session_finalize, which Hermes runs
@@ -225,7 +228,7 @@ def register(ctx: Any) -> None:
     except Exception:  # noqa: BLE001
         logger.warning("conduit_push: on_session_finalize hook unavailable; a chat closed mid-turn ends its turn "
                        "only through on_session_end", exc_info=True)
-    ctx.register_hook("pre_approval_request", _pre_approval_request)
+    ctx.register_hook("pre_approval_request", hook_gap.held(_pre_approval_request))
     # Pulse's outcome ledger: every tool call's outcome while Pulse is on.
     # Optional: a Hermes without the hook records nothing.
     try:
@@ -233,8 +236,8 @@ def register(ctx: Any) -> None:
     except Exception:  # noqa: BLE001
         logger.warning("conduit_push: post_tool_call hook unavailable; Pulse records no tool outcomes, and a quick "
                        "turn's time runs from each step's start, its hand-off without the steps' results", exc_info=True)
-    ctx.register_hook("subagent_start", _subagent_start)
-    ctx.register_hook("subagent_stop", _subagent_stop)
+    ctx.register_hook("subagent_start", hook_gap.held(_subagent_start))
+    ctx.register_hook("subagent_stop", hook_gap.held(_subagent_stop))
     # A call held over a restart goes out when its hold runs out (#449).
     calls.resume(_profile)
     # Hermes asks for calls itself (#449): the tool and its skill. An answered
@@ -322,7 +325,7 @@ def register(ctx: Any) -> None:
     # Sessions of rooms with other people's agents stay out of past-chat
     # search, in every chat (room_rules). Without the hook, search finds them.
     try:
-        ctx.register_hook("transform_tool_result", _transform_tool_result)
+        ctx.register_hook("transform_tool_result", hook_gap.held(_transform_tool_result))
     except Exception:  # noqa: BLE001
         logger.warning("conduit_push: transform_tool_result hook unavailable; past-chat search can find group "
                        "rooms with other people's agents", exc_info=True)
@@ -338,7 +341,7 @@ def register(ctx: Any) -> None:
     # extras: a Hermes that refuses the hook must not take the
     # notifications down with it.
     try:
-        ctx.register_hook("pre_llm_call", _pre_llm_call)
+        ctx.register_hook("pre_llm_call", hook_gap.held(_pre_llm_call))
         pulse.turns_marked = True
     except Exception:  # noqa: BLE001
         logger.warning("conduit_push: pre_llm_call hook unavailable; voice replies get no persona hint, "
@@ -560,6 +563,16 @@ def _guest_tool_block(kwargs: dict[str, Any]) -> dict[str, str] | None:
     return _guest_standing_ask(name, args) if held and turn.owner_chat else None
 
 
+def _refuse_guests(**kwargs: Any) -> dict[str, str] | None:
+    """The answer for a tool call while the plugin is gone from Hermes (turned
+    off, or it didn't load again): nothing in a guest's turn runs."""
+    session_id, turn_id = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"), kwargs.get("task_id"))
+    kwargs = {**kwargs, "session_id": session_id, "turn_id": turn_id}
+    if not _in_owner_chat(kwargs) and _guest_sandbox(kwargs, private_chat=True) is None:
+        return None
+    return {"action": "block", "message": guest_rules.UNKNOWN_BLOCK.format(tool=str(kwargs.get("tool_name")))}
+
+
 def _guest_standing_ask(name: Any, args: Any) -> dict[str, str] | None:
     """What the owner allowed for the whole chat isn't the guest's yes: the
     guest is asked (Hermes' own approval, answered by them, guest_desk)."""
@@ -585,15 +598,15 @@ def _hermes_home_or_none() -> Any:
 
 # Turns the owner sent (by Hermes' own queue, guest_admissions), and the delegated children they started:
 # a guest's message waiting in the same chat never puts the guest's rules on these (notifier#1769).
-_owner_turns: dict[str, None] = {}
-_owner_children: set[str] = set()
+_owner_turns: dict[str, None] = hook_gap.kept("owner_turns", dict)
+_owner_children: set[str] = hook_gap.kept("owner_children", set)
 # Turns for a guest's message in a chat the owner started: turn id -> (guest_admissions.sender's kind, the guest turn's
 # id). And turns known to be neither, so each is looked up once.
-_owner_chat_turns: dict[str, tuple[str, str]] = {}
-_other_turns: dict[str, None] = {}
+_owner_chat_turns: dict[str, tuple[str, str]] = hook_gap.kept("owner_chat_turns", dict)
+_other_turns: dict[str, None] = hook_gap.kept("other_turns", dict)
 # Each chat's turn that started last: a chat's close names no turn, and ends this one.
-_latest_turns: dict[str, str] = {}
-_owner_turns_lock = threading.Lock()
+_latest_turns: dict[str, str] = hook_gap.kept("latest_turns", dict)
+_owner_turns_lock = hook_gap.kept("owner_turns_lock", threading.Lock)
 
 
 def _note_owner_turn(session_id: str, turn_id: Any) -> tuple[str, str]:
@@ -1949,11 +1962,11 @@ def _compaction_ancestors(session_id: str, *, home: Any = None, strict: bool = F
 
 
 # Each running delegated child's parent session, as subagent_start reported it (the guest rules).
-_child_parents: dict[str, str] = {}
+_child_parents: dict[str, str] = hook_gap.kept("child_parents", dict)
 # Each running delegated child a guest's turn started: the ledger turn it was started in, or
 # guest_rules.UNKNOWN when that couldn't be read. A background child outlives its parent's turn,
 # so it is held to that guest's rules until it stops, never to the owner's next turn.
-_child_guest_turns: dict[str, Any] = {}
+_child_guest_turns: dict[str, Any] = hook_gap.kept("child_guest_turns", dict)
 _CHILD_PARENTS_MAX = 1024
 
 
@@ -2298,7 +2311,7 @@ def _ask_the_guest(kwargs: dict[str, Any]) -> None:
     """An approval in a guest's turn is answered by its guest before Hermes
     shows it, so nobody else with the chat open can (guest_desk). A Hermes that
     keeps no message queue sends it to the guest's own stream, as before."""
-    from . import guest_desk, guest_ledger
+    from . import guest_desk
 
     turn_id: str | None = None
     try:
@@ -2314,7 +2327,7 @@ def _ask_the_guest(kwargs: dict[str, Any]) -> None:
             if found is None:
                 ids = [value for value in (session, _text(kwargs.get("session_key"))) if value]
                 found = _find_guest_turn(home, ids, session, _text(kwargs.get("session_key")), strict=True)
-            turn_id = found.id if isinstance(found, guest_ledger.Turn) else None
+            turn_id = getattr(found, "id", None)
     except Exception as exc:  # noqa: BLE001 — which guest can't be told: nobody says yes
         logger.warning("conduit_push: a guest's approval couldn't be put to them (%s): denied", type(exc).__name__)
     guest_desk.settle_with_guest(kwargs, turn_id)
@@ -2764,7 +2777,8 @@ def _guest_child_turn(ids: list[str]) -> Any:
         for value in ids:
             found = _child_guest_turns.get(_compacted_children.get(value, value))
             if found is not None:
-                return found
+                # One an earlier load couldn't tell carries that load's mark, not this one's.
+                return found if getattr(found, "id", None) else guest_rules.UNKNOWN
     return None
 
 

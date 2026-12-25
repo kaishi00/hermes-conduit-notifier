@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
+import importlib
 import logging
 import os
 import queue
@@ -35,7 +37,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-from . import gateway_chats, guest_admissions, guest_rules, guest_turns
+from . import gateway_chats, guest_admissions, guest_rules, guest_turns, hook_gap
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,9 @@ _REFERENCE = re.compile(r"@(?=[A-Za-z][\w-]*:|(?:diff|staged)\b)")
 BIND_WAIT_S = 10.0
 _ASK_POLL_S = 0.25
 _FRAME_POLL_S = 1.0
+# Approvals their guest has answered (_hide_answered), for every load of the plugin in this process.
+_answered: dict[str, None] = hook_gap.kept("guest_answered", dict)
+_HIDES = "__conduit_guest_answered__"
 # What shows a turn is under way: by then the hooks have taken it for the guest's, or it's stopped.
 _WORKING = frozenset({"tool.generating", "tool.start", "tool.complete", "message.delta", "approval.request",
                       "clarify.request"})
@@ -158,6 +163,35 @@ def answer(turn_id: str, request_id: str, choice: str) -> bool:
 # --- The approval hook's half -----------------------------------------------------------
 
 
+def _hide_answered() -> None:
+    """An approval its guest has answered isn't announced to the chat's
+    viewers: Hermes would show it to the owner after the answer, dead, until
+    the turn ends. A Hermes this doesn't fit still shows that card."""
+    try:
+        owner = importlib.import_module("gateway.session_authority").SessionAuthority
+        own = owner.register_approval
+    except Exception as exc:  # noqa: BLE001 - the card is harmless: its answer finds nothing
+        logger.info("Answered guest approvals still show in the chat on this Hermes (%s)", type(exc).__name__)
+        return
+    if getattr(own, _HIDES, False):
+        return
+
+    @functools.wraps(own)
+    def register_approval(self: Any, session_id: Any, generation: Any, route: Any, data: Any, **kwargs: Any) -> Any:
+        if isinstance(data, dict) and data.get("request_id") in _answered:
+            return None
+        return own(self, session_id, generation, route, data, **kwargs)
+
+    setattr(register_approval, _HIDES, True)
+    owner.register_approval = register_approval
+
+
+def _note_answered(request_id: str) -> None:
+    _answered[request_id] = None
+    while len(_answered) > 256:
+        _answered.pop(next(iter(_answered)), None)
+
+
 def settle_with_guest(kwargs: dict, turn_id: Optional[str]) -> bool:
     """Has the guest whose turn ``turn_id`` is answer the approval a
     ``pre_approval_request`` names, and settles it with that before Hermes
@@ -177,6 +211,7 @@ def settle_with_guest(kwargs: dict, turn_id: Optional[str]) -> bool:
     if entry is None or not entry.get("request_id"):
         logger.warning("A guest's approval isn't in Hermes' queue to settle")
         return False
+    _hide_answered()
     desk = find(turn_id) if turn_id else None
     choice = "deny"
     if desk is not None:
@@ -184,6 +219,7 @@ def settle_with_guest(kwargs: dict, turn_id: Optional[str]) -> bool:
         limit = limit if isinstance(limit, (int, float)) and limit > 0 else _get_approval_timeout()
         with _human_wait(key) as (stopped, beat):
             choice = desk.ask(_prompt(entry), float(limit), stopped, beat)
+    _note_answered(entry["request_id"])
     if not gate.resolve_gateway_approval(key, choice, request_id=entry["request_id"]):
         gate.withdraw_gateway_approval(key, entry["request_id"], "the guest who asked is no longer there")
     logger.info("An approval in a guest's turn was settled by the guest's answer (%s)", choice)
@@ -272,7 +308,7 @@ def _call(chats: Any, view: Any, method: str, params: dict) -> dict:
 
 def _hooks_hold(chat_id: str) -> bool:
     """Whether the chat's turns run in this process, where the plugin's hooks
-    are. A safe-mode chat, one that ignores the profile's config and a managed
+    are, and stay asked through a plugin reload (hook_gap). A safe-mode chat, one that ignores the profile's config and a managed
     worker's run elsewhere without them, and a chat on a messaging app has
     other people in it: a guest can't write in those."""
     found = gateway_chats.authority_session(chat_id)
@@ -284,6 +320,9 @@ def _hooks_hold(chat_id: str) -> bool:
         from gateway.session_managed_worker import managed_policy
 
         _, authority, live = found
+        with gateway_chats.authority_scope(authority):
+            if not hook_gap.watching():
+                return False
         return (live.source is not None and live.source.platform == Platform.LOCAL
                 and managed_policy(authority, SessionRef(authority.profile_id, chat_id)) is None)
     except Exception as exc:  # noqa: BLE001 - can't tell: not held

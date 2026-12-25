@@ -255,6 +255,27 @@ def test_an_approval_is_settled_by_its_guest_and_the_owner_hears_nothing(asked, 
     assert "approval.needed" not in [event["type"] for event in pushed]
 
 
+def test_an_answered_approval_isnt_shown_to_the_chat_and_others_are(asked, hermes, monkeypatch):
+    shown = []
+
+    class SessionAuthority:
+        def register_approval(self, session_id, generation, route, data, *, timeout_s=None):
+            shown.append(data["request_id"])
+
+    module = types.ModuleType("gateway.session_authority")
+    module.SessionAuthority = SessionAuthority
+    monkeypatch.setitem(sys.modules, "gateway.session_authority", module)
+    asked.close()  # nobody to ask: denied
+    plugin._note_owner_turn(CHAT, "t-1")
+    plugin._pre_approval_request(**ASK)
+    for request in ("p1", "owners"):
+        SessionAuthority().register_approval("s", 1, "r", {"request_id": request}, timeout_s=5)
+    assert hermes.settled == [("p1", "deny")] and shown == ["owners"]
+    guard = SessionAuthority.register_approval
+    desk._hide_answered()
+    assert SessionAuthority.register_approval is guard
+
+
 @pytest.mark.parametrize("why", ["closed", "timeout", "stopped", "lane gone", "no run"])
 def test_no_answer_is_a_no(asked, monkeypatch, why):
     monkeypatch.setattr(desk, "BIND_WAIT_S", 0.05)

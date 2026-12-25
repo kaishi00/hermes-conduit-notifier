@@ -7102,6 +7102,8 @@ guest and never to you, even while you have the chat open. What you allowed
 off in a chat, a guest's message there runs nothing that could need one. What
 a guest's background job finds is held to their limits too. If Conduit can't
 tell whose message is running, or the guest has been revoked, no tool runs.
+These limits hold while Hermes reloads its plugins too: a guest's tool call
+waits for the reload, and is refused if Conduit's plugin doesn't come back.
 A few chats can't be held to this and don't take a guest's message: ones that
 run without plugins (safe mode, or a separate worker) and ones on a messaging
 app. In your chats an `@file:` or `@url:` a guest types stays plain words.
