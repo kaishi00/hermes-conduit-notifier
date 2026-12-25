@@ -7899,7 +7899,10 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
         fields.update(status='waiting' if reconciling else 'interrupted')
         reason=work_runtime.blocked_wait(store,work) if text in ('Still working.','[SILENT]') else ''
         line=f"- {work.ref} needs judgment; objective not confirmed. {_cut(reason or text,WAKE_REPORT_CHARS)}{tail}"
-        if reconciling:line+=' Reconcile existing evidence; no owner action implied. Do not repeat effects.'
+        if reconciling:
+            line+=' Reconcile existing evidence; no owner action implied. Do not repeat effects.'
+            if not current.pinned_at:  # work_close leaves pinned work to the user
+                line+=f' If nothing is left to do, work_close {work.ref}: until then its card tells the user you still have to check it.'
     shown, shown_turn = _shown_line(store, work)  # a failed turn's cards too: they're in its chat
     line += shown
     line += _ledger_turn_end(home, store, work, text, failed=failed, began=began)
