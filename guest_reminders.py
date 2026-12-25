@@ -299,10 +299,15 @@ class Store:
             changed = change(found)
             if changed is not None and (changed.paused or changed.next_at != found.next_at):
                 changed = replace(changed, going=False)
-            elif changed is not None:
-                # What's still to go says it the new way.
-                connection.execute("UPDATE deliveries SET text=?, how=? WHERE reminder=? AND guest=?",
-                                   (changed.text, changed.how, found.id, guest.id))
+            elif changed is not None and (changed.text, changed.how) != (found.text, found.how):
+                # What's still to go says it the new way. What a device was told already stays as it was.
+                for out, sent in connection.execute("SELECT id, sent FROM deliveries WHERE reminder=? AND guest=?",
+                                                    (found.id, guest.id)).fetchall():
+                    if not json.loads(sent).get(OUT):
+                        connection.execute("UPDATE deliveries SET text=?, how=? WHERE id=?",
+                                           (changed.text, changed.how, out))
+                    elif found.going:
+                        raise ReminderError("going")  # it goes once this has: the change would be lost
             if changed is None or changed.paused or changed.next_at != found.next_at:
                 # What's on its way and hasn't reached them yet goes with it.
                 connection.execute("DELETE FROM deliveries WHERE reminder=? AND guest=?", (found.id, guest.id))
@@ -468,11 +473,21 @@ class Store:
                 "FROM deliveries WHERE next_try<=? ORDER BY due LIMIT ?", (self._now(), _CLAIM)).fetchall()
         return [Delivery(*row[:13], json.loads(row[13]), bool(row[14])) for row in rows]
 
-    def still_waits(self, delivery_id: str) -> bool:
-        """False once its guest deleted the reminder or left."""
+    def words_of(self, delivery_id: str) -> Optional[str]:
+        """What a delivery says now, None once its guest deleted the reminder or left."""
         with self._read() as connection:
-            return connection is not None and connection.execute(
-                "SELECT 1 FROM deliveries WHERE id=?", (delivery_id,)).fetchone() is not None
+            found = None if connection is None else connection.execute(
+                "SELECT text FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
+        return found[0] if found else None
+
+    def going_out(self, delivery_id: str, sent: dict) -> Optional[str]:
+        """Marks a delivery ``OUT`` and answers its words, in one write: none can change between the two.
+        None once it's no longer to go."""
+        sent[OUT] = 1
+        with self._write() as connection:
+            found = connection.execute("SELECT text FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
+            connection.execute("UPDATE deliveries SET sent=? WHERE id=?", (json.dumps(sent), delivery_id))
+        return found[0] if found else None
 
     def note_sent(self, delivery_id: str, sent: dict) -> None:
         with self._write() as connection:
@@ -623,8 +638,11 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
     bot_name = session_titles._bot_name(guest_chats._profile_home(loop.home, delivery.profile))
     # A Hermes that can't take the message is no reason to wait, once a device was told.
     finished = "chat" in sent or not written or (reached and not can_post())
+    words = store.going_out(delivery.id, sent)
+    if words is None:
+        return True
+    delivery = replace(delivery, text=words)
     body = guest_protocol.reminder_body(delivery.id, delivery.profile, delivery.text, delivery.due, sent["told"] or None)
-    note(**{OUT: 1})
     for device in guest.devices:
         if f"lane:{device.id}" in sent:
             continue
@@ -667,7 +685,7 @@ def _said(delivery: Delivery, now: float) -> str:
 
 
 def _still(loop: Any, store: Store, delivery: Delivery) -> bool:
-    return store.still_waits(delivery.id) and granted(loop.records.get(delivery.guest), delivery)
+    return store.words_of(delivery.id) is not None and granted(loop.records.get(delivery.guest), delivery)
 
 
 # --- The note in the chat -----------------------------------------------------------------
@@ -703,9 +721,10 @@ def _post(loop: Any, store: Store, guest: guest_records.Guest, delivery: Deliver
         # Before anything is written in it: a try after a restart, and the next time it comes, go there too.
         note(made=chat_id)
         store.moved(delivery.reminder, chat_id)
-    text = guest_chats.reminder_note(guest.name, _said(delivery, loop.clock()))
     until = time.monotonic() + NOTE_WAIT_S
-    while _still(loop, store, delivery):  # asked again between waits: they may stop it while a turn runs there
+    # Asked again between waits: they may stop it, or change its words, while a turn runs there.
+    while _still(loop, store, delivery) and (words := store.words_of(delivery.id)) is not None:
+        text = guest_chats.reminder_note(guest.name, _said(replace(delivery, text=words), loop.clock()))
         if cron_bot_chat.write_note(home, chat_id, text, f"conduit-guest-reminder:{delivery.id}",
                                     in_process=lambda _home: False, marks={guest_turns.REMINDER_MARK: True},
                                     wait_s=NOTE_STEP_S) is None:

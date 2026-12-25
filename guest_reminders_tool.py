@@ -70,6 +70,7 @@ UNSURE = "Couldn't check whose chat this is just now. Try again in a moment."
 _ERRORS = {
     "full": f"They already have {guest_reminders.MAX_PER_GUEST} reminders, the most there can be. Offer to delete one.",
     "gone": "They have no reminder with that id. Call list to see theirs.",
+    "going": "That one is going out right now, so its words can't change. Offer to set another.",
     "past": "That time has already passed where they are. Check now and ask them which day they mean.",
     "too_far": f"That's more than {times.MAX_YEARS} years away. Check the year.",
     "bad_time": "at is their local date and time, like 2026-12-26T17:00, with no offset.",

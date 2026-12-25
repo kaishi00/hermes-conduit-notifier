@@ -442,6 +442,59 @@ def test_new_words_replace_the_old_on_one_still_to_go(loop, lane, records, relay
     assert text.endswith("\nFetch the kids")
 
 
+def test_one_already_going_out_refuses_new_words_and_says_so(loop, lane, records, relay, store, clock, notes, call, monkeypatch):
+    """Its device was told and its message still waits: a change then would be confirmed and lost."""
+    guest = add_guest(records, "dev-a")
+    _paired(records, guest, "dev-a")
+    own_chat(loop, guest)
+    monkeypatch.setattr(reminders, "NOTE_WAIT_S", 0.0)
+    kept = keep(store, records.get(guest.id), how="message")
+    notes.fail = True
+    fire(loop, clock, "2026-12-26T17:00")
+    said = call(records.get(guest.id), action="update", id=kept.id, text="Fetch the kids")
+    assert "going out right now" in said["error"] and "reminder" not in said
+    # Another time is another reminder: that still works, and what was waiting goes.
+    moved = store.update(records.get(guest.id), kept.id, start="2026-12-26T19:00", text="Fetch the kids")
+    assert moved.next_at == at("2026-12-26T19:00", NY) and not moved.going
+    notes.fail = False
+    fire(loop, clock, "2026-12-26T17:02")
+    assert not notes.written
+
+
+def test_a_repeating_one_going_out_takes_new_words_from_the_next_time(loop, lane, records, relay, store, clock, notes, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    _paired(records, guest, "dev-a")
+    own_chat(loop, guest)
+    monkeypatch.setattr(reminders, "NOTE_WAIT_S", 0.0)
+    kept = keep(store, records.get(guest.id), how="message", repeat={"unit": "day", "interval": 1})
+    notes.fail = True
+    fire(loop, clock, "2026-12-26T17:00")
+    store.update(records.get(guest.id), kept.id, text="Fetch the kids")
+    notes.fail = False
+    fire(loop, clock, "2026-12-26T17:02")
+    fire(loop, clock, "2026-12-27T17:00")
+    assert [text.split("\n")[-1] for _, text in notes.written.values()] == ["Pick up the kids", "Fetch the kids"]
+
+
+def test_words_changed_while_its_chat_is_busy_are_the_ones_every_device_gets(loop, lane, records, relay, store, clock, notes, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    own_chat(loop, guest)
+    kept = keep(store, records.get(guest.id), how="message")
+    real, tries = reminders.cron_bot_chat.write_note, []
+
+    def busy_once(home, chat, text, key, **more):
+        tries.append(text)
+        if len(tries) == 1:
+            store.update(records.get(guest.id), kept.id, text="Fetch the kids")
+            return "busy"
+        return real(home, chat, text, key, **more)
+
+    monkeypatch.setattr(reminders.cron_bot_chat, "write_note", busy_once)
+    fire(loop, clock, "2026-12-26T17:00")
+    (_, text), = notes.written.values()
+    assert text.endswith("\nFetch the kids") and [body["text"] for body in told(lane, "dev-a")] == ["Fetch the kids"]
+
+
 def test_a_list_too_long_to_send_goes_without_the_bots_jobs(loop, lane, records, store, monkeypatch):
     guest = add_guest(records, "dev-a")
     kept = keep(store, records.get(guest.id))
