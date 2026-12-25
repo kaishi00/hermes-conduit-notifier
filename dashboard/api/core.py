@@ -103,6 +103,11 @@ def _note_signed_in(connection: HTTPConnection) -> None:
     session_route.ensure_installed()
     # A bot editor's Tools switches read what the runtime gives (api/bot_toolsets.py).
     bot_toolsets.ensure_installed()
+    # What it waits on isn't held up behind a busy thread (thread_turns.py).
+    try:
+        _plugin_package_module("thread_turns").shorten()
+    except Exception:  # noqa: BLE001 - the request is answered whether or not its wait is shorter
+        logger.debug("conduit_push: couldn't shorten the wait for a turn", exc_info=True)
 
 
 def follows_chats(endpoint: Callable[..., Any]) -> Callable[..., Any]:
