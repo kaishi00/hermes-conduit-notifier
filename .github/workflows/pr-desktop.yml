@@ -48,6 +48,7 @@ jobs:
             scripts/affected-features.py
             scripts/check-feature-map.py
             scripts/check-guides.py
+            scripts/check-pr-desktop.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # A hint for the author, in this run's summary and as a notice: the map's
