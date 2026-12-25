@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import core, self_update
+from . import core
 
 logger = core.logger
 router = core.router
@@ -100,7 +100,7 @@ def _refusal(exc: _Refused) -> JSONResponse:
 async def _route(request: Request, action: Callable[[Any], Any], route: str, *, mailbox: bool = False) -> Any:
     """Runs ``action(loop)`` off the event loop, behind the limit. A records
     refusal answers with its code; a mailbox that didn't answer, 502."""
-    self_update._owner_only(request, "Guest access")
+    core._owner_only(request, "Guest access")
     records = _module("guest_records")
     # Network failures are OSErrors too (URLError, timeouts, resets): the mailbox's, unlike a local file's.
     mailbox_errors = (_module("room_mailbox").MailboxError, _module("guest_lane").GuestLaneError,

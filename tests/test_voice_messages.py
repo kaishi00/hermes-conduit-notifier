@@ -352,12 +352,14 @@ def test_an_unreadable_files_limit_leaves_the_attachments_alone(client, broker, 
     assert client.post(f"{BASE}/voice-messages", json={**body, "path": _recording(hosted.files)}).status_code == 400
     sent = {**body, "path": _recording(hosted.home / "attachments")}
     assert client.post(f"{BASE}/voice-messages", json=sent).status_code == 200
+    assert _settled(client)["state"] == "sent"
 
 
 def test_a_personal_install_reads_a_recording_anywhere_but_with_the_keys(client, broker, body, monkeypatch, tmp_path):
     monkeypatch.setattr(voice, "heard", lambda path: "Hi")
     sent = {**body, "path": _recording(tmp_path / "project")}
     assert client.post(f"{BASE}/voice-messages", json=sent).status_code == 200
+    assert _settled(client)["state"] == "sent"
     kept = {**body, "id": "message-0002", "path": _recording(tmp_path / ".ssh")}
     assert client.post(f"{BASE}/voice-messages", json=kept).status_code == 400
     # Hermes' own list counts as well.

@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict
 
 from fastapi import HTTPException, Request, Response
 
-from . import core, linked_rooms, phone_data, self_update
+from . import core, linked_rooms, phone_data
 
 logger = core.logger
 router = core.router
@@ -27,7 +27,7 @@ def link_asks(action: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
 
 
 async def _link_asks_route(request: Request, action: Callable[[Any], Dict[str, Any]], route: str) -> Any:
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     try:
         answer = await core._run_scoped(None, core._limited(linked_rooms._room_links_limiter, None,
                                                             lambda: link_asks(action)))

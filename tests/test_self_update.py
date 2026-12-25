@@ -2022,8 +2022,8 @@ def test_a_job_runs_on_in_the_load_that_started_it_when_hermes_loads_the_files_a
         # Restart now reaches the load whose job waits on it.
         monkeypatch.setattr(first.self_update, "_restart_now", threading.Event())
         monkeypatch.setattr(second.self_update, "_restart_now", threading.Event())
-        monkeypatch.setattr(first.self_update, "_owner_only", lambda *_: None)
-        monkeypatch.setattr(second.self_update, "_owner_only", lambda *_: None)
+        monkeypatch.setattr(first.core, "_owner_only", lambda *_: None)
+        monkeypatch.setattr(second.core, "_owner_only", lambda *_: None)
         answer = asyncio.run(second.self_update.post_gateway_restart_now(
             types.SimpleNamespace(query_params={}, headers={}), types.SimpleNamespace(headers={})))
         assert answer == {"ok": True, "forced": False}
@@ -2149,7 +2149,7 @@ def test_a_job_of_an_earlier_load_in_this_process_may_wait_out_the_chats_before_
 
 def test_restart_now_with_an_unreadable_job_file_reaches_the_load_named_for_the_process(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(api.self_update, "_owner_only", lambda *_: None)
+    monkeypatch.setattr(api.core, "_owner_only", lambda *_: None)
     monkeypatch.setattr(api.self_update, "_read_self_update", lambda path: None)
     heard = []
 

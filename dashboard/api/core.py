@@ -813,6 +813,14 @@ def _native_ticket_home(request: Any) -> Optional[str]:
         return ""
 
 
+def _owner_only(request: Request, what: str) -> None:
+    """403 for a native ticket: what acts for the whole installation answers
+    the dashboard's owner, not one profile's ticket."""
+    if _native_ticket_home(request) is not None:
+        raise HTTPException(status_code=403, detail=f"{what} answers the dashboard's owner only",
+                            headers={"Cache-Control": "no-store"})
+
+
 def _job_profile_on_home(name: str, ticket_home: str) -> bool:
     """Whether profile ``name``'s home is the native ticket's ``ticket_home``."""
     if not ticket_home:

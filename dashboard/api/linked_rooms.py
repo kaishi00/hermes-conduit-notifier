@@ -285,7 +285,7 @@ async def _room_links_route(request: Request, action: Callable[[Any], Dict[str, 
     """``mailbox``: the action waits on the rooms mailbox, so it runs in the
     links pool, for up to ROOM_LINKS_TIMEOUT_S. Its slot of the limit is
     taken first, so one waiting there for a thread counts too."""
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     try:
         if mailbox:
             await core._run_scoped(None, lambda: _room_links_limiter.acquire(core._limiter_key(None)))
@@ -406,7 +406,7 @@ def _own_peers(action: Callable[[Any, Path], Dict[str, Any]]) -> Dict[str, Any]:
 
 
 async def _own_peers_route(request: Request, action: Callable[[Any, Path], Dict[str, Any]], route: str) -> Any:
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     try:
         answer = await core._run_scoped(None, core._limited(_room_links_limiter, None, lambda: _own_peers(action)))
         return {"ok": True, **answer}
@@ -492,7 +492,7 @@ async def _room_invites_route(request: Request, profile: Optional[str], action: 
                               route: str, *, mailbox: bool = False) -> Any:
     """``mailbox``: the action sends over the Links, so it runs in the links
     pool, for up to ROOM_LINKS_TIMEOUT_S, as the links routes that do."""
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     try:
         if mailbox:
             await core._run_scoped(profile, lambda: _room_invites_limiter.acquire(core._limiter_key(None)))
@@ -720,7 +720,7 @@ async def get_room_pushes(request: Request, response: Response,
     """``lead_only``: whether only the lead's replies in the room push, while a
     lead picks who answers there (capability room-lead-pushes)."""
     response.headers["Cache-Control"] = "no-store"
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     return await _room_choices_route(None, lambda: room_pushes(room_id), route="room pushes")
 
 
@@ -728,7 +728,7 @@ async def get_room_pushes(request: Request, response: Response,
 async def put_room_pushes(request: Request, response: Response) -> Dict[str, Any]:
     """Sets ``lead_only`` for one room: ``{"room_id": ..., "lead_only": true}``."""
     response.headers["Cache-Control"] = "no-store"
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     body = await core._read_json_body(request, ROOM_CHOICES_MAX_BODY_BYTES)
     if not isinstance(body, dict) or not isinstance(body.get("lead_only"), bool):
         raise HTTPException(status_code=400, headers={"Cache-Control": "no-store"},
@@ -766,7 +766,7 @@ def room_approvals(action: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
 
 
 async def _room_approvals_route(request: Request, action: Callable[[Any], Dict[str, Any]], route: str) -> Any:
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     try:
         answer = await asyncio.wait_for(
             core._run_scoped(None, core._limited(_room_approvals_limiter, None, lambda: room_approvals(action)),
@@ -827,7 +827,7 @@ def room_copies(action: Callable[[Any, Path], Dict[str, Any]]) -> Dict[str, Any]
 
 
 async def _room_copies_route(request: Request, action: Callable[[Any, Path], Dict[str, Any]], route: str) -> Any:
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     try:
         answer = await core._run_scoped(None, core._limited(_room_invites_limiter, None, lambda: room_copies(action)))
         return {"ok": True, **answer}
@@ -1032,7 +1032,7 @@ def room_setup(profile: Optional[str], body: Any = _ROOM_SETUP_READ) -> Dict[str
 
 async def _room_setup_route(request: Request, profile: Optional[str], run: Callable[[], Dict[str, Any]],
                             limiter: "core._MintLimiter") -> Any:
-    self_update._owner_only(request, "Linked Rooms")
+    core._owner_only(request, "Linked Rooms")
     try:
         return {"ok": True, **(await core._run_scoped(profile, core._limited(limiter, None, run)))}
     except core.TokenError as exc:
