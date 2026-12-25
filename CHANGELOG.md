@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.16 (2026-12-25)
+
+### Security
+
+- In a very long shared chat, the result of a guest's background job that can't be traced to them no longer comes back with your bot's full tools.
+
 ## 0.343.15 (2026-12-25)
 
 ### Security
