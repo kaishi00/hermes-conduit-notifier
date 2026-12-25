@@ -834,3 +834,63 @@ def test_guest_routes_answer_the_dashboard_owner_only(host, monkeypatch):
         assert answer.json()["detail"] == "Guest access answers the dashboard's owner only"
     monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: None)
     assert client.get(url).status_code == 200
+
+
+# --- Lost turns, asked by a lane in a standalone dashboard ----------------------------------
+
+
+def _unknown_rows(home):
+    import sqlite3
+
+    with sqlite3.connect(home / "state.db") as db:
+        db.executescript((ROOT / "tests" / "hermes_state_schema.sql").read_text())
+        db.execute("INSERT INTO sessions (id, source, started_at) VALUES ('chat-1', 'api_server', 1.0)")
+        for admission, principal, payload in (
+                ("guest", "api", {"api_turn_v1": {"turn_author": {"id": "g-1"}}}),
+                ("other-guest", "api", {"api_turn_v1": {"turn_author": {"id": "g-2"}}}),
+                ("other-app", "api", {"api_turn_v1": {}}), ("owner", "uid:0", {"text": "x"})):
+            db.execute("INSERT INTO session_admissions (admission_id, request_id, principal_id, target_session_id, "
+                       "lineage_json, payload_json, payload_digest, intent, status, owner_epoch, generation) "
+                       "VALUES (?,?,?,'chat-1','[]',?,'d','queue','unknown',1,5)",
+                       (admission, admission, principal, json.dumps(payload)))
+
+
+def test_lost_turns_gives_up_only_the_named_guests_own(tmp_path, monkeypatch):
+    _unknown_rows(tmp_path)
+    monkeypatch.setattr(api.guests, "_root", lambda: tmp_path)
+    asked = []
+    monkeypatch.setattr(api.core._plugin_package_module("gateway_chats"), "discard_lost",
+                        lambda *args: asked.append(args) or True)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    client = TestClient(app)
+    good = {"chat": "chat-1", "bot": "default", "guests": ["g-1"]}
+    assert client.post(f"{BASE}/guests/lost-turns", json=good).json() == {"settled": True}
+    assert asked == [("chat-1", "default", {"guest": 5})]
+    for bad in ({**good, "bot": "../x"}, {**good, "guests": "g-1"}, {**good, "chat": ""}, []):
+        assert client.post(f"{BASE}/guests/lost-turns", json=bad).status_code == 400
+    (tmp_path / "state.db").write_bytes(b"not a database" * 100)
+    assert client.post(f"{BASE}/guests/lost-turns", json=good).json() == {"settled": False}
+    # One profile's ticket is not the owner.
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/some/profile")
+    assert client.post(f"{BASE}/guests/lost-turns", json=good).status_code == 403
+
+
+def test_a_dashboards_lane_reaches_its_gateway_as_its_owner_and_never_starts_one(monkeypatch):
+    calls, ticket = [], [("http://127.0.0.1:4242", "T1")]
+    monkeypatch.setattr(api.core, "_chats_gateway_home", lambda: "/home")
+    monkeypatch.setattr(api.core, "_chats_gateway_ticket", lambda home, start=True: calls.append(start) or ticket[0])
+    monkeypatch.setattr(api.core, "_forward_key", lambda create: "K1")
+    answer = [(200, {}, b'{"settled": true}')]
+    monkeypatch.setattr(api.core, "_chats_gateway_call", lambda *args: calls.append(args) or answer[0])
+    assert api.guests._settle_on_gateway("chat-1", "laifu", ["g-1"]) is True
+    assert calls[0] is False
+    url, method, body, headers, timeout = calls[1]
+    assert (url, method) == (f"http://127.0.0.1:4242{BASE}/guests/lost-turns", "POST")
+    assert json.loads(body) == {"chat": "chat-1", "bot": "laifu", "guests": ["g-1"]}
+    assert headers["x-hermes-gateway-ticket"] == "T1" and headers[api.core.FORWARD_KEY_HEADER] == "K1"
+    for bad in ((200, {}, b'{"settled": false}'), (503, {}, b"{}"), (200, {}, b"nope")):
+        answer[0] = bad
+        assert api.guests._settle_on_gateway("chat-1", "laifu", ["g-1"]) is False
+    ticket[0] = (None, "absent")
+    assert api.guests._settle_on_gateway("chat-1", "laifu", ["g-1"]) is False

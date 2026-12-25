@@ -36,7 +36,6 @@ from conftest import READY_TIMEOUT_S, ROOT, _free_port, _hermes_bin, own_host
 from test_gateway_listener import ConduitSocket, _resume, _submit
 
 PARTS = "conduit_guest_parts"
-RISKY = 'CALL terminal {"command": "rm -rf /tmp/conduit-contract-nothing"} END'
 ECHO = 'CALL terminal {"command": "echo owner-ran-it"} END'
 
 
@@ -120,7 +119,7 @@ class Host:
         self.home.mkdir()
         self.model = ThreadingHTTPServer(("127.0.0.1", 0), _Model)
         threading.Thread(target=self.model.serve_forever, daemon=True).start()
-        self.port, self.api, mail = _free_port(), _free_port(), _free_port()
+        self.port, self.api, mail, self.dash = _free_port(), _free_port(), _free_port(), _free_port()
         self.mailbox = f"http://127.0.0.1:{mail}"
         self._spawn([node, "src/server.mjs"], {
             "PATH": os.environ["PATH"], "HOME": str(tmp), "DATA_PATH": str(tmp / "mail.db"),
@@ -163,6 +162,26 @@ class Host:
                             f"http://127.0.0.1:{self.port}/api/status", f"http://127.0.0.1:{self.api}/health")):
                     return
             time.sleep(0.5)
+
+    def start_dashboard(self) -> None:
+        """A standalone ``hermes dashboard`` beside the gateway, as many hosts run."""
+        proc = self._spawn([_hermes_bin(), "dashboard", "--no-open", "--skip-build", "--port", str(self.dash)], self.env)
+        deadline = time.monotonic() + READY_TIMEOUT_S
+        while True:
+            assert proc.poll() is None and time.monotonic() < deadline, f"no dashboard:\n{self.log()}"
+            with contextlib.suppress(OSError):
+                if urllib.request.urlopen(f"http://127.0.0.1:{self.dash}/api/status", timeout=5).status == 200:
+                    return
+            time.sleep(0.5)
+
+    def lane_pid(self) -> Optional[int]:
+        """The process holding the guest lane's lease (Linux)."""
+        inode = (self.home / "conduit-guests" / "loop.lock").stat().st_ino
+        for line in open("/proc/locks", encoding="utf-8"):
+            row = line.split()
+            if row[1] != "->" and row[5].endswith(f":{inode}"):
+                return int(row[4])
+        return None
 
     def kill(self) -> None:
         os.killpg(self.gateway.pid, signal.SIGKILL)
@@ -300,12 +319,15 @@ def host(tmp_path_factory: pytest.TempPathFactory):
         if os.environ.get("CI"):
             pytest.fail("the mailbox needs a Node with node:sqlite (setup-node in upstream-contract.yml)")
         pytest.skip("the mailbox needs a Node with node:sqlite")
-    made = Host(tmp_path_factory.mktemp("guest-lane"), node)
+    made = Host.__new__(Host)
     try:
+        made.__init__(tmp_path_factory.mktemp("guest-lane"), node)
         made.start()
         yield made
     finally:
-        made.stop()
+        # A setup that failed partway still ends what it had started.
+        if hasattr(made, "model"):
+            made.stop()
 
 
 @pytest.fixture(scope="module")
@@ -359,7 +381,8 @@ def test_a_guests_answer_reaches_hermes_and_the_turn_goes_on(host: Host, mei: Gu
     host.owner("PATCH", f"guests/{mei.id}", {"commands": True})
     try:
         for choice, outcome in (("deny", "BLOCKED"), ("once", "approved by the user")):
-            turn = mei.send(RISKY, mei.chat)
+            # Asked about for its shape; it names nothing outside the test's own folder.
+            turn = mei.send(f'CALL terminal {{"command": "rm -rf {host.tmp}/nothing-here"}} END', mei.chat)
             prompt = mei.heard(turn, "guest.prompt")
             answered = mei.ask("guest.answer", turn=turn, prompt=prompt["prompt"], choice=choice)
             assert answered["ok"] is True, (answered, host.log())
@@ -369,11 +392,25 @@ def test_a_guests_answer_reaches_hermes_and_the_turn_goes_on(host: Host, mei: Gu
         host.owner("PATCH", f"guests/{mei.id}", {"commands": False})
 
 
-def test_a_chat_goes_on_after_a_restart_cut_a_guests_turn_off(host: Host, mei: Guest) -> None:
-    turn = mei.send("HOLD cut hello", mei.chat)
+@pytest.mark.parametrize("lane", ["gateway", "dashboard"])
+def test_a_chat_goes_on_after_a_restart_cut_a_guests_turn_off(host: Host, mei: Guest, lane: str) -> None:
+    if lane == "dashboard":
+        # The gateway's end leaves the lane to the dashboard, which has no chats of its own.
+        if not os.path.exists("/proc/locks"):
+            pytest.skip("reads the lease's holder from /proc/locks")
+        host.start_dashboard()
+        dashboard = host.procs[-1]
+        host.kill()
+        deadline = time.monotonic() + 60
+        while host.lane_pid() != dashboard.pid:
+            assert time.monotonic() < deadline, f"the dashboard never took the lane\n{host.log()}"
+            time.sleep(0.5)
+        host.start()
+        assert host.lane_pid() == dashboard.pid
+    turn = mei.send(f"HOLD cut_{lane} hello", mei.chat)
     mei.heard(turn, "guest.stream")
     host.kill()
-    _held("cut").set()
+    _held(f"cut_{lane}").set()
     host.start()
     # "busy" while the gateway is still starting, never for good.
     deadline = time.monotonic() + 60
@@ -388,7 +425,7 @@ def test_a_chat_goes_on_after_a_restart_cut_a_guests_turn_off(host: Host, mei: G
     assert not [row for row in host.queue() if row[1] == "unknown"]
     # The app asks after the turn it never heard end.
     mei.post("guest.sync", {"req": "sync-" + turn, "turn": turn, "after": -1})
-    assert mei.end(turn)["code"] == "lost"
+    assert mei.end(turn)["code"] in ("lost", "stream_lost")  # a lane that lived on heard its stream end
 
 
 def test_a_removed_guest_is_told_and_their_running_turn_stops(host: Host) -> None:
@@ -400,6 +437,13 @@ def test_a_removed_guest_is_told_and_their_running_turn_stops(host: Host) -> Non
     host.owner("DELETE", f"guests/{cal.id}")
     _held("removed").set()
     cal.until(lambda kind, body: kind == "guest.revoked")
+    deadline = time.monotonic() + 30  # told first; Hermes ends the run a moment after its Stop
+    while host.queue()[-1][1] == "started" and time.monotonic() < deadline:
+        time.sleep(0.1)
     assert host.queue()[-1] == ("api", "terminal", "interrupted")
+    with contextlib.closing(sqlite3.connect(f"{(host.home / 'state.db').as_uri()}?mode=ro", uri=True)) as db:
+        said = db.execute("SELECT role, content FROM messages ORDER BY id DESC LIMIT 4").fetchall()
+    assert said and not any(role == "tool" for role, _ in said[:1]) and "owner-ran-it" not in str(
+        [content for role, content in said if role == "tool"]), said
     with pytest.raises(cal.parts.room_mailbox.MailboxError):
         cal.send("Still here?")

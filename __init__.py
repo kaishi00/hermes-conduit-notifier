@@ -560,6 +560,8 @@ def _hermes_home_or_none() -> Any:
 # a guest's message waiting in the same chat never puts the guest's rules on these (notifier#1769).
 _owner_turns: dict[str, None] = {}
 _owner_children: set[str] = set()
+# Each chat's turn that started last: a chat's close names no turn, and ends this one.
+_latest_turns: dict[str, str] = {}
 _owner_turns_lock = threading.Lock()
 
 
@@ -570,7 +572,14 @@ def _note_owner_turn(session_id: str, turn_id: Any) -> None:
         return
     try:
         home = get_hermes_home()
-        if not _guest_ledger_exists(home) or not guest_admissions.owner_turn(home, session_id):
+        if not _guest_ledger_exists(home):
+            return
+        with _owner_turns_lock:
+            _latest_turns.pop(session_id, None)
+            _latest_turns[session_id] = turn_id
+            while len(_latest_turns) > MAX_TURN_STARTS:
+                del _latest_turns[next(iter(_latest_turns))]
+        if not guest_admissions.owner_turn(home, session_id):
             return
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: whose turn started couldn't be read", exc_info=True)
@@ -592,6 +601,11 @@ def _owner_sent(session_id: Any, turn_id: Any) -> bool:
         if not _owner_children:
             return False
     return bool(session) and _child_root(session) in _owner_children
+
+
+def _latest_turn(session_id: str) -> str:
+    with _owner_turns_lock:
+        return _latest_turns.get(session_id, "")
 
 
 def _note_owner_child(child: str, parent: Any, parent_turn: Any) -> bool:
@@ -1884,21 +1898,8 @@ def _delegated_by(child: dict, parent_id: str) -> bool:
     return config.get("_delegate_from") == parent_id or (child.get("source") or "").strip().lower() == "subagent"
 
 
-def _continues_compaction(child: dict, parent: dict) -> bool:
-    """Whether ``child`` is ``parent``'s compression continuation: the parent
-    ended in compression, and the child is no branch, reset, subagent's run or
-    tool's session (whose model_config markers name their own parent;
-    continuations inherit model_config, so only the parent's id counts)."""
-    if parent.get("end_reason") != "compression" or (child.get("source") or "") == "tool":
-        return False
-    try:
-        config = json.loads(child.get("model_config") or "{}")
-    except (TypeError, ValueError):
-        config = {}
-    config = config if isinstance(config, dict) else {}
-    if parent["id"] in (config.get("_branched_from"), config.get("_reset_from"), config.get("_delegate_from")):
-        return False
-    return (child.get("started_at") or 0) >= (parent.get("ended_at") or 0)
+# One rule for what continues a chat through compaction, shared with the guest lane's queue reads.
+_continues_compaction = guest_admissions.continues_compaction
 
 
 def _turn_source(platform: Any, session_id: str = "") -> str | None:
@@ -2034,7 +2035,7 @@ def _on_session_end(**kwargs: Any) -> None:
         return
     if (cron_runs.quiet(session_id, kwargs.get("task_id"), delivered=True, failure=True)
             or _member_room_turn(session_id) or routing or automation or _chat_muted(session_id)
-            or _guest_turn(session_id, turn_id=kwargs.get("turn_id"))):
+            or _guest_turn(session_id, turn_id=kwargs.get("turn_id") or _latest_turn(session_id))):
         _note_run_push(session_id, kwargs.get("task_id"), None,
                        _run_quiet_reason(session_id, kwargs.get("task_id"), failure=True))
         # A muted cron job's failed run or a muted chat's, an agent's in a room someone else

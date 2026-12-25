@@ -948,8 +948,13 @@ def discard_lost(session_id: str, profile: str, lost: Dict[str, int]) -> bool:
     transport = _SettleTransport()
     done = True
     try:
-        chats.dispatch({"id": f"conduit-pending-{uuid.uuid4().hex}", "method": "session.resume",
-                        "params": {"session_id": session_id, "profile": profile, "omit_messages": True}}, transport)
+        opened = chats.dispatch({"id": f"conduit-pending-{uuid.uuid4().hex}", "method": "session.resume",
+                                 "params": {"session_id": session_id, "profile": profile, "omit_messages": True}},
+                                transport)
+        result = opened.get("result") if isinstance(opened, dict) else None
+        if not isinstance(result, dict) or result.get("session_id") != session_id:
+            logger.info("Conduit: a chat with a guest's lost turn couldn't be read: %s", _reason(opened))
+            return False
         for admission_id, generation in lost.items():
             answer = chats.dispatch({"id": f"conduit-discard-{uuid.uuid4().hex}", "method": "prompt.resolve_unknown",
                                      "params": {"session_id": session_id, "profile": profile,

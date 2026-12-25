@@ -1028,6 +1028,11 @@ def test_a_guests_lost_turn_is_discarded_by_its_own_admission_and_nothing_else(g
     assert gateway_chats.discard_lost("g-1", "default", {"adm-g": 4}) is True  # already gone
     answers["prompt.resolve_unknown"] = {"error": {"code": 5000, "message": "x", "data": {"reason": "storage_unavailable"}}}
     assert gateway_chats.discard_lost("g-1", "default", {"adm-g": 4}) is False  # still held: tried again
+    # A chat that couldn't be opened, or answered as another: nothing is discarded.
+    for answer in ({"error": {"code": 4001, "message": "no"}}, {"result": {"session_id": "g-2"}}):
+        answers["session.resume"] = answer
+        assert gateway_chats.discard_lost("g-1", "default", {"adm-g": 4}) is False
+        assert connections[-1].requests[-1]["method"] == "session.resume"
 
 
 def test_a_guests_lost_turn_waits_where_no_gateway_runs(monkeypatch):

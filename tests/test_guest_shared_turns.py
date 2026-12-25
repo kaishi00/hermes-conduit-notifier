@@ -5,6 +5,7 @@ ever read as the owner's."""
 import importlib
 import json
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -43,6 +44,7 @@ def _forget():
     yield
     plugin._owner_turns.clear()
     plugin._owner_children.clear()
+    plugin._latest_turns.clear()
 
 
 @pytest.fixture
@@ -154,6 +156,27 @@ def test_the_owners_approval_and_reply_reach_the_owner_past_a_waiting_guest(wait
     assert len(alerts) == 1 and [e["type"] for e in pushed].count("approval.needed") == 1
 
 
+def test_a_branch_of_a_compacted_chat_isnt_that_chat(home, waiting_guest):  # noqa: F811
+    _compress(home, CHAT, "api_branch")
+    with sqlite3.connect(home / "state.db") as db:
+        db.execute("UPDATE sessions SET model_config=? WHERE id='api_branch'", (json.dumps({"_branched_from": CHAT}),))
+    assert not admissions.owner_turn(home, "api_branch")
+    assert admissions.waiting(home, "api_branch") == "" and admissions.waiting(home, CHAT) == "running"
+
+
+def test_the_owners_failed_turn_is_said_even_when_its_end_names_no_turn(waiting_guest, pushed):  # noqa: F811
+    def failed():
+        del pushed[:]
+        plugin._on_session_end(session_id=CHAT, completed=False, failed=True, interrupted=False)
+        return [event["type"] for event in pushed].count("turn.failed")
+
+    _starts(CHAT, "t-owner")
+    assert failed() == 1
+    with plugin._owner_turns_lock:
+        plugin._latest_turns[CHAT] = "t-guest"  # a turn that isn't the owner's started since
+    assert failed() == 0
+
+
 # --- The guest's message waits -------------------------------------------------------------
 
 
@@ -235,11 +258,130 @@ def test_a_guests_message_a_restart_cut_off_is_given_up_and_the_next_goes(queued
         return True
 
     chats = importlib.import_module(loop_module.__package__ + ".gateway_chats")
+    monkeypatch.setattr(chats, "session_api", lambda: object())
     monkeypatch.setattr(chats, "discard_lost", discard)
     _say(made, lane, device, "turn-second", chat)
     settle(made)
     assert gave == [(chat, "laifu", {"adm-api-run_lost": 3})]
     assert made.ledger.get("turn-second").state == "done"
+
+
+def _lost(bot, chat, guest, request="run_lost"):
+    _admit(bot, chat, "api", status="unknown", request=request, payload=_guest_payload(guest), generation=3)
+
+
+def _gives_up(monkeypatch, bot, answers=(True,)):
+    """The gateway's discard: each call's answer in turn (the last one again after), and what it was asked."""
+    asked, left = [], list(answers)
+
+    def settle(chat, profile, guests):
+        asked.append((chat, profile, guests))
+        done = left.pop(0) if len(left) > 1 else left[0]
+        if done:
+            with sqlite3.connect(bot / "state.db") as db:
+                db.execute("UPDATE session_admissions SET status='terminal' WHERE status='unknown' AND principal_id='api'")
+        return done
+
+    monkeypatch.setattr(loop_module, "settle_on_gateway", settle)
+    monkeypatch.setattr(loop_module, "SETTLE_RETRY_S", 0.02)
+    return asked
+
+
+def test_a_lane_outside_the_gateway_settles_through_it_and_tries_again(queued, lane, api, monkeypatch):  # noqa: F811
+    made, device, bot, chat, guest = queued
+    asked = _gives_up(monkeypatch, bot, (False, False, True))
+    _lost(bot, chat, guest.id)
+    _say(made, lane, device, "turn-second", chat)
+    settle(made)
+    assert len(asked) == 3 and asked[0][:2] == (chat, "laifu") and guest.id in asked[0][2]
+    assert made.ledger.get("turn-second").state == "done"
+
+
+def test_a_revoke_settles_what_a_restart_cut_off_while_it_can_still_be_told(queued, records, monkeypatch):  # noqa: F811
+    made, _, bot, chat, guest = queued
+    asked = _gives_up(monkeypatch, bot, (False, True))
+    monkeypatch.setattr(made.lane, "forget", lambda device: None, raising=False)
+    _lost(bot, chat, guest.id)
+    with pytest.raises(records_module.GuestRecordError) as refused:
+        handlers.revoke(made.root, guest.id, loop=made)
+    assert refused.value.code == "run_still_going" and not records.get(guest.id).active
+    handlers.revoke(made.root, guest.id, loop=made)
+    assert asked == [(chat, "laifu", [guest.id])] * 2 and records.get(guest.id) is None
+
+
+def test_a_gateway_that_died_under_the_lane_is_settled_without_a_new_message(queued, lane, api, monkeypatch):  # noqa: F811
+    made, device, bot, chat, guest = queued
+    asked = _gives_up(monkeypatch, bot)
+    api.stream = lambda session_id, body: [_frame("run.started", {"run_id": "run_1"})]  # and then nothing
+    _say(made, lane, device, "turn-second", chat)
+    settle(made)
+    assert made.ledger.get("turn-second").state == "failed" and not asked
+    _lost(bot, chat, guest.id)
+    made.poll_once(wait=0)
+    assert [row[0] for row in asked] == [chat]
+
+
+def test_an_unreadable_queue_is_never_read_as_nothing_lost(queued, lane, api, monkeypatch):  # noqa: F811
+    made, device, bot, chat, guest = queued
+    monkeypatch.setattr(loop_module, "LOST_WAIT_S", 0.1)
+
+    def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(loop_module.guest_admissions, "waiting", locked)
+    monkeypatch.setattr(loop_module.guest_admissions, "lost_runs", locked)
+    assert made._settle_lost_runs("laifu", [guest.id], chat) is False
+    began = time.monotonic()
+    _say(made, lane, device, "turn-second", chat)
+    settle(made)
+    assert time.monotonic() - began < 5  # the short wait, not the ten minutes
+    assert made.ledger.get("turn-second").failure == "busy" and len(api.streams()) == 1
+
+
+@pytest.mark.parametrize("then_free", [True, False])
+def test_a_lane_that_lost_its_lease_while_waiting_neither_sends_nor_closes(queued, lane, api, then_free):  # noqa: F811
+    made, device, bot, chat, _ = queued
+    _admit(bot, chat, "uid:0")
+    _say(made, lane, device, "turn-second", chat)
+    time.sleep(0.1)
+    made._stopped.set()
+    if then_free:
+        with sqlite3.connect(bot / "state.db") as db:
+            db.execute("UPDATE session_admissions SET status='terminal'")
+    settle(made)
+    assert len(api.streams()) == 1
+    assert not [s for s in lane.to(device, protocol.FAILED) if s[3]["turn"] == "turn-second"]
+    assert made.ledger.get("turn-second").state in ("running", "lost")  # Recover says lost, never busy
+
+
+def test_waiting_turns_never_hold_back_one_that_can_run():
+    pool, order = loop_module._TurnPool(2), []
+    gate, running = threading.Event(), threading.Event()
+
+    def waits():
+        with pool.idle():
+            gate.wait(10)
+        order.append("back")
+
+    for name in "abcd":
+        pool.submit(name, waits)
+    pool.submit("free", running.set)
+    assert running.wait(5), "four waiting turns held both places"
+    peak, now, lock = [0], [0], threading.Lock()
+
+    def busy():
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        time.sleep(0.05)
+        with lock:
+            now[0] -= 1
+
+    for name in "efgh":
+        pool.submit(name, busy)
+    gate.set()
+    assert pool.wait_idle(10) and len(order) == 4 and peak[0] <= 2
+    assert pool._running == pool._returning == 0
 
 
 def test_the_owners_cut_off_message_is_left_for_the_owner(queued, lane, api, monkeypatch):  # noqa: F811
@@ -261,7 +403,7 @@ def test_a_turn_that_couldnt_be_ended_yet_is_tried_again_soon(root, records, lan
     waits, ready = [], []
     read = lane.read_once
     monkeypatch.setattr(lane, "read_once", lambda wait: waits.append(wait) or read(wait))
-    monkeypatch.setattr(made, "_settle_lost_runs", lambda turn: bool(ready))
+    monkeypatch.setattr(made, "_settle_lost_runs", lambda *args: bool(ready))
     made.ledger.begin("turn-cut1", records.all()[0].id, "chat-1", "laifu")
     for _ in range(7):
         made.poll_once(wait=25)

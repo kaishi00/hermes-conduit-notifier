@@ -50,25 +50,48 @@ def _open(home: Any) -> Optional[sqlite3.Connection]:
     return connection
 
 
+def continues_compaction(child: Any, parent: Any) -> bool:
+    """Whether ``child`` is ``parent``'s compression continuation: the parent
+    ended in compression, and the child is no branch, reset, subagent's run or
+    tool's session (whose model_config markers name their own parent;
+    continuations inherit model_config, so only the parent's id counts)."""
+    if parent["end_reason"] != "compression" or (child["source"] or "") == "tool":
+        return False
+    try:
+        config = json.loads(child["model_config"] or "{}")
+    except (TypeError, ValueError):
+        config = {}
+    config = config if isinstance(config, dict) else {}
+    if parent["id"] in (config.get("_branched_from"), config.get("_reset_from"), config.get("_delegate_from")):
+        return False
+    return (child["started_at"] or 0) >= (parent["ended_at"] or 0)
+
+
 def _chain(connection: sqlite3.Connection, session_id: str) -> list[str]:
-    """The chat's sessions back through compaction: its messages queue on the first of them."""
-    found = [session_id]
-    while len(found) < _HOPS:
-        row = connection.execute(
-            "SELECT p.id FROM sessions c JOIN sessions p ON p.id=c.parent_session_id "
-            "WHERE c.id=? AND p.end_reason='compression'", (found[-1],)).fetchone()
-        if row is None or row[0] in found:
+    """The chat's sessions back through compaction: its messages queue on the
+    first of them. A branch or a subagent's run is a chat of its own."""
+    def row_of(value: Any) -> Optional[sqlite3.Row]:
+        return connection.execute("SELECT id, source, parent_session_id, started_at, ended_at, end_reason, model_config "
+                                  "FROM sessions WHERE id=?", (value,)).fetchone()
+
+    found, child = [session_id], row_of(session_id)
+    while child is not None and child["parent_session_id"] and len(found) < _HOPS:
+        parent = row_of(child["parent_session_id"])
+        if parent is None or parent["id"] in found or not continues_compaction(child, parent):
             break
-        found.append(row[0])
+        found.append(parent["id"])
+        child = parent
     return found
 
 
-def _rows(connection: sqlite3.Connection, ids: Iterable[str], states: tuple[str, ...]) -> list[sqlite3.Row]:
-    ids = list(ids)
+def _rows(connection: sqlite3.Connection, ids: Optional[Iterable[str]], states: tuple[str, ...]) -> list[sqlite3.Row]:
+    """The queue's rows in these states: of these sessions, or of every one (None)."""
+    ids = None if ids is None else list(ids)
+    where = "" if ids is None else f" AND target_session_id IN ({','.join('?' * len(ids))})"
     return connection.execute(
-        f"SELECT admission_id, principal_id, request_id, payload_json, status, generation FROM session_admissions "
-        f"WHERE target_session_id IN ({','.join('?' * len(ids))}) AND status IN ({','.join('?' * len(states))})",
-        (*ids, *states)).fetchall()
+        f"SELECT admission_id, principal_id, request_id, payload_json, status, generation, target_session_id "
+        f"FROM session_admissions WHERE status IN ({','.join('?' * len(states))}){where}",
+        (*states, *(ids or ()))).fetchall()
 
 
 def _typed_by_owner(row: sqlite3.Row) -> bool:
@@ -114,24 +137,27 @@ def waiting(home: Any, session_id: str) -> Optional[str]:
     return "lost" if "unknown" in states else "running" if states else ""
 
 
-def lost_runs(home: Any, session_id: str, guest_ids: Iterable[str]) -> dict[str, int]:
-    """The guests' own messages in the chat a gateway restart cut off:
-    ``{admission id: generation}``. Never the owner's. {} when there are none
-    or they can't be read."""
+def lost_runs(home: Any, guest_ids: Iterable[str], session_id: Optional[str] = None) -> dict[str, dict[str, int]]:
+    """The guests' own messages a gateway restart cut off, in one chat or in
+    all of the bot's: ``{session id: {admission id: generation}}``. Never the
+    owner's, nor another use of the API server. Raises sqlite3.Error or OSError
+    when it can't be read: unknown isn't "none"."""
     guests = frozenset(guest_ids)
-    try:
-        connection = _open(home)
-        if connection is None:
-            return {}
-        try:
-            found: dict[str, int] = {}
-            for row in _rows(connection, _chain(connection, session_id), ("unknown",)):
-                turn = json.loads(row["payload_json"]).get("api_turn_v1") if row["principal_id"] == "api" else None
-                author = turn.get("turn_author") if isinstance(turn, dict) else None
-                if isinstance(author, dict) and author.get("id") in guests and type(row["generation"]) is int:
-                    found[str(row["admission_id"])] = row["generation"]
-            return found
-        finally:
-            connection.close()
-    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+    connection = _open(home)
+    if connection is None:
         return {}
+    found: dict[str, dict[str, int]] = {}
+    try:
+        for row in _rows(connection, None if session_id is None else _chain(connection, session_id), ("unknown",)):
+            if row["principal_id"] != "api" or type(row["generation"]) is not int:
+                continue
+            try:
+                author = json.loads(row["payload_json"])["api_turn_v1"]["turn_author"]
+                mine = author["id"] in guests
+            except (ValueError, TypeError, KeyError):
+                continue
+            if mine:
+                found.setdefault(row["target_session_id"], {})[row["admission_id"]] = row["generation"]
+        return found
+    finally:
+        connection.close()
