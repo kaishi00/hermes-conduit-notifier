@@ -76,6 +76,8 @@ they run:
     guests                Guests: family and friends who reach your bots
                           without a Hermes of their own; invites, the list,
                           changes, revoke, and the guest lane's loop
+    guest_live            Guests' Live calls: this host's OpenAI key, and the
+                          bots an owner allows them on
     workspace             Artifacts and workspace files
     source_control        Source control: Git in a chat's folder, for the
                           coding workspace's Changes view

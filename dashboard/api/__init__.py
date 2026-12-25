@@ -55,6 +55,7 @@ MODULES = (
     "bot_toolsets",
     "rooms",
     "guests",
+    "guest_live",
     "workspace",
     "source_control",
     "terminals",
