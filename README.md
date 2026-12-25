@@ -1226,7 +1226,9 @@ billed to Nous credits. Both status blocks report the route's readiness and
 `credits: "nous"` says which route it is. Calls share the same per-day cap as
 the API path (`voice.gpt_live.conduit_api_daily_calls`, default 20; `0` turns
 them off). The Apple Watch's GPT-Live bridge asks for the subscription and is
-routed the same way.
+routed the same way. Conduit's own picker and call badge only know the two
+billings, so they still read "ChatGPT plan" or "API key" on this profile even
+though the call is billed to Nous credits.
 
 ## Grok Live on a SuperGrok subscription
 
