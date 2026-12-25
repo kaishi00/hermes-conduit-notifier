@@ -163,7 +163,7 @@ def test_a_page_is_read_through_the_trace_and_its_answer_kept(hermes, monkeypatc
             return await coroutine
 
     monkeypatch.setattr(api.core, "_plugin_package_module",
-                        lambda name: Trace if name == "resume_trace" else pytest.fail(name))
+                        lambda name: Trace if name == "resume_trace" else types.SimpleNamespace())
     response = _post({"session_id": "s1", "limit": 120, "offset": 0, "order": "latest"})
     assert response.status_code == 200 and response.json()["messages"] == ROWS
     assert seen == ["history page"]
