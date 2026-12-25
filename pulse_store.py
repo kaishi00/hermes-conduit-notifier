@@ -14,13 +14,15 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
 import threading
 import time
 import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 from . import pulse_prefs as prefs, sqlite_journal
 
@@ -745,18 +747,7 @@ class PulseStore:
         self.path = Path(path)
         self.busy_timeout_s = busy_timeout_s
         with self._connect() as conn:
-            conn.executescript(_SCHEMA)
-            # A store from before a table had these.
-            for table, column, kind in _ADDED_COLUMNS:
-                if column in _columns(conn, table):
-                    continue
-                try:
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
-                except sqlite3.OperationalError:
-                    # Another process opening the same store added it first.
-                    if column not in _columns(conn, table):
-                        raise
-            conn.execute("CREATE INDEX IF NOT EXISTS cards_subject ON cards(subject)")
+            self._set_up_tables(conn)
             # Attempts from before text_sha: a whole text gets its digest; one
             # trim_finished may have cut already (finished, of a kind it cuts, one
             # line) gets UNKNOWN_DIGEST, so no message is taken for it by its first line.
@@ -804,21 +795,80 @@ class PulseStore:
                     conn.execute("ROLLBACK")
                     raise
 
-    def _connect(self) -> sqlite3.Connection:
+    def _set_up_tables(self, conn: sqlite3.Connection) -> None:
+        """The tables, their added columns and indexes: about 70 statements,
+        so not again while the file's schema is as this process left it."""
+        file = _file(self.path)
+        if file is not None and _tables_as_of.get(file) == _schema_version(conn):
+            return
+        conn.executescript(_SCHEMA)
+        # A store from before a table had these.
+        for table, column, kind in _ADDED_COLUMNS:
+            if column in _columns(conn, table):
+                continue
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            except sqlite3.OperationalError:
+                # Another process opening the same store added it first.
+                if column not in _columns(conn, table):
+                    raise
+        conn.execute("CREATE INDEX IF NOT EXISTS cards_subject ON cards(subject)")
+        if file is not None:
+            if len(_tables_as_of) >= 256:
+                _tables_as_of.clear()
+            _tables_as_of[file] = _schema_version(conn)
+
+    def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=self.busy_timeout_s, isolation_level=None)
         conn.row_factory = sqlite3.Row
         sqlite_journal.apply(conn, self.path)
-        return _Closing(conn)
+        return conn
+
+    def _connect(self) -> Any:
+        kept = self._kept()
+        if kept is None:
+            return _Closing(self._open())
+        if kept.in_use:
+            kept.forget_settings()  # this one may write them
+            return _Closing(self._open())
+        return kept
+
+    def _kept(self) -> Optional["_Kept"]:
+        """The connection this thread keeps for the store (``one_connection``)."""
+        kept = getattr(_kept_here, "kept", None)
+        return kept if kept is not None and kept.path == self.path else None
+
+    @contextmanager
+    def one_connection(self) -> Iterator[None]:
+        """Every call this thread makes to the store in here goes over one
+        connection, for an answer made of many (the Pulse page asks for 27
+        settings alone): in a busy Hermes each SQLite call can wait its turn
+        for the interpreter, and a connection each took it over a second.
+        Each call is still a transaction of its own."""
+        if getattr(_kept_here, "kept", None) is not None:
+            yield  # one is kept already: this store's, or another's it's asked from
+            return
+        kept = _kept_here.kept = _Kept(self.path, self._open())
+        try:
+            yield
+        finally:
+            _kept_here.kept = None
+            kept.conn.close()
 
     # Settings ---------------------------------------------------------------
 
     def get(self, key: str) -> Any:
-        with self._connect() as conn:
-            row = conn.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
-        if row is None:
+        kept = self._kept()
+        if kept is not None and not kept.in_use:
+            value = kept.settings().get(key)
+        else:
+            with self._connect() as conn:
+                row = conn.execute("SELECT value_json FROM settings WHERE key=?", (key,)).fetchone()
+            value = row["value_json"] if row else None
+        if value is None:
             return DEFAULTS.get(key)
         try:
-            return json.loads(row["value_json"])
+            return json.loads(value)
         except ValueError:
             return DEFAULTS.get(key)
 
@@ -3544,6 +3594,65 @@ class _Closing:
 
     def __exit__(self, *exc: Any) -> None:
         self._conn.close()
+
+
+class _Kept:
+    """The connection a thread keeps for a while (``PulseStore.one_connection``),
+    lent to one ``with`` block at a time."""
+
+    # How long the settings read at once stand in for reading each: long
+    # enough for one answer, and no wait inside it is told an old one.
+    SETTINGS_S = 1.0
+
+    def __init__(self, path: Path, conn: sqlite3.Connection) -> None:
+        self.path = path
+        self.conn = conn
+        self.in_use = False
+        self._settings: dict[str, str] = {}
+        self._as_of: Optional[tuple[float, int]] = None
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.in_use = True
+        return self.conn
+
+    def __exit__(self, *exc: Any) -> None:
+        self.in_use = False
+        if self.conn.in_transaction:  # as closing it would
+            self.conn.rollback()
+
+    def forget_settings(self) -> None:
+        self._as_of = None
+
+    def settings(self) -> dict[str, str]:
+        """Every setting's JSON, read again once this connection wrote anything."""
+        now, writes = time.monotonic(), self.conn.total_changes
+        if self._as_of is None or self._as_of[1] != writes or now - self._as_of[0] >= self.SETTINGS_S:
+            self._settings = dict(map(tuple, self.conn.execute("SELECT key, value_json FROM settings")))
+            self._as_of = (time.monotonic(), writes)
+        return self._settings
+
+
+# The connection each thread keeps (``PulseStore.one_connection``).
+_kept_here = threading.local()
+
+
+def _file(path: Path) -> Optional[tuple[str, int, int]]:
+    """Which file ``path`` is now, so one made anew after a wipe isn't taken for it; None when there's no telling."""
+    try:
+        real = os.path.realpath(path)
+        found = os.stat(real)
+    except OSError:
+        return None
+    return (real, found.st_dev, found.st_ino) if found.st_ino else None
+
+
+def _schema_version(conn: sqlite3.Connection) -> int:
+    """SQLite's count of the changes made to the file's tables, by any process."""
+    return conn.execute("PRAGMA schema_version").fetchone()[0]
+
+
+# Each store file's ``_schema_version`` once this process had set its tables up.
+_tables_as_of: dict[tuple[str, int, int], int] = {}
 
 
 def open_store(home: Path) -> PulseStore:
