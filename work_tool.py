@@ -8794,7 +8794,7 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         store.set_coordination(body["coordination"])
     if 'impact_route' in body:store.set_meta('impact_route',body['impact_route'])
     if "managed_work_host" in body:
-        # A TestFlight Conduit's, once per host: a choice already made stands.
+        # Conduit's own ask (2.8.0 and later): a choice already made stands.
         work_store.set_host_managed_work(home, body["managed_work_host"], only_if_unset=True)
     if "managed_work" in body:
         work_passive.pick(home, body["managed_work"])

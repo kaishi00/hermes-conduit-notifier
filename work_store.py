@@ -641,8 +641,8 @@ def _change_host_defaults(home: Path, change: Any) -> None:
             _managed_cache.pop(str(path), None)
 
 
-# Whether bots of this Hermes that never picked run the new way of working. A
-# TestFlight Conduit turns it on once; nothing kept is off.
+# Whether bots of this Hermes that never picked run the new way of working.
+# Conduit 2.8.0 and later turns it on once; nothing kept is off.
 MANAGED_WORK = ("on", "off")
 _managed_cache: dict[str, tuple[float, Optional[str]]] = {}
 
