@@ -8,7 +8,8 @@ answered by its id, as Conduit's ``approval.respond`` does.
 - It asks with approvals on, off, smart and under --yolo: a yes makes the feed; a no, or no answer in time,
   makes nothing.
 - An "always" isn't remembered: the same request is asked about again.
-- In a scheduled job, whatever ``approvals.cron_mode`` says, nobody is asked and nothing is made.
+- In a scheduled job, whatever ``approvals.cron_mode`` says, nobody is asked and nothing is made;
+  it files a report in a feed the user let Hermes use, and in no other.
 """
 
 from __future__ import annotations
@@ -58,6 +59,10 @@ results = []
 for args in json.loads(sys.argv[2]):
     if args == "forget":
         store.delete_feed(store.feeds()[0]["id"])
+        continue
+    if args == "allow":
+        store.create_feed("Papers", hermes_reports=True)
+        store.create_feed("Bills")
         continue
     results.append(json.loads(handle_function_call("conduit_feed_manage", args, session_id="chat-1996",
                                                    tool_call_id="c1", turn_id="t1")))
@@ -111,3 +116,11 @@ def test_a_scheduled_job_asks_nobody_and_makes_nothing(tmp_path: Path, where: di
     said = _run(tmp_path, ["once"], [MAKE], approvals, where, HERMES_CRON_SESSION="1")
     assert said["prompts"] == [] and said["feeds"] == [], said
     assert said["results"][0]["error"] == "not_confirmed", said
+
+
+def test_a_scheduled_job_files_only_where_the_user_let_it(tmp_path: Path) -> None:
+    said = _run(tmp_path, [], ["allow", {"action": "report", "feed": "Papers", "title": "Three new"},
+                               {"action": "report", "feed": "Bills", "title": "Three new"}],
+                {"cron_mode": "deny"}, HERMES_CRON_SESSION="1")
+    assert said["prompts"] == [] and said["results"][0]["ok"] is True, said
+    assert said["results"][1]["error"] == "not_allowed", said

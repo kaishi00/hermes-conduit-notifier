@@ -183,6 +183,8 @@ def _feed(feed: dict[str, Any]) -> dict[str, Any]:
         shown["group"] = feed["group"]
     if feed["muted"]:
         shown["muted"] = True
+    if feed["hermes_reports"]:
+        shown["hermes_reports"] = True
     if feed["latest"]:
         shown["latest"] = {"title": feed["latest"]["title"], "severity": feed["latest"]["severity"],
                            "at": _iso(feed["latest"]["at"])}
@@ -192,6 +194,8 @@ def _feed(feed: dict[str, Any]) -> dict[str, Any]:
 def _report(report: dict[str, Any], *, excerpt: bool = False) -> dict[str, Any]:
     shown = {"id": report["id"], "feed": report["feed_name"], "at": _iso(report["at"]), "title": report["title"],
              "severity": report["severity"], "read": report["read"]}
+    if report["by"]:
+        shown["by"] = report["by"]
     if excerpt:
         body = report["body"]
         if body:

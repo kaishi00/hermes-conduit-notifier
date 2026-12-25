@@ -1,7 +1,8 @@
 """Hermes sets up Inbox feeds when asked: the conduit_feed_manage tool, and the prompt
-that has the user confirm each change."""
+that has the user confirm each change. And it files its own reports, in the feeds the user lets it."""
 
 import json
+import sqlite3
 import sys
 import types
 
@@ -10,6 +11,7 @@ import pytest
 from test_feeds import ROOT, _load, feeds, store  # noqa: F401
 from test_turn_end_pushes import plugin
 
+feeds_tool = _load("conduit_push.feed_tool", ROOT / "feed_tool.py")
 tool = _load("conduit_push.feed_manage_tool", ROOT / "feed_manage_tool.py")
 NAME = "conduit_feed_manage"
 
@@ -46,7 +48,8 @@ def test_a_feed_is_made_with_its_folder_and_push_setting(store, person):  # noqa
     assert person.asked == ["Make an Inbox feed “Backups” in the folder “Home lab”. Notifications: Notify"]
     [feed] = store.feeds()
     assert (feed["name"], feed["group"], feed["push"]) == ("Backups", "Home lab", "notify")
-    assert made["feed"] == {"id": feed["id"], "name": "Backups", "group": "Home lab", "push": "notify", "muted": False}
+    assert made["feed"] == {"id": feed["id"], "name": "Backups", "group": "Home lab", "push": "notify", "muted": False,
+                            "hermes_reports": False}
 
 
 def test_a_feed_made_without_a_push_setting_gets_conduits_default(store, person):  # noqa: F811
@@ -173,6 +176,138 @@ def test_making_a_feed_never_touches_the_listener(store, tmp_path, saved):  # no
     note = _run(store, action="create", name="Backups")["note"]
     assert (path.read_bytes() if path.exists() else None) == before
     assert ("listener is off" in note) is (saved != {"enabled": True})
+
+
+# --- Reports Hermes files itself -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    events = []
+    monkeypatch.setattr(tool.client, "enqueue", lambda event: events.append(event) or True)
+    monkeypatch.setattr(tool, "bot_name", lambda: "Atlas")
+    return events
+
+
+def test_filing_waits_for_the_feeds_own_permission_and_then_asks_nobody(store, sent, person):  # noqa: F811
+    feed = store.create_feed("Papers")
+    refused = _run(store, action="report", feed="Papers", title="Three new papers")
+    assert refused["error"] == "not_allowed" and store.feed(feed["id"])["reports"] == 0 and person.asked == []
+    assert _run(store, action="update", feed="Papers", hermes_reports=True)["feed"]["hermes_reports"] is True
+    assert person.asked == ["Change the Inbox feed “Papers”: let Hermes file its own reports in it without asking "
+                            "again, including from scheduled jobs"]
+    person.answer = "decline"  # as in a scheduled job, which has nobody to ask
+    filed = _run(store, action="report", feed="Papers", title="Three new papers", body="- One\n- Two",
+                 severity="warning", links=[{"title": "One", "url": "https://example.org/1"}])
+    [kept] = store.reports()["reports"]
+    assert (filed["id"], kept["title"], kept["severity"], kept["links"], kept["read"]) == (
+        kept["id"], "Three new papers", "warning", [{"title": "One", "url": "https://example.org/1"}], False)
+    assert len(person.asked) == 1
+
+
+def test_a_feed_can_be_made_with_the_permission_in_one_yes(store, sent, person):  # noqa: F811
+    _run(store, action="create", name="Papers", push="notify", hermes_reports=True)
+    assert person.asked == ["Make an Inbox feed “Papers”. Notifications: Notify. Also let Hermes file its own reports "
+                            "in it without asking again, including from scheduled jobs"]
+    assert _run(store, action="report", feed="papers", title="One")["ok"]
+
+
+def test_the_permission_can_be_taken_back_and_then_waits_for_a_new_yes(store, sent, person):  # noqa: F811
+    store.create_feed("Papers", hermes_reports=True)
+    _run(store, action="update", feed="Papers", hermes_reports=False)
+    assert person.asked[-1].endswith("stop Hermes filing reports in it")
+    person.answer = "decline"
+    assert _run(store, action="update", feed="Papers", hermes_reports=True)["error"] == "not_confirmed"
+    assert _run(store, action="report", feed="Papers", title="One")["error"] == "not_allowed"
+
+
+def test_a_report_of_hermes_is_marked_as_its_own_and_a_scripts_isnt(store, sent):  # noqa: F811
+    feed = store.create_feed("Papers", hermes_reports=True)
+    store.post(feed["id"], feeds.parse_report(b"From a script\nHello", "text/plain"))
+    store.clock.now += 1
+    _run(store, action="report", feed="Papers", title="Hers", body="Hello")
+    store.clock.now += 1
+    _run(store, action="report", feed="Papers", title="Bare")
+    bare, hers, script = store.reports()["reports"]
+    assert (script["by"], script["body"]) == (None, "Hello")
+    assert (hers["by"], hers["body"]) == ("hermes", "Hello\n\n*Filed by Hermes*")
+    assert (bare["by"], bare["body"]) == ("hermes", "*Filed by Hermes*")
+    assert store.report(hers["id"])["by"] == "hermes"
+    read = json.loads(feeds_tool.handle({"action": "recent"}, store=store))["reports"]
+    assert [report.get("by") for report in read] == ["hermes", "hermes", None]
+
+
+@pytest.mark.parametrize("args,error", [
+    ({}, "malformed"), ({"title": "T", "severity": "fatal"}, "malformed"), ({"title": "T", "body": 7}, "malformed"),
+    ({"title": "T", "links": [{"url": "javascript:alert(1)"}]}, "malformed"), ({"title": "T", "id": "a b"}, "malformed"),
+    ({"title": "T", "body": "x" * feeds.MAX_BODY_CHARS}, "too_large"), ({"title": "T", "feed": "nope"}, "not_found"),
+    ({"title": "T", "feed": ""}, "invalid"),
+])
+def test_a_report_follows_a_scripts_rules(store, sent, args, error):  # noqa: F811
+    feed = store.create_feed("Papers", hermes_reports=True)
+    assert _run(store, **{"action": "report", "feed": "Papers", **args})["error"] == error
+    assert store.feed(feed["id"])["reports"] == 0 and sent == []
+
+
+def test_a_report_sent_twice_is_filed_and_pushed_once(store, sent):  # noqa: F811
+    store.create_feed("Papers", push="notify", hermes_reports=True)
+    call = dict(action="report", feed="Papers", title="One", id="digest:1")
+    first, again = _run(store, **call), _run(store, **call)
+    assert (first["duplicate"], again["duplicate"], again["id"]) == (False, True, first["id"]) and len(sent) == 1
+
+
+def test_a_feed_takes_a_minutes_reports_from_hermes_as_from_a_script(store, sent):  # noqa: F811
+    store.create_feed("Papers", hermes_reports=True)
+    answers = [_run(store, action="report", feed="Papers", title=str(n)) for n in range(feeds.REPORTS_A_MINUTE + 1)]
+    assert all(answer["ok"] for answer in answers[:-1]) and answers[-1]["error"] == "rate_limited"
+    store.clock.now += 61
+    assert _run(store, action="report", feed="Papers", title="later")["ok"]
+
+
+@pytest.mark.parametrize("push,muted,severity,level", [
+    ("badge", False, "info", None), ("badge", False, "critical", "active"), ("notify", False, "info", "active"),
+    ("time-sensitive", False, "info", "time-sensitive"), ("off", False, "critical", None),
+    ("notify", True, "critical", None)])
+def test_its_push_goes_by_the_feeds_setting(store, sent, push, muted, severity, level):  # noqa: F811
+    feed = store.create_feed("Papers", push=push, hermes_reports=True)
+    store.update_feed(feed["id"], {"muted": muted})
+    filed = json.loads(tool.handle({"action": "report", "feed": "Papers", "title": "One", "severity": severity},
+                                   store=store, profile=lambda: "work"))
+    if level is None:
+        assert sent == []
+        return
+    [event] = sent
+    assert (event["type"], event["level"], event["profile"], event["title"], event["body"]) == (
+        "feed.report", level, "work", "Papers", "One")
+    assert event["feed"] == {"id": feed["id"], "report": filed["id"], "name": "Papers", "severity": severity}
+
+
+def test_a_subagent_cant_file(store, sent):  # noqa: F811
+    store.create_feed("Papers", hermes_reports=True)
+    answer = json.loads(tool.handle({"action": "report", "feed": "Papers", "title": "One"}, session_id="child",
+                                    is_child=lambda session: True, store=store))
+    assert answer["error"] == "subagent" and store.feeds()[0]["reports"] == 0
+
+
+def test_a_store_from_before_starts_without_the_permission_and_an_older_plugin_still_uses_it(store, sent):  # noqa: F811
+    feed = store.create_feed("Papers")
+    store.post(feed["id"], feeds.parse_report(b"Old one", "text/plain"))
+    with sqlite3.connect(store.path) as db:
+        db.execute("ALTER TABLE feeds DROP COLUMN hermes_reports")
+        db.execute("ALTER TABLE reports DROP COLUMN by_hermes")
+    before = store.path.read_bytes()
+    assert store.feed(feed["id"])["hermes_reports"] is False and store.reports()["reports"][0]["by"] is None
+    assert store.path.read_bytes() == before  # reading adds nothing
+    assert _run(store, action="report", feed="Papers", title="One")["error"] == "not_allowed"
+    store.update_feed(feed["id"], {"hermes_reports": True})
+    assert _run(store, action="report", feed="Papers", title="One")["ok"]
+    with sqlite3.connect(store.path) as db:  # as the plugin before this wrote them
+        db.execute("INSERT INTO feeds (id, name, group_name, token, push, created, updated) VALUES "
+                   "('f_0123456789ab', 'Old', '', 't', 'badge', 1, 1)")
+        db.execute("INSERT INTO reports (id, feed, at, title, body, severity, links) VALUES "
+                   "('r_0123456789abcdef', 'f_0123456789ab', ?, 'T', '', 'info', '[]')", (store.clock.now,))
+    assert store.feed("f_0123456789ab")["hermes_reports"] is False
+    assert store.report("r_0123456789abcdef")["by"] is None
 
 
 # --- Who gets the tool ---------------------------------------------------------------------------------
