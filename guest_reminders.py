@@ -1,0 +1,628 @@
+"""A guest's reminders (guest access, stage 5): kept, fired and brought to their guest.
+
+"Remind me to pick up the kids at five" is kept here, by the guest lane, and
+never as a Hermes scheduled job. A job runs as the owner, with none of the
+guest's rules, shows in the owner's Scheduled list, and what it can't deliver
+goes to the owner. A reminder is only words with a time: no turn runs when it
+comes round, nothing of it is ever the owner's, and with the plugin off it
+stays silent.
+
+``conduit-guests/reminders.db`` (owner only) holds them, each with the guest,
+the bot and the grant it was made under. A reminder whose guest is gone or
+revoked, or whose bot was taken away, goes, and giving the bot back later
+doesn't bring it back (``granted``, the rule a queued turn keeps).
+
+The process with the lane's lease fires them (``tick``, from the loop's
+watcher). A due reminder becomes a delivery in one write, with the next time
+it comes round, so a restart in between neither loses it nor sends it twice:
+each way it goes carries an id made from the reminder and its time, which the
+mailbox, the push relay and Hermes' chat note each take once. A delivery that
+didn't reach every way is tried again for a day.
+
+It reaches its guest's devices only (``deliver``):
+
+- an envelope (``guest.reminder``) to each device, which its app shows;
+- a sealed push to each device that turned notifications on;
+- asked for as a message, or with no device that could be told, a note in the
+  guest's own chat with the bot, with no turn. Never in a chat the owner
+  started: a new chat of the guest's is made instead.
+
+A host that was off sends one late: what happens once always, with the time it
+was for, and what repeats only within ``REPEAT_LATE_S``.
+
+Only codes and counts are logged, never a reminder's words.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
+
+from . import (cron_bot_chat, guest_chats, guest_lane, guest_ledger, guest_protocol, guest_push, guest_records,
+               guest_reminder_times as times, guest_turns, hermes_store, session_titles, sqlite_journal)
+
+logger = logging.getLogger(__name__)
+
+FILE_NAME = "reminders.db"
+SCHEMA_VERSION = 1
+MAX_PER_GUEST = 50
+MAX_TEXT = 500
+HOWS = ("notification", "message")
+# A repeating reminder later than this is skipped: the next one is on its way.
+REPEAT_LATE_S = 3 * 3600
+# A delivery later than this says the time it was for.
+SAY_LATE_S = 5 * 60
+GIVE_UP_S = 24 * 3600
+RETRY_S = (15, 30, 60, 120, 300, 600)
+SWEEP_S = 600.0
+# How long the note waits for a turn running in the chat before the rest goes without it.
+NOTE_WAIT_S = 8.0
+ID = re.compile(r"^[0-9a-f]{16}\Z")
+_CLAIM = 50
+_COLUMNS = "id, guest, profile, identity, epoch, chat, text, how, zone, start, repeat, next_at, paused, created_at"
+
+_SCHEMA = """
+CREATE TABLE reminders (
+    id TEXT PRIMARY KEY, guest TEXT NOT NULL, profile TEXT NOT NULL, identity TEXT, epoch TEXT,
+    chat TEXT NOT NULL, text TEXT NOT NULL, how TEXT NOT NULL, zone TEXT NOT NULL, start TEXT NOT NULL,
+    repeat TEXT, next_at INTEGER, paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+);
+CREATE INDEX reminders_guest ON reminders (guest);
+CREATE INDEX reminders_due ON reminders (paused, next_at);
+CREATE TABLE deliveries (
+    id TEXT PRIMARY KEY, reminder TEXT NOT NULL, guest TEXT NOT NULL, profile TEXT NOT NULL, identity TEXT,
+    epoch TEXT, chat TEXT NOT NULL, text TEXT NOT NULL, how TEXT NOT NULL, zone TEXT NOT NULL,
+    due INTEGER NOT NULL, made_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+    next_try INTEGER NOT NULL, sent TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX deliveries_guest ON deliveries (guest);
+CREATE TABLE devices (
+    device TEXT PRIMARY KEY, guest TEXT NOT NULL, zone TEXT, shows INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
+);
+CREATE INDEX devices_guest ON devices (guest, at);
+"""
+
+
+class ReminderError(Exception):
+    """A reminder that can't be kept or changed: ``full``, ``gone``, ``past``, ``bad_*``, ``not_yours``."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Reminder:
+    id: str
+    guest: str
+    profile: str
+    identity: Optional[str]
+    epoch: Optional[str]
+    chat: str
+    text: str
+    how: str
+    zone: str
+    start: str
+    repeat: Optional[dict]
+    next_at: Optional[int]
+    paused: bool
+    created_at: int
+
+
+@dataclass(frozen=True)
+class Delivery:
+    id: str
+    reminder: str
+    guest: str
+    profile: str
+    identity: Optional[str]
+    epoch: Optional[str]
+    chat: str
+    text: str
+    how: str
+    zone: str
+    due: int
+    made_at: int
+    tries: int
+    sent: dict
+
+
+def grant_of(guest: guest_records.Guest, profile: str) -> tuple[Optional[str], Optional[str]]:
+    """What ties a reminder to the grant it was made under: the bot's own marker and the grant's epoch."""
+    return dict(guest.identities).get(profile), dict(guest.grant_epochs).get(profile)
+
+
+def granted(guest: Optional[guest_records.Guest], item: Any) -> bool:
+    """Whether the guest still has the bot the reminder was made with, under the same grant."""
+    return (guest is not None and guest.active and guest.id == item.guest and item.profile in guest.bots
+            and item.profile not in guest.stale_bots and grant_of(guest, item.profile) == (item.identity, item.epoch))
+
+
+def clean_text(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > MAX_TEXT:
+        raise ReminderError("bad_text")
+    return value.strip()
+
+
+def _reminder(row: tuple) -> Reminder:
+    fields = list(row)
+    fields[10] = json.loads(fields[10]) if fields[10] else None
+    fields[12] = bool(fields[12])
+    return Reminder(*fields)
+
+
+class Store:
+    def __init__(self, root: Any, *, clock: Callable[[], float] = time.time) -> None:
+        self.path = Path(root) / guest_lane.DIRECTORY / FILE_NAME
+        self.clock = clock
+        self._lock = threading.RLock()
+
+    def _now(self) -> int:
+        return int(self.clock())
+
+    @contextlib.contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if not self.path.exists():
+                os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600))
+            connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            try:
+                sqlite_journal.apply(connection, self.path)
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+                        for statement in _SCHEMA.split(";"):
+                            if statement.strip():
+                                connection.execute(statement)
+                        connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                    yield connection
+                except BaseException:
+                    connection.execute("ROLLBACK")
+                    raise
+                connection.execute("COMMIT")
+            finally:
+                connection.close()
+
+    @contextlib.contextmanager
+    def _read(self) -> Iterator[Optional[sqlite3.Connection]]:
+        """None with no reminder ever kept here. Raises sqlite3.Error when it can't be read."""
+        if not self.path.exists():
+            yield None
+            return
+        connection = sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=5)
+        try:
+            made = connection.execute("PRAGMA user_version").fetchone()[0]
+            yield connection if made else None
+        finally:
+            connection.close()
+
+    # Reminders ------------------------------------------------------------------------
+
+    def add(self, guest: guest_records.Guest, profile: str, chat: str, *, text: Any, start: Any, zone: str,
+            repeat: Any = None, how: Any = "notification") -> Reminder:
+        text, start, repeat, how = self._checked(text, start, repeat, how)
+        now = self._now()
+        following = self._following(start, zone, repeat, now)
+        identity, epoch = grant_of(guest, profile)
+        made = Reminder(secrets.token_hex(8), guest.id, profile, identity, epoch, chat, text, how, zone, start, repeat,
+                        following, False, now)
+        with self._write() as connection:
+            if connection.execute("SELECT COUNT(*) FROM reminders WHERE guest=?",
+                                  (guest.id,)).fetchone()[0] >= MAX_PER_GUEST:
+                raise ReminderError("full")
+            self._put(connection, made)
+        return made
+
+    @staticmethod
+    def _checked(text: Any, start: Any, repeat: Any, how: Any) -> tuple[str, str, Optional[dict], str]:
+        if how not in HOWS:
+            raise ReminderError("bad_how")
+        try:
+            start = times.check_start(start)
+            return clean_text(text), start, times.check_repeat(repeat, start), how
+        except times.TimeError as exc:
+            raise ReminderError(exc.code) from None
+
+    @staticmethod
+    def _following(start: str, zone: str, repeat: Optional[dict], now: int) -> int:
+        following = times.next_after(start, zone, repeat, now)
+        if following is None:
+            raise ReminderError("past")
+        if following > now + times.MAX_YEARS * 366 * 86400:
+            raise ReminderError("too_far")
+        return following
+
+    @staticmethod
+    def _put(connection: sqlite3.Connection, r: Reminder) -> None:
+        connection.execute(
+            f"INSERT OR REPLACE INTO reminders ({_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (r.id, r.guest, r.profile, r.identity, r.epoch, r.chat, r.text, r.how, r.zone, r.start,
+             json.dumps(r.repeat) if r.repeat else None, r.next_at, int(r.paused), r.created_at))
+
+    def of(self, guest: guest_records.Guest) -> list[Reminder]:
+        """The guest's reminders on the bots they still have, the soonest first and the paused last."""
+        with self._read() as connection:
+            rows = [] if connection is None else connection.execute(
+                f"SELECT {_COLUMNS} FROM reminders WHERE guest=? ORDER BY paused, next_at, created_at",
+                (guest.id,)).fetchall()
+        return [r for r in map(_reminder, rows) if granted(guest, r)]
+
+    def _edit(self, guest: guest_records.Guest, reminder_id: Any,
+              change: Callable[[Reminder], Optional[Reminder]]) -> Optional[Reminder]:
+        """``change`` on the guest's own reminder, in one write; another's, or one that's gone, is ``gone``."""
+        with self._write() as connection:
+            row = connection.execute(f"SELECT {_COLUMNS} FROM reminders WHERE id=? AND guest=?",
+                                     (str(reminder_id), guest.id)).fetchone()
+            found = _reminder(row) if row else None
+            if found is None or not granted(guest, found):
+                raise ReminderError("gone")
+            changed = change(found)
+            if changed is None:
+                connection.execute("DELETE FROM reminders WHERE id=?", (found.id,))
+                # One on its way that hasn't reached them yet goes with it.
+                connection.execute("DELETE FROM deliveries WHERE reminder=? AND guest=?", (found.id, guest.id))
+            else:
+                self._put(connection, changed)
+            return changed
+
+    def update(self, guest: guest_records.Guest, reminder_id: Any, *, text: Any = None, start: Any = None,
+               repeat: Any = ..., how: Any = None, zone: Optional[str] = None) -> Reminder:
+        now = self._now()
+
+        def change(old: Reminder) -> Reminder:
+            words, begins, again, way = self._checked(
+                old.text if text is None else text, old.start if start is None else start,
+                old.repeat if repeat is ... else repeat, old.how if how is None else how)
+            where = zone if zone and start is not None else old.zone
+            if (begins, again, where) == (old.start, old.repeat, old.zone):
+                return replace(old, text=words, how=way)
+            following = self._following(begins, where, again, now)
+            return replace(old, text=words, how=way, start=begins, repeat=again, zone=where, next_at=following)
+
+        return self._edit(guest, reminder_id, change)  # type: ignore[return-value]
+
+    def pause(self, guest: guest_records.Guest, reminder_id: Any) -> Reminder:
+        return self._edit(guest, reminder_id, lambda old: replace(old, paused=True))  # type: ignore[return-value]
+
+    def resume(self, guest: guest_records.Guest, reminder_id: Any) -> Reminder:
+        """On again from its next time; ``past`` for one whose only time went by while it was paused."""
+        now = self._now()
+
+        def change(old: Reminder) -> Reminder:
+            if not old.paused:
+                return old
+            return replace(old, paused=False, next_at=self._following(old.start, old.zone, old.repeat, now))
+
+        return self._edit(guest, reminder_id, change)  # type: ignore[return-value]
+
+    def delete(self, guest: guest_records.Guest, reminder_id: Any) -> None:
+        self._edit(guest, reminder_id, lambda _old: None)
+
+    def drop(self, reminder_id: str) -> None:
+        with self._write() as connection:
+            connection.execute("DELETE FROM reminders WHERE id=?", (reminder_id,))
+            connection.execute("DELETE FROM deliveries WHERE reminder=?", (reminder_id,))
+
+    def forget_guest(self, guest_id: str) -> None:
+        if not self.path.exists():
+            return
+        with self._write() as connection:
+            for table in ("reminders", "deliveries", "devices"):
+                connection.execute(f"DELETE FROM {table} WHERE guest=?", (guest_id,))
+
+    def drop_ungranted(self, guests: dict[str, guest_records.Guest]) -> int:
+        """Deletes what no grant holds any more: a guest gone or revoked, a bot taken away. Returns how many."""
+        if not self.path.exists():
+            return 0
+        with self._write() as connection:
+            rows = [_reminder(row) for row in connection.execute(f"SELECT {_COLUMNS} FROM reminders")]
+            gone = [r.id for r in rows if not granted(guests.get(r.guest), r)]
+            connection.executemany("DELETE FROM reminders WHERE id=?", [(i,) for i in gone])
+            known = {row[0] for row in connection.execute("SELECT DISTINCT guest FROM devices")}
+            connection.executemany("DELETE FROM devices WHERE guest=?", [(g,) for g in known - set(guests)])
+        return len(gone)
+
+    # Devices --------------------------------------------------------------------------
+
+    def note_device(self, guest_id: str, device_id: str, zone: Any = None, *, shows: bool = False) -> None:
+        """The time zone a device says it's in, and whether its app shows reminders. Written when either changes."""
+        zone = times.zone_name(zone)
+        if zone is None and not shows:
+            return
+        with self._read() as connection:
+            row = None if connection is None else connection.execute(
+                "SELECT zone, shows FROM devices WHERE device=? AND guest=?", (device_id, guest_id)).fetchone()
+            newest = None if connection is None else connection.execute(
+                "SELECT device FROM devices WHERE guest=? AND zone IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT 1",
+                (guest_id,)).fetchone()
+        old_zone, old_shows = row or (None, 0)
+        if row and (zone or old_zone) == old_zone and bool(old_shows) >= shows and newest == (device_id,):
+            return
+        with self._write() as connection:
+            connection.execute("INSERT OR REPLACE INTO devices (device, guest, zone, shows, at) VALUES (?,?,?,?,?)",
+                               (device_id, guest_id, zone or old_zone, int(shows or bool(old_shows)), self._now()))
+
+    def zone_of(self, guest_id: str) -> Optional[str]:
+        """The time zone of the device the guest last wrote from."""
+        with self._read() as connection:
+            row = None if connection is None else connection.execute(
+                "SELECT zone FROM devices WHERE guest=? AND zone IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT 1",
+                (guest_id,)).fetchone()
+        return row[0] if row else None
+
+    def shows_on(self, guest_id: str) -> frozenset[str]:
+        with self._read() as connection:
+            return frozenset() if connection is None else frozenset(row[0] for row in connection.execute(
+                "SELECT device FROM devices WHERE guest=? AND shows=1", (guest_id,)))
+
+    # Firing ---------------------------------------------------------------------------
+
+    def claim_due(self) -> int:
+        """Turns every due reminder into a delivery and moves it on to its next
+        time (one that happens once goes), in one write. Returns how many."""
+        now = self._now()
+        with self._read() as connection:
+            if connection is None or connection.execute(
+                    "SELECT 1 FROM reminders WHERE paused=0 AND next_at<=? LIMIT 1", (now,)).fetchone() is None:
+                return 0
+        claimed = 0
+        with self._write() as connection:
+            for row in connection.execute(
+                    f"SELECT {_COLUMNS} FROM reminders WHERE paused=0 AND next_at<=? ORDER BY next_at LIMIT ?",
+                    (now, _CLAIM)).fetchall():
+                r = _reminder(row)
+                due = times.last_until(r.start, r.zone, r.repeat, r.next_at or now, now)
+                if r.repeat is None or now - due <= REPEAT_LATE_S:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO deliveries (id, reminder, guest, profile, identity, epoch, chat, text, "
+                        "how, zone, due, made_at, next_try) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (f"{r.id}.{due}", r.id, r.guest, r.profile, r.identity, r.epoch, r.chat, r.text, r.how, r.zone,
+                         due, now, now))
+                    claimed += 1
+                following = times.next_after(r.start, r.zone, r.repeat, now)
+                if following is None:
+                    connection.execute("DELETE FROM reminders WHERE id=?", (r.id,))
+                else:
+                    connection.execute("UPDATE reminders SET next_at=? WHERE id=?", (following, r.id))
+        return claimed
+
+    def waiting(self) -> list[Delivery]:
+        """The deliveries whose turn it is to be tried."""
+        with self._read() as connection:
+            rows = [] if connection is None else connection.execute(
+                "SELECT id, reminder, guest, profile, identity, epoch, chat, text, how, zone, due, made_at, tries, sent "
+                "FROM deliveries WHERE next_try<=? ORDER BY due LIMIT ?", (self._now(), _CLAIM)).fetchall()
+        return [Delivery(*row[:13], json.loads(row[13])) for row in rows]
+
+    def still_waits(self, delivery_id: str) -> bool:
+        """False once its guest deleted the reminder or left."""
+        with self._read() as connection:
+            return connection is not None and connection.execute(
+                "SELECT 1 FROM deliveries WHERE id=?", (delivery_id,)).fetchone() is not None
+
+    def note_sent(self, delivery_id: str, sent: dict) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE deliveries SET sent=? WHERE id=?", (json.dumps(sent), delivery_id))
+
+    def settle(self, delivery: Delivery, *, done: bool) -> None:
+        """Drops a delivery that's done or a day old, else sets its next try."""
+        now = self._now()
+        with self._write() as connection:
+            if done or now - delivery.made_at >= GIVE_UP_S:
+                connection.execute("DELETE FROM deliveries WHERE id=?", (delivery.id,))
+            else:
+                wait = RETRY_S[min(delivery.tries, len(RETRY_S) - 1)]
+                connection.execute("UPDATE deliveries SET tries=tries+1, next_try=? WHERE id=?",
+                                   (now + wait, delivery.id))
+
+
+# --- On the wire ------------------------------------------------------------------------
+
+
+def row(r: Reminder) -> dict:
+    """A reminder as its guest's Reminders screen reads it."""
+    return {"id": r.id, "bot": r.profile, "text": r.text, "how": r.how, "at": None if r.paused else r.next_at,
+            "zone": r.zone, "start": r.start, "repeat": r.repeat, "paused": r.paused}
+
+
+def owner_jobs(home: Any, guest: guest_records.Guest) -> list[dict]:
+    """The bot's own scheduled jobs, which a Shared guest sees by name and next
+    time only: never what a job says or does, and nothing at all for a Private guest."""
+    if guest.mode != "shared":
+        return []
+    found: list[dict] = []
+    for bot in guest.live_bots:
+        for job in _jobs(guest_chats._profile_home(home, bot)):
+            name, paused = job.get("name"), job.get("state") == "paused"
+            at = _instant(job.get("next_run_at"))
+            if not isinstance(name, str) or not name.strip() or (at is None and not paused) \
+                    or (not paused and (not job.get("enabled", True) or job.get("state") == "completed")):
+                continue
+            found.append({"bot": bot, "name": " ".join(name.split())[:80], "at": None if paused else at,
+                          "paused": paused})
+    found.sort(key=lambda job: (job["paused"], job["at"] or 0, job["name"]))
+    return found[:MAX_PER_GUEST]
+
+
+def _jobs(home: Path) -> list[dict]:
+    try:
+        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    jobs = data.get("jobs") if isinstance(data, dict) else data
+    if isinstance(jobs, dict):
+        jobs = list(jobs.values())
+    return [job for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
+
+
+def _instant(value: Any) -> Optional[int]:
+    from datetime import datetime
+
+    try:
+        return int(datetime.fromisoformat(str(value)).timestamp())
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+# --- Firing -----------------------------------------------------------------------------
+
+
+class Clockwork:
+    """One loop's reminders: ``tick`` from its watcher while it holds the lease."""
+
+    def __init__(self, loop: Any) -> None:
+        self.loop = loop
+        self.store = Store(loop.root, clock=loop.clock)
+        self._out: set[str] = set()
+        self._guard = threading.Lock()
+        self._swept_at: Optional[float] = None
+
+    def tick(self) -> int:
+        """Claims what's due and starts what waits, off this thread. Returns how many started."""
+        if not self.loop.holding() or not self.store.path.exists():
+            return 0
+        if self._swept_at is None or time.monotonic() - self._swept_at >= SWEEP_S:
+            self._swept_at = time.monotonic()
+            self.store.drop_ungranted({guest.id: guest for guest in self.loop.records.all()})
+        self.store.claim_due()
+        started = 0
+        for delivery in self.store.waiting():
+            with self._guard:
+                if delivery.id in self._out:
+                    continue
+                self._out.add(delivery.id)
+            started += 1
+            self.loop.run_io(f"reminder-{delivery.id}", lambda d=delivery: self._deliver(d))
+        return started
+
+    def _deliver(self, delivery: Delivery) -> None:
+        try:
+            if self.loop.holding():
+                self.store.settle(delivery, done=deliver(self.loop, self.store, delivery))
+        except Exception as exc:  # noqa: BLE001 - tried again later, or by the next holder
+            logger.warning("A guest's reminder didn't go (%s)", getattr(exc, "code", type(exc).__name__))
+            with contextlib.suppress(Exception):
+                self.store.settle(delivery, done=False)
+        finally:
+            with self._guard:
+                self._out.discard(delivery.id)
+
+
+def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
+    """Brings one due reminder to its guest's devices. True when there's
+    nothing left to do for it: it went every way it should, or it's no longer
+    the guest's to get. What went is noted as it goes, so a try after a restart
+    sends only the rest."""
+    guest = loop.records.get(delivery.guest)
+    if not granted(guest, delivery):
+        logger.info("A due reminder dropped: its guest no longer has the bot")
+        return True
+    if delivery.profile in guest.unavailable_bots:
+        return False
+    sent = dict(delivery.sent)
+
+    def note(**more: Any) -> None:
+        sent.update(more)
+        store.note_sent(delivery.id, sent)
+
+    pushes = [d for d in guest.devices if isinstance(d.push, dict) and d.push.get("e2e")]
+    shows = store.shows_on(guest.id)
+    if "chat" not in sent and (delivery.how == "message" or not (pushes or any(d.id in shows for d in guest.devices))):
+        chat = _post(loop, guest, delivery)
+        if chat:
+            note(chat=chat)
+    # Fixed at the first send: an envelope sent again under its id has to say the same.
+    if "told" not in sent:
+        note(told=sent.get("chat") or "")
+    if not _still(loop, store, delivery):  # posting may have outlasted the grant, or the guest deleted it
+        return True
+    now = loop.clock()
+    late = now - delivery.due > SAY_LATE_S
+    bot_name = session_titles._bot_name(guest_chats._profile_home(loop.home, delivery.profile))
+    finished = "chat" in sent or delivery.how != "message" or not can_post()
+    body = guest_protocol.reminder_body(delivery.id, delivery.profile, delivery.text, delivery.due, sent["told"] or None)
+    for device in guest.devices:
+        if f"lane:{device.id}" in sent:
+            continue
+        peer = loop.lane.peer(device.id)
+        if peer is None:
+            continue
+        try:
+            loop.lane.send(peer, guest_protocol.REMINDER, guest_protocol.reminder_id(delivery.id), body)
+            note(**{f"lane:{device.id}": 1})
+        except Exception as exc:  # noqa: BLE001 - the others still hear; this one is tried again
+            finished = False
+            logger.info("A reminder's envelope not sent (%s)", getattr(exc, "code", type(exc).__name__))
+    said = f"{delivery.text} ({times.clock(delivery.due, delivery.zone)})" if late else delivery.text
+    event = guest_push.event_for("response.ready", turn_id=f"reminder:{delivery.id}", chat_id=sent["told"],
+                                 bot=delivery.profile, bot_name=bot_name, title=bot_name, body=said,
+                                 inbox=loop.lane.identity().inbox, level="time-sensitive",
+                                 slot=f"guest-reminder:{delivery.reminder}")
+    for device in pushes:
+        if f"push:{device.id}" in sent:
+            continue
+        if guest_push.send_one(loop, guest.id, device, event):
+            note(**{f"push:{device.id}": 1})
+        else:
+            finished = False
+    if finished:
+        logger.info("A guest's reminder went to %d devices (%d by push)", len(guest.devices), len(pushes))
+    return finished
+
+
+def _still(loop: Any, store: Store, delivery: Delivery) -> bool:
+    return store.still_waits(delivery.id) and granted(loop.records.get(delivery.guest), delivery)
+
+
+# --- The note in the chat -----------------------------------------------------------------
+
+
+def can_post() -> bool:
+    return hermes_store.can("append_completion_note")
+
+
+def _post(loop: Any, guest: guest_records.Guest, delivery: Delivery) -> Optional[str]:
+    """The reminder as a note in the guest's own chat with the bot, no turn.
+    The chat's id, None when it couldn't be written now."""
+    if not can_post():
+        return None
+    home = loop.profile_home(delivery.profile)
+    chat = loop.ledger.chat(delivery.chat)
+    own = (chat is not None and chat.profile == delivery.profile and chat.started_by == guest.id
+           and guest_chats.can_see(guest, chat, None, loop.ledger))
+    if own:
+        from . import guest_rules  # its tool rules load more of the plugin than the reminders need
+
+        own = guest_rules._session_row(home, delivery.chat) is not None  # the chat may have been deleted since
+    chat_id = delivery.chat
+    if not own:
+        endpoint = guest_turns.api_endpoint(home, delivery.profile)
+        chat_id = guest_turns.create_chat(*endpoint, guest_id=guest.id)
+        try:
+            loop.ledger.add_chat(guest_ledger.Chat(chat_id, delivery.profile, guest.id, guest.mode, int(loop.clock()),
+                                                   profile_identity=delivery.identity))
+        except Exception:
+            guest_turns.delete_chat(*endpoint, chat_id)
+            raise
+    error = cron_bot_chat.write_note(home, chat_id, guest_chats.reminder_note(guest.name, delivery.text),
+                                     f"conduit-guest-reminder:{delivery.id}", in_process=lambda _home: False,
+                                     marks={"conduit_guest_reminder": True}, wait_s=NOTE_WAIT_S)
+    if error is None:
+        return chat_id
+    logger.info("A guest's reminder waits to be written into its chat")
+    if not own:
+        guest_turns.delete_chat(*endpoint, chat_id)
+        loop.ledger.forget_chat(chat_id)
+    return None
+

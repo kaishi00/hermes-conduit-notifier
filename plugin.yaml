@@ -72,6 +72,7 @@ provides_tools:
   - work_directory
   - work_progress
   - conduit_room_work
+  - conduit_reminders
 provides_middleware:
   - tool_execution
 config_schema:

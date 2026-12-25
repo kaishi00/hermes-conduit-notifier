@@ -61,13 +61,14 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
+import sqlite3
 from typing import TYPE_CHECKING, Any, Optional
 
 import json
 from pathlib import Path
 
 from . import (guest_chats, guest_desk, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol,
-               guest_records, guest_turns, room_mailbox, room_setup, sealing, session_titles)
+               guest_records, guest_reminders, guest_turns, room_mailbox, room_setup, sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .guest_lane import GuestPeer
@@ -303,9 +304,19 @@ def _classic_marker(guest: guest_records.Guest, device: str, bot: str) -> str:
     return hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
 
 
+def _note_zone(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict, *,
+               shows: bool = False) -> None:
+    """Where the guest is, as their device says: what "at five" means when the bot sets them a reminder."""
+    try:
+        loop.reminders.store.note_device(guest.id, peer.id, request.get("zone"), shows=shows)
+    except Exception as exc:  # noqa: BLE001 - the message still goes; a reminder uses the zone kept before
+        logger.info("A guest device's time zone not kept (%s)", type(exc).__name__)
+
+
 def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     ledger = loop.ledger
     turn_id, chat_id = request["turn"], request["chat"]
+    _note_zone(loop, guest, peer, request)
     code = _grant_refusal(guest, request.get("bot"))
     if code is not None:
         return refused(request, code)
@@ -971,7 +982,7 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     """Ends a guest, every device at once, in this order, so a crash midway
     leaves a guest who is revoked and can't send: the record is marked
     revoked (every envelope after is answered ``guest.revoked``), their
-    turns are stopped and closed, each device is told, each device's sender
+    reminders are deleted, their turns are stopped and closed, each device is told, each device's sender
     is deleted with what it left, the ledger forgets them (turns, replies,
     Always allows; with ``delete_chats`` their Private chats too, each
     deleted in Hermes first, and the ledger rows of the Shared chats they
@@ -987,6 +998,11 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     (``GuestLoop.still_theirs``)."""
     loop = _loop_for(root, loop)
     guest = loop.records.revoke(guest_id)
+    # Before anything that can fail: none goes to someone who has gone (a due one checks the record too).
+    try:
+        loop.reminders.store.forget_guest(guest_id)
+    except sqlite3.Error as exc:
+        logger.warning("A revoked guest's reminders not deleted yet (%s)", type(exc).__name__)
     loop.end_guest_turns(guest_id)
     _forget_pushes(guest)  # the record goes below, and every pairing with it
     for device in guest.devices:
@@ -1026,6 +1042,8 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
         for chat in loop.ledger.chats_of(guest_id):
             if chat.id not in kept:
                 loop.ledger.forget_chat(chat.id)
+    # Again now their turns are over (one may have set another), and it must work before the record goes.
+    loop.reminders.store.forget_guest(guest_id)
     loop.records.forget(guest_id)
     # A send that began its turn after the ledger forgot the guest, and read the record (revoked)
     # before it went, ended that turn without running it: its row goes too.
@@ -1262,6 +1280,31 @@ def on_push(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     return None
 
 
+# --- Reminders (stage 5) -----------------------------------------------------------
+
+
+def on_reminders(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """The guest's Reminders screen: their own reminders, and for a Shared
+    guest the names and times of the bot's scheduled jobs. Pause, resume and
+    delete reach only one of their own (``gone`` for anything else, another
+    guest's and the owner's included)."""
+    _note_zone(loop, guest, peer, request, shows=True)
+    store = loop.reminders.store
+    try:
+        if request["do"] == "pause":
+            store.pause(guest, request["id"])
+        elif request["do"] == "resume":
+            store.resume(guest, request["id"])
+        elif request["do"] == "delete":
+            store.delete(guest, request["id"])
+    except guest_reminders.ReminderError as exc:
+        return refused(request, exc.code)
+    data = {"reminders": [guest_reminders.row(r) for r in store.of(guest)],
+            "others": guest_reminders.owner_jobs(loop.home, guest)}
+    body = guest_protocol.reply_body(request["req"], data)
+    return body if guest_protocol.encoded_len(body) <= guest_protocol.DONE_PART_BYTES else refused(request, "too_large")
+
+
 def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: str, text: str) -> None:
     """A guest's notification for their turn's close (``response.ready`` with
     the reply's first words, ``turn.failed``) or prompt (``approval.needed``),
@@ -1302,4 +1345,5 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.ATTACH: on_attach,
     guest_protocol.FILE: on_file,
     guest_protocol.PUSH: on_push,
+    guest_protocol.REMINDERS: on_reminders,
 }

@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
-               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_admissions, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_admissions, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -315,6 +315,8 @@ def register(ctx: Any) -> None:
     room_asks.register(ctx, is_child=_is_child, profile=_current_profile)
     room_free_busy.register(ctx, is_child=_is_child)
     link_ask_tool.register(ctx, is_child=_is_child, profile=_current_profile)
+    # A guest's own reminders (guest access, stage 5): only in that guest's turns.
+    guest_reminders_tool.register(ctx, whose=_guest_sandbox)
     # Bot workstreams (designs/bot-mode-coordinator): a bot's Bot Chat
     # coordinates work sessions of its own; on for every bot unless turned off.
     work_tool.register(ctx, is_child=_is_child)

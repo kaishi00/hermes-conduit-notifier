@@ -222,7 +222,7 @@ def test_a_late_push_refusal_does_not_clear_a_newer_pairing(loop, records, relay
     device = records_module.Device(id="dev-a", name="phone", joined_at=0, last_seen=0, push=old)
     event = guest_push.event_for("response.ready", turn_id="turn-old", chat_id="chat", bot="laifu",
                                  bot_name="Furina", title="Furina", body="Hi", inbox="owner-guest-inbox")
-    guest_push._send_one(loop, guest.id, device, event)
+    guest_push.send_one(loop, guest.id, device, event)
     assert records.get(guest.id).devices[0].push["credential"] == "cred-new"
 
 

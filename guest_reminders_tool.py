@@ -1,0 +1,245 @@
+"""A guest asks their bot to remind them (guest access, stage 5): ``conduit_reminders``.
+
+Only a guest's turn may use it, and only on that guest's own reminders
+(guest_reminders): whose turn a call is in is asked fresh, by the lookup the
+guest rules use, and one that can't be told apart gets nothing. In the
+owner's turns, rooms and scheduled jobs it refuses and names what to use
+instead. It's offered only on a host that has a guest.
+
+It needs no ``commands`` switch: a reminder runs nothing on the host. It is
+in the toolset room setup already keeps for every shared bot
+(``conduit_rooms``), so no bot needs setting up again.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import guest_lane, guest_ledger, guest_records, guest_reminder_times as times, guest_reminders, guest_rules
+
+logger = logging.getLogger("hermes.plugins.conduit_push")
+
+TOOL_NAME = guest_rules.REMINDERS_TOOL
+TOOLSET = "conduit_rooms"
+ACTIONS = ("create", "list", "update", "pause", "resume", "delete")
+REPEATS = {"once": None, "hourly": "hour", "daily": "day", "weekdays": "week", "weekly": "week", "monthly": "month",
+           "yearly": "year"}
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+DESCRIPTION = (
+    "Remind the guest you're talking to: set, list, change, pause or delete their reminders. For someone the owner "
+    "shared you with, in their chat with you, whenever they ask to be reminded of something; it reaches the guest's own "
+    "phone or computer and never the owner's. Never use cronjob_manage for that: it belongs to the owner. Times are the guest's local time: if you don't know the "
+    "time where they are, call list first, which says it. The result says when it will go and how it reaches them; "
+    "tell them both. A reminder is fixed words: nothing is looked up or done when it comes."
+)
+
+SCHEMA: dict[str, Any] = {
+    "name": TOOL_NAME,
+    "description": DESCRIPTION,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": list(ACTIONS)},
+            "text": {"type": "string", "maxLength": guest_reminders.MAX_TEXT,
+                     "description": "What they'll read when it comes, written to them (\"Time to pick up the kids\")."},
+            "at": {"type": "string", "description": "When, or the first time it comes: 2026-12-26T17:00, their local "
+                                                    "time, no offset."},
+            "in_minutes": {"type": "integer", "minimum": 1, "maximum": 10080,
+                           "description": "Instead of at, for \"in 20 minutes\"."},
+            "repeat": {"type": "string", "enum": list(REPEATS), "description": "Default once."},
+            "every": {"type": "integer", "minimum": 1, "maximum": times.MAX_INTERVAL,
+                      "description": "With repeat: every so many (2 with weekly: every other week)."},
+            "days": {"type": "array", "items": {"type": "string", "enum": list(DAYS)},
+                     "description": "With weekly: which days."},
+            "how": {"type": "string", "enum": list(guest_reminders.HOWS),
+                    "description": "notification (default), or message to also write it in their chat with you."},
+            "id": {"type": "string", "description": "Which one, from list. For update, pause, resume and delete."},
+        },
+        "required": ["action"],
+    },
+}
+
+NOT_A_GUEST = ("conduit_reminders only sets reminders for a guest, in that guest's own chat. For the user, use "
+               "cronjob_manage, or conduit_calendar for a reminder on their iPhone.")
+UNSURE = "Couldn't check whose chat this is just now. Try again in a moment."
+_ERRORS = {
+    "full": f"They already have {guest_reminders.MAX_PER_GUEST} reminders, the most there can be. Offer to delete one.",
+    "gone": "They have no reminder with that id. Call list to see theirs.",
+    "past": "That time has already passed where they are. Check now and ask them which day they mean.",
+    "too_far": f"That's more than {times.MAX_YEARS} years away. Check the year.",
+    "bad_time": "at is their local date and time, like 2026-12-26T17:00, with no offset.",
+    "bad_repeat": "repeat, every or days can't be read.",
+    "bad_how": "how is notification or message.",
+    "bad_text": f"text is 1 to {guest_reminders.MAX_TEXT} characters.",
+}
+
+
+def available() -> bool:
+    """Offered only on a host with a guest, or an invite waiting for one:
+    Hermes keeps this answer for half a minute, and someone who has just
+    joined may ask at once."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        root = guest_ledger.ledger_root(Path(get_hermes_home()))
+        if not (root / guest_lane.DIRECTORY / guest_records.FILE_NAME).exists():
+            return False
+        return guest_records.GuestRecords(root, profile_names=set).has_any()
+    except Exception:  # noqa: BLE001 - a list that can't be read: the call itself says so
+        return False
+
+
+def register(ctx: Any, *, whose: Callable[[dict], Any]) -> None:
+    """Registers the tool, if this Hermes supports plugin tools. ``whose``
+    answers whose turn a call is in, as the guest rules have it."""
+    if not hasattr(ctx, "register_tool"):
+        return
+
+    def handler(args: Any, session_id: Any = None, task_id: Any = None, turn_id: Any = None, **_: Any) -> str:
+        return handle(args, turn=lambda: whose({"session_id": session_id, "task_id": task_id, "turn_id": turn_id}))
+
+    tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler, "check_fn": available}
+    try:
+        try:
+            ctx.register_tool(**tool, description=DESCRIPTION, emoji="⏰")
+        except TypeError:
+            ctx.register_tool(**tool)
+    except Exception:  # noqa: BLE001
+        logger.warning("conduit_push: could not register %s", TOOL_NAME, exc_info=True)
+
+
+def _say(**fields: Any) -> str:
+    return json.dumps(fields, ensure_ascii=False)
+
+
+def handle(args: Any, *, turn: Callable[[], Any], home: Any = None, clock: Callable[[], float] = time.time) -> str:
+    args = args if isinstance(args, dict) else {}
+    try:
+        found = turn()
+        if found is guest_rules.UNKNOWN or found is guest_rules.GONE:
+            return _say(error=UNSURE)
+        if not isinstance(found, guest_rules.GuestTurn):
+            return _say(error=NOT_A_GUEST)
+        if home is None:
+            from hermes_constants import get_hermes_home
+
+            home = get_hermes_home()
+        guest = guest_rules.guest_record(home, found.guest_id)
+        if guest is None or not guest.active or found.turn.profile not in guest.live_bots:
+            return _say(error=UNSURE)
+        store = guest_reminders.Store(guest_ledger.ledger_root(Path(home)), clock=clock)
+        return _answer(args, guest, found, store, clock(), home)
+    except guest_reminders.ReminderError as exc:
+        return _say(error=_ERRORS.get(exc.code, "That reminder couldn't be kept."))
+    except Exception as exc:  # noqa: BLE001 - never what was asked: only the error's type is logged
+        logger.warning("conduit_push: a guest's reminder call failed (%s)", type(exc).__name__)
+        return _say(error="Reminders can't be reached right now. Tell them it wasn't set, and try again in a moment.")
+
+
+def _answer(args: dict, guest: guest_records.Guest, found: guest_rules.GuestTurn, store: guest_reminders.Store,
+            now: float, home: Any) -> str:
+    action = args.get("action")
+    if action not in ACTIONS:
+        return _say(error=f"action is one of {', '.join(ACTIONS)}.")
+    known = store.zone_of(guest.id)
+    zone = known or host_zone()
+    here = {"now": times.words(now, zone), "time_zone": zone}
+    if known is None:
+        here["time_zone_note"] = ("Their device hasn't said where it is, so this is the host's time zone. Check the "
+                                  "time with them.")
+    if action == "list":
+        return _say(reminders=[_shown(r) for r in store.of(guest)], **here)
+    if action == "delete":
+        store.delete(guest, args.get("id"))
+        return _say(deleted=True, **here)
+    if action in ("pause", "resume"):
+        return _say(reminder=_shown(getattr(store, action)(guest, args.get("id"))), **here)
+    start = _start(args, zone, now)
+    how = args.get("how")
+    if action == "create":
+        if start is None:
+            return _say(error=_ERRORS["bad_time"], **here)
+        kept = store.add(guest, found.turn.profile, found.turn.chat_id, text=args.get("text"), start=start, zone=zone,
+                         repeat=_repeat(args), how="notification" if how is None else how)
+        # A revoke deletes a guest's reminders after it marks them: either it finds this one, or this read sees it.
+        if not guest_reminders.granted(guest_rules.guest_record(home, guest.id), kept):
+            store.drop(kept.id)
+            return _say(error=UNSURE)
+    else:
+        kept = store.update(guest, args.get("id"), text=args.get("text"), start=start, zone=zone, how=how,
+                            repeat=_repeat(args) if "repeat" in args or "days" in args or "every" in args else ...)
+    return _say(reminder=_shown(kept), reaches_them=_reach(guest, kept, store), **here)
+
+
+def _start(args: dict, zone: str, now: float) -> Optional[str]:
+    minutes = args.get("in_minutes")
+    if args.get("at") is not None:
+        return args["at"]
+    if minutes is None:
+        return None
+    if type(minutes) is not int or not 1 <= minutes <= 10080:
+        raise guest_reminders.ReminderError("bad_time")
+    # Rounded up: "in a minute" is never already past.
+    return (times.local(now, zone) + timedelta(minutes=minutes, seconds=59)).strftime("%Y-%m-%dT%H:%M")
+
+
+def _repeat(args: dict) -> Optional[dict]:
+    name = args.get("repeat", "weekly" if args.get("days") else "once")
+    if name not in REPEATS:
+        raise guest_reminders.ReminderError("bad_repeat")
+    unit = REPEATS[name]
+    if unit is None:
+        return None
+    repeat: dict = {"unit": unit, "interval": args.get("every", 1)}
+    if name == "weekdays":
+        repeat["days"] = [0, 1, 2, 3, 4]
+    elif unit == "week" and args.get("days"):
+        days = args["days"]
+        if not isinstance(days, list) or not all(day in DAYS for day in days):
+            raise guest_reminders.ReminderError("bad_repeat")
+        repeat["days"] = [DAYS.index(day) for day in days]
+    return repeat
+
+
+def _shown(r: guest_reminders.Reminder) -> dict:
+    shown: dict = {"id": r.id, "text": r.text, "how": r.how}
+    if r.paused:
+        shown["paused"] = True
+    elif r.next_at is not None:
+        shown["next"] = times.words(r.next_at, r.zone)
+    if r.repeat:
+        shown["repeats"] = {"every": r.repeat["interval"], "unit": r.repeat["unit"],
+                            **({"days": [DAYS[day] for day in r.repeat["days"]]} if "days" in r.repeat else {})}
+    return shown
+
+
+def _reach(guest: guest_records.Guest, r: guest_reminders.Reminder, store: guest_reminders.Store) -> str:
+    told = any(isinstance(d.push, dict) and d.push.get("e2e") for d in guest.devices)
+    if told:
+        return "A notification on their phone" + (", and a message in this chat." if r.how == "message" else ".")
+    if any(d.id in store.shows_on(guest.id) for d in guest.devices):
+        return ("In their Conduit app when it's open. Notifications aren't on for a phone: on an iPhone or iPad they "
+                "can turn them on in Conduit's Settings, Notifications.")
+    return ("As a message in their chat with you. For a notification too, they can turn on Settings, Notifications "
+            "in Conduit.")
+
+
+def host_zone() -> str:
+    try:
+        from hermes_time import get_timezone_name
+
+        name = times.zone_name(get_timezone_name())
+        if name:
+            return name
+    except Exception:  # noqa: BLE001 - an older Hermes, or none set
+        pass
+    try:
+        return times.zone_name(str(Path("/etc/localtime").resolve()).split("zoneinfo/", 1)[1]) or "UTC"
+    except (OSError, IndexError):
+        return "UTC"

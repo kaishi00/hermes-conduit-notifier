@@ -1260,7 +1260,7 @@ imports:
   hermes_state_wal:
     optional: ["apply_wal_with_fallback"]
   hermes_time:
-    optional: ["now"]
+    optional: ["get_timezone_name", "now"]
   hermes_yaml:
     optional: ["*"]
   plugins.memory:

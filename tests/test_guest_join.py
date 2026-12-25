@@ -178,7 +178,7 @@ def test_a_guest_joins_and_lists_their_bots(host, tmp_path, mailbox_url):
     assert host.poll_once(wait=0) == 1
     [(kind, message_id, reply)] = app.read()
     assert kind == protocol.REPLY and message_id == protocol.reply_id("bots-0001")
-    assert reply == protocol.reply_body("bots-0001", {"bots": welcome["bots"], "features": ["files", "push"]})
+    assert reply == protocol.reply_body("bots-0001", {"bots": welcome["bots"], "features": ["files", "push", "reminders"]})
     assert protocol.encoded_len(reply) <= protocol.DONE_PART_BYTES
 
 

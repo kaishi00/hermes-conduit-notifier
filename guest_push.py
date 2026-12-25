@@ -87,11 +87,11 @@ def claim(request: dict, *, owner: str) -> dict:
 
 
 def event_for(kind: str, *, turn_id: str, chat_id: str, bot: str, bot_name: str, title: str, body: str,
-              inbox: str) -> dict:
+              inbox: str, level: Optional[str] = None, slot: str = "") -> dict:
     """The event one guest push sends: the chat, the bot and the owner's guest inbox, never a host path."""
     identifier = hashlib.sha256(f"guest:{inbox}:{turn_id}:{kind}".encode("utf-8")).hexdigest()[:32]
     event = events.push_event(kind, identifier=identifier, session_id=chat_id, profile=bot, profile_name=bot_name,
-                              title=title, body=body)
+                              title=title, body=body, level=level, slot=slot)
     event["guest"] = inbox
     return event
 
@@ -105,7 +105,7 @@ def send(loop: Any, guest: guest_records.Guest, event: dict) -> Optional[threadi
 
     def run() -> None:
         for device in targets:
-            _send_one(loop, guest.id, device, event)
+            send_one(loop, guest.id, device, event)
 
     worker = threading.Thread(target=run, name="conduit-guest-push", daemon=True)
     worker.start()
@@ -118,7 +118,9 @@ def _state(push: dict) -> dict:
             "e2e": push["e2e"]}
 
 
-def _send_one(loop: Any, guest_id: str, device: guest_records.Device, event: dict) -> None:
+def send_one(loop: Any, guest_id: str, device: guest_records.Device, event: dict) -> bool:
+    """Sends ``event`` to one device. False when it's worth sending again: the
+    relay didn't answer, or refused it for now."""
     state = _state(device.push)
     try:
         relay_urls.check_request_url(f"{state['relay_url'].rstrip('/')}/v1/events")
@@ -130,8 +132,12 @@ def _send_one(loop: Any, guest_id: str, device: guest_records.Device, event: dic
                 loop.records.drop_push(guest_id, device.id, state["credential"])
             except Exception as error:  # noqa: BLE001 — the next refusal drops it then
                 logger.info("A refused guest pairing not dropped (%s)", type(error).__name__)
+            return True
+        return False
     except Exception as exc:  # noqa: BLE001 — a push never fails the turn
         logger.info("A guest's push didn't go (%s)", type(exc).__name__)
+        return False
+    return True
 
 
 def forget(device: guest_records.Device) -> None:

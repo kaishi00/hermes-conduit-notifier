@@ -154,7 +154,8 @@ def test_every_registered_conduit_tool_is_blocked_unless_allowed(monkeypatch, tm
     for name in (plugin.call_tool.TOOL_NAME, plugin.show_tool.TOOL_NAME, plugin.chat_done_tool.TOOL_NAME,
                  plugin.settings_tool.TOOL_NAME, plugin.phone_tool.PHONE_TOOL):
         assert name in registered, name
-    assert guest_rules.GUEST_CONDUIT_TOOLS == {plugin.show_tool.TOOL_NAME, plugin.chat_done_tool.TOOL_NAME}
+    assert guest_rules.GUEST_CONDUIT_TOOLS == {plugin.show_tool.TOOL_NAME, plugin.chat_done_tool.TOOL_NAME,
+                                               plugin.guest_reminders_tool.TOOL_NAME}
     turn = guest_rules.GuestTurn(ledger_module.Ledger(ledger.root).begin("turn-0903", "g-a", "api_priv_a",
                                                                           "laifu")[0], private=True)
     for name in guest_rules.conduit_tool_names():
@@ -178,7 +179,7 @@ def test_a_tool_registered_later_is_blocked_by_default():
 
 def test_the_allowed_conduit_tools_run_in_a_guest_turn(ledger):
     ledger.begin("turn-0904", "g-a", "api_priv_a", "laifu")
-    for name in (plugin.show_tool.TOOL_NAME, plugin.chat_done_tool.TOOL_NAME):
+    for name in guest_rules.GUEST_CONDUIT_TOOLS:
         assert not _blocked(_tool("api_priv_a", name)), name
 
 
@@ -200,7 +201,8 @@ def test_a_guest_runs_no_commands_code_or_jobs_unless_the_owner_turns_it_on(ledg
     ledger.begin("turn-0911", "g-a", "api_priv_a", "laifu")
     for name in ("terminal", "process_manage", "execute_code", "cronjob_manage", "computer_use"):
         result = _tool("api_priv_a", name, {"command": "ls"})
-        assert _blocked(result) and result["message"] == f"{name} {COMMANDS_OFF}", name
+        said = f"{name} {COMMANDS_OFF}" + (guest_rules.REMINDERS_HINT if name == "cronjob_manage" else "")
+        assert _blocked(result) and result["message"] == said, name
     # The names an older Hermes gives the same tools.
     for name in ("process", "cronjob"):
         assert _blocked(_tool("api_priv_a", name, {"action": "list"})), name
