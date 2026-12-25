@@ -1612,3 +1612,111 @@ def test_voice_instructions_cannot_open_or_close_their_own_block():
     assert block.count("<voice_instructions>") == 1
     assert block.count("</voice_instructions>") == 1
     assert "a < voice_instructions> b </ voice_instructions> c" in block
+
+
+# --- GPT-Live on Nous credits (voice.gpt_live.auth: nous) --------------------
+
+NOUS_TOKEN = "nous-token-for-tests"
+NOUS_BASE = "https://gateway.example.test/v1"
+
+
+@pytest.fixture
+def nous(hermes, openai, monkeypatch):
+    """The profile runs GPT-Live on Nous credits: Hermes' voice-live Nous login resolves, and
+    the Nous gateway answers /v1/live/sessions like the public API."""
+    hermes.config = {"voice": {"gpt_live": {"auth": "nous", "model": "gpt-live-1.2", "voice": "gleam"}}}
+    state = types.SimpleNamespace(config=hermes.config, logins=[], refusal="",
+                                  credential=types.SimpleNamespace(bearer=NOUS_TOKEN, base_url=NOUS_BASE))
+
+    def login(read_only=False):
+        state.logins.append(read_only)
+        if state.refusal:
+            return types.SimpleNamespace(credential=None, refusal=state.refusal)
+        return types.SimpleNamespace(credential=state.credential, refusal="")
+
+    voice_live = types.ModuleType("speech.voice.live")
+    voice_live._nous_login = login
+    voice = types.ModuleType("speech.voice")
+    voice.live = voice_live
+    speech = types.ModuleType("speech")
+    speech.voice = voice
+    monkeypatch.setitem(sys.modules, "speech", speech)
+    monkeypatch.setitem(sys.modules, "speech.voice", voice)
+    monkeypatch.setitem(sys.modules, "speech.voice.live", voice_live)
+    openai.reply.update(status=200, answer=json.dumps(API_ANSWER), location="")
+    monkeypatch.setattr(
+        api.gpt_live,
+        "_gpt_live_api_daily",
+        api.gpt_live._PersistentDailyLimiter(
+            api.gpt_live.GPT_LIVE_API_DAILY_CALLS,
+            message=api.gpt_live._gpt_live_api_daily.message,
+            path_fn=lambda: None,
+        ),
+    )
+    return state
+
+
+def test_nous_credits_run_a_subscription_request_on_the_nous_gateway(client, nous, openai):
+    history = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
+    response = client.post(f"{BASE}/gpt-live/session", json={
+        "sdp": OFFER, "history": history, "voice": "cedar", "briefing": "Be brief."})
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True, "auth": "subscription", "source": "plugin", "model": "gpt-live-1.2", "voice": "gleam",
+        "briefing_applied": True, "greeting_applied": False,
+        "session": {"id": "sess_live1"}, "transport": {"type": "webrtc", "sdp": ANSWER},
+    }
+    url, headers, body = openai.calls[0]
+    assert url == f"{NOUS_BASE}/live/sessions"
+    assert headers == {"Authorization": f"Bearer {NOUS_TOKEN}"}
+    assert body["transport"] == {"type": "webrtc", "sdp": OFFER}
+    session = body["session"]
+    assert session["model"] == "gpt-live-1.2"
+    # The profile's own voice, not the one Conduit's OpenAI voice list offered.
+    assert session["audio"] == {"output": {"voice": "gleam"}}
+    assert session["input"] == history
+    assert "Be brief." in session["instructions"]
+    assert NOUS_TOKEN not in response.text
+
+
+def test_nous_credits_answer_the_billing_conduit_asked_for(client, nous, openai):
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).json()["auth"] == "api"
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "subscription"}).json()["auth"] == "subscription"
+    assert [call[0] for call in openai.calls] == [f"{NOUS_BASE}/live/sessions"] * 2
+
+
+def test_status_reports_nous_credits_on_both_billings(client, nous):
+    body = client.get(f"{BASE}/gpt-live/status").json()
+    assert body["ok"] is True and body["available"] is True and body["auth"] == "subscription"
+    assert body["model"] == "gpt-live-1.2" and body["voice"] == "gleam" and body["credits"] == "nous"
+    assert body["api"] == {"auth": "api", "model": "gpt-live-1.2", "voice": "gleam", "enabled": True,
+                           "daily_limit": api.gpt_live.GPT_LIVE_API_DAILY_CALLS, "available": True, "reason": None,
+                           "host": "gateway.example.test"}
+    assert nous.logins == [True]  # the status read never refreshes the login
+    assert NOUS_TOKEN not in json.dumps(body)
+
+
+def test_a_nous_refusal_is_a_readiness_reason_and_a_session_error(client, nous, openai):
+    nous.refusal = "GPT-Live: live voice on Nous credits needs a paid Nous subscription or purchased credits."
+    body = client.get(f"{BASE}/gpt-live/status").json()
+    assert body["available"] is False and body["reason"] == nous.refusal
+    assert body["api"]["available"] is False and body["api"]["reason"] == nous.refusal
+    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
+    assert response.status_code == 503
+    assert nous.refusal in response.json()["detail"] and "No API fallback" not in response.json()["detail"]
+    assert openai.calls == []
+
+
+def test_nous_calls_share_the_daily_cap(client, nous, openai):
+    nous.config["voice"]["gpt_live"]["conduit_api_daily_calls"] = 1
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER}).status_code == 200
+    capped = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"})
+    assert capped.status_code == 429 and "Nous credits" in capped.json()["detail"]
+    assert len(openai.calls) == 1
+
+
+def test_a_rejected_nous_login_is_named_not_openai(client, nous, openai):
+    openai.reply.update(status=401, answer="{}", location="")
+    detail = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER}).json()["detail"]
+    assert detail.startswith("Nous rejected the Nous login (HTTP 401)")
+    assert "hermes auth add nous" in detail and "OpenAI" not in detail
