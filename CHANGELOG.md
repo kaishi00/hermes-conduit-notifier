@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.18 (2026-12-25)
+
+### Fixes
+
+- With the new way of working on, a bot's tool list no longer cuts off what asking and telling another bot do, so it can tell
+  from the list that it can.
+
 ## 0.343.17 (2026-12-25)
 
 ### Fixes

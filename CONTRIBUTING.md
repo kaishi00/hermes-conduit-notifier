@@ -47,6 +47,15 @@ hermes-conduit checked out beside this repo, you can see it before you push:
 
     git diff --no-renames --name-only origin/main... | python3 ../hermes-conduit/scripts/affected-features.py --prefix notifier/
 
+A PR that adds something people can do says in its **Discovery** section how
+they find it and get to a first success: None and why (a fix, a refactor,
+internal work, or what people already have), or Hint, Showcase or Guided and
+its guide. The guides are in hermes-conduit's
+[docs/guides/](https://github.com/kaishi00/hermes-conduit/blob/main/docs/guides/README.md),
+one for both apps: use one that exists, or add it there. A guide for a
+plugin feature says which plugin version it needs.
+CI only hints here, and a fix needs no tutorial.
+
 ## Dashboard routes
 
 Hermes loads `dashboard/plugin_api.py` by path (`dashboard/manifest.json`'s
