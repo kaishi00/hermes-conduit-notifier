@@ -20,7 +20,9 @@ the computer) asks the same way, the other way round: Conduit for desktop
 keeps a copy for the phone on ``POST /pc/asks`` when its dialog opens, follows
 and answers it on the same ``/pc/ask``, with Allow Once as ``scope`` "once",
 and takes it back on ``DELETE /pc/ask`` when Hermes withdraws the ask
-(notifier#1748: the phone and the computer are one user).
+(notifier#1748: the phone and the computer are one user). When the reply with
+the copy's id is lost, the computer's own ``request`` stands in for the id on
+those three (hermes-conduit-desktop#2522).
 """
 
 from __future__ import annotations
@@ -181,8 +183,8 @@ async def get_pc_ask(response: Response, computer: str, id: str, profile: Option
     def read() -> Dict[str, Any]:
         clean = _pc_store_class().clean_id
         computer_id, prompt_id = clean(computer, "computer"), clean(id, "ask id")
-        found = _present().pc_ask(prompt_id)
-        if found is None or found["pc"]["computer"] != computer_id:
+        found = _present().pc_ask(prompt_id, computer_id)
+        if found is None:
             return {"status": "gone"}
         return {"status": _ask_status(found["status"]), **({"scope": found["scope"]} if found.get("scope") else {})}
 
@@ -205,7 +207,7 @@ async def post_pc_ask(request: Request, response: Response, profile: Optional[st
         present = _present()
         status = present.settle_pc(prompt_id, body["answer"] == "allowed", computer=computer_id,
                                    once=body.get("scope") == "once")
-        found = present.pc_ask(prompt_id) if status == "confirmed" else None
+        found = present.pc_ask(prompt_id, computer_id) if status == "confirmed" else None
         return {"status": _ask_status(status), **({"scope": found["scope"]} if found and found.get("scope") else {})}
 
     return await _pc_route(profile, response, settle, "ask", acquired=True)
@@ -301,11 +303,7 @@ async def delete_pc_ask(response: Response, computer: str, id: str, profile: Opt
     def withdraw() -> Dict[str, Any]:
         clean = _pc_store_class().clean_id
         computer_id, prompt_id = clean(computer, "computer"), clean(id, "ask id")
-        present = _present()
-        found = present.pc_ask(prompt_id)
-        if found is None or found["pc"]["computer"] != computer_id:
-            return {"status": "gone"}
-        return {"status": _ask_status(present.withdraw_pc(prompt_id))}
+        return {"status": _ask_status(_present().withdraw_pc(prompt_id, computer_id))}
 
     return await _pc_route(profile, response, withdraw, "ask")
 
