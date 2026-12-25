@@ -32,7 +32,7 @@ from typing import Any, Callable, Optional
 import pytest
 import yaml
 
-from conftest import READY_TIMEOUT_S, ROOT, _free_port, _hermes_bin, own_host
+from conftest import PROFILE_CREATE_TIMEOUT_S, READY_TIMEOUT_S, ROOT, _free_port, _hermes_bin, own_host
 from test_gateway_listener import ConduitSocket, _resume, _submit
 
 PARTS = "conduit_guest_parts"
@@ -59,6 +59,7 @@ class _Model(BaseHTTPRequestHandler):
     tool answered, and with ``HOLD <name>`` waits mid-reply until the test lets it go."""
 
     holds: dict = {}
+    heard: list = []  # each request's newest message
 
     def log_message(self, *args: Any) -> None:
         pass
@@ -80,6 +81,7 @@ class _Model(BaseHTTPRequestHandler):
         content = last.get("content")
         text = content if isinstance(content, str) else " ".join(
             part.get("text", "") for part in content or [] if isinstance(part, dict))
+        self.heard.append(text)
         usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
         if not request.get("stream"):
             return self._json({"id": "x", "object": "chat.completion", "created": 0, "model": "fake-model",
@@ -114,6 +116,23 @@ class _Model(BaseHTTPRequestHandler):
 
 
 class Host:
+    bot = "default"  # the bot guests are invited to, and whose chats the owner writes in
+
+    def add_bot(self, name: str) -> None:
+        """A named bot the same gateway serves, set up as the default one is; before ``start``."""
+        subprocess.run([_hermes_bin(), "profile", "create", name], env=self.env, check=True, capture_output=True,
+                       timeout=PROFILE_CREATE_TIMEOUT_S)
+        kept = yaml.safe_load((self.home / "config.yaml").read_text())
+        home = self.home / "profiles" / name
+        (home / "config.yaml").write_text(yaml.safe_dump({key: kept[key] for key in ("plugins", "approvals", "model")}))
+        (home / "plugins").mkdir(exist_ok=True)
+        (home / "plugins" / "conduit_push").symlink_to(self.home / "plugins" / "conduit_push", target_is_directory=True)
+        self.bot = name
+
+    @property
+    def bot_home(self) -> Any:
+        return self.home if self.bot == "default" else self.home / "profiles" / self.bot
+
     def __init__(self, tmp: Any, node: str) -> None:
         self.tmp, self.home, self.parts, self.procs = tmp, tmp / "home", _parts(), []
         self.home.mkdir()
@@ -183,6 +202,18 @@ class Host:
                 return int(row[4])
         return None
 
+    def give_lane_to_dashboard(self) -> None:
+        """The gateway's end leaves the lane to a standalone dashboard, which has no chats of its own."""
+        self.start_dashboard()
+        dashboard = self.procs[-1]
+        self.kill()
+        deadline = time.monotonic() + 60
+        while self.lane_pid() != dashboard.pid:
+            assert time.monotonic() < deadline, f"the dashboard never took the lane\n{self.log()}"
+            time.sleep(0.5)
+        self.start()
+        assert self.lane_pid() == dashboard.pid
+
     def kill(self) -> None:
         os.killpg(self.gateway.pid, signal.SIGKILL)
         self.gateway.wait(30)
@@ -224,6 +255,9 @@ class Host:
             async with connect(f"ws://127.0.0.1:{self.port}/api/ws?token={self.token}", open_timeout=15,
                                max_size=None, proxy=None) as ws:
                 sock = ConduitSocket(ws)
+                if self.bot != "default":  # another bot's chat is found only by its profile
+                    call = sock.call
+                    sock.call = lambda method, params: call(method, {**params, "profile": self.bot})
                 reader = asyncio.create_task(sock.read())
                 try:
                     await asyncio.wait_for(sock.ready.wait(), 20)
@@ -235,11 +269,11 @@ class Host:
         return asyncio.run(go())
 
     def queue(self) -> list:
-        with contextlib.closing(sqlite3.connect(f"{(self.home / 'state.db').as_uri()}?mode=ro", uri=True)) as db:
+        with contextlib.closing(sqlite3.connect(f"{(self.bot_home / 'state.db').as_uri()}?mode=ro", uri=True)) as db:
             return db.execute("SELECT principal_id, status, outcome FROM session_admissions ORDER BY seq").fetchall()
 
     def join(self, name: str, mode: str) -> "Guest":
-        invite = self.owner("POST", "guests/invites", {"name": name, "mode": mode, "bots": ["default"], "owner": "Host"})
+        invite = self.owner("POST", "guests/invites", {"name": name, "mode": mode, "bots": [self.bot], "owner": "Host"})
         guest = Guest(self, name)
         guest.join(invite["url"])
         return guest
@@ -299,7 +333,7 @@ class Guest:
     def send(self, text: str, chat: Optional[str] = None) -> str:
         turn = "turn-" + secrets.token_hex(6)
         self.post("guest.send", {"req": "s-" + turn, "turn": turn, "chat": chat or "new", "text": text,
-                                 **({} if chat else {"bot": "default"})})
+                                 **({} if chat else {"bot": self.host.bot})})
         return turn
 
     def chat_of(self, turn: str) -> str:
@@ -395,18 +429,9 @@ def test_a_guests_answer_reaches_hermes_and_the_turn_goes_on(host: Host, mei: Gu
 @pytest.mark.parametrize("lane", ["gateway", "dashboard"])
 def test_a_chat_goes_on_after_a_restart_cut_a_guests_turn_off(host: Host, mei: Guest, lane: str) -> None:
     if lane == "dashboard":
-        # The gateway's end leaves the lane to the dashboard, which has no chats of its own.
         if not os.path.exists("/proc/locks"):
             pytest.skip("reads the lease's holder from /proc/locks")
-        host.start_dashboard()
-        dashboard = host.procs[-1]
-        host.kill()
-        deadline = time.monotonic() + 60
-        while host.lane_pid() != dashboard.pid:
-            assert time.monotonic() < deadline, f"the dashboard never took the lane\n{host.log()}"
-            time.sleep(0.5)
-        host.start()
-        assert host.lane_pid() == dashboard.pid
+        host.give_lane_to_dashboard()
     turn = mei.send(f"HOLD cut_{lane} hello", mei.chat)
     mei.heard(turn, "guest.stream")
     host.kill()

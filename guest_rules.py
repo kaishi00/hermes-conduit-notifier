@@ -19,6 +19,13 @@ owner's bot.
   guest), and only on the turn's own bot. The owner's search drops every
   Private chat's sessions.
 
+A guest's turn in a chat the owner started runs with every tool that chat
+has, so there each call is also held to the tools the owner chose for guests
+in Multiplayer's setup, the ones a chat a guest starts gets
+(``owner_chat_block``), and to nothing left over from the owner: no question
+or sign-in put to whoever has the chat open, no ``sudo`` on a password the
+owner typed there, and no standing "allow for this chat" (``standing``).
+
 Fails closed, the opposite of the owner's push hooks: a turn that can't be
 told apart (``UNKNOWN``: the ledger or the session store couldn't be read)
 gets no Conduit tool off the list, no memory or skill write, and a search
@@ -70,6 +77,23 @@ LEARNING_BLOCK = ("Blocked: nothing from a Private guest's chat is saved to memo
 # Says nothing of a retry, so the model doesn't search again and again in a turn that can't.
 SEARCH_FAILED = "Past-chat search isn't available right now."
 
+TOOL_LIST_BLOCK = "{tool} isn't one of the tools the person who shared this bot lets guests use."
+ASKS_BLOCK = "{tool} isn't available in this chat right now. Ask in your reply instead."
+SUDO_BLOCK = "Commands that need the administrator's password aren't available in this chat."
+GONE_BLOCK = "{tool} isn't available: this request was from a guest who no longer has access."
+APPROVALS_OFF_BLOCK = ("{tool} isn't available to guests while approvals are turned off in this chat. "
+                       "The person who shared this bot can turn them back on.")
+# These put a question or a sign-in to whoever has the chat open, the owner included.
+ASKING_TOOLS: frozenset[str] = frozenset({"clarify", "manage_connections"})
+# Hermes' tool search: these list tools; what tool_call runs is checked by name.
+_LISTING_TOOLS: frozenset[str] = frozenset({"tool_search", "tool_describe"})
+# Read only, never asked about.
+_LOOKING_TOOLS: frozenset[str] = _LISTING_TOOLS | GUEST_CONDUIT_TOOLS | frozenset({
+    "web_search", "web_extract", "x_search", "vision_analyze", "session_search", "read_file", "search_files",
+    "skills_list", "skill_view"})
+# The rule an approval put to a guest over an owner's standing one is asked under, never saved.
+ASK_RULE = "conduit-guest-"
+
 _registered: set[str] = set()
 
 
@@ -80,6 +104,15 @@ class _Unknown:
 
 # Whether this is a guest's turn couldn't be told: held as strictly as any guest's would be.
 UNKNOWN: Any = _Unknown()
+
+
+class _Gone:
+    def __repr__(self) -> str:
+        return "guest_rules.GONE"
+
+
+# A guest's turn in the owner's chat whose guest may no longer use it: nothing runs.
+GONE: Any = _Gone()
 
 
 class _PrivateChat:
@@ -96,6 +129,7 @@ class GuestTurn:
     turn: guest_ledger.Turn
     private: bool  # its chat is Private (fixed when the chat started)
     commands: bool = False  # the guest's commands switch, read with the turn
+    owner_chat: bool = False  # in a chat the owner started, which runs with all the bot's tools
 
     @property
     def guest_id(self) -> str:
@@ -199,6 +233,83 @@ def commands_block(tool_name: Any, turn: Any, args: Any = None, home: Any = None
         if name in FILE_TOOLS and _reaches_root(name, called_args, home) \
                 and not _reads_a_file_sent_here(name, called_args, home, turn):
             return (message or FILES_BLOCK).format(tool=name)
+    return None
+
+
+def guest_tools() -> frozenset[str]:
+    """The tools a chat a guest starts gets: Hermes' API server's, as
+    Multiplayer's setup saved them for this profile. Raises when they can't be read."""
+    from hermes_cli.config import load_config_readonly
+
+    try:
+        from tools.toolsets import _get_platform_tools, resolve_toolset
+    except ImportError:  # before v1.1
+        from hermes_cli.tools_config import _get_platform_tools
+        from toolsets import resolve_toolset
+    return frozenset(name for toolset in _get_platform_tools(load_config_readonly(), "api_server")
+                     for name in resolve_toolset(toolset))
+
+
+def owner_chat_block(tool_name: Any, turn: Any, args: Any = None,
+                     allowed: Callable[[], frozenset[str]] = guest_tools) -> Optional[str]:
+    """Why a call in a guest's turn in a chat the owner started is refused, or
+    None. A turn there that can't be told apart gets nothing."""
+    calls = room_rules._called_calls(args) if str(tool_name or "") == room_rules.BRIDGE_CALL \
+        else [(str(tool_name or ""), args)]
+    if turn is GONE or not isinstance(turn, GuestTurn):
+        return (GONE_BLOCK if turn is GONE else UNKNOWN_BLOCK).format(tool=str(tool_name))
+    if not turn.owner_chat:
+        return None
+    if not calls:
+        return TOOL_LIST_BLOCK.format(tool=str(tool_name))  # a tool_call whose tools can't be read
+    names: Optional[frozenset[str]] = None
+    for name, called_args in calls:
+        if name in ASKING_TOOLS:
+            return ASKS_BLOCK.format(tool=name)
+        if name in _LISTING_TOOLS or name in GUEST_CONDUIT_TOOLS:
+            continue
+        if names is None:
+            try:
+                names = allowed()
+            except Exception as exc:  # noqa: BLE001 - what can't be read allows nothing
+                room_rules.warn_often("guest tools", "conduit_push: couldn't read the tools guests may use (%s)",
+                                      type(exc).__name__, exc_info=False)
+                names = frozenset()
+        if name not in names:
+            return TOOL_LIST_BLOCK.format(tool=name)
+        if name == "terminal" and "sudo" in str((called_args or {}).get("command") if isinstance(called_args, dict)
+                                                else called_args):
+            return SUDO_BLOCK
+    return None
+
+
+def standing(tool_name: Any, args: Any = None) -> Optional[tuple[str, str]]:
+    """What the owner already allowed for the whole chat this call runs in,
+    when it could answer for the guest: ``("off", tool)`` with approvals off in
+    the chat, ``("ask", what)`` when the guest must be asked first, else None.
+    Raises when Hermes' approvals can't be read."""
+    from approval import gate
+    from approval.context import get_current_session_key
+
+    key = get_current_session_key()
+    off = gate.is_session_yolo_enabled(key)
+    with gate._lock:
+        granted = bool(gate._session_approved.get(gate._session_grant_key(key)))
+    if not off and not granted:
+        return None
+    calls = room_rules._called_calls(args) if str(tool_name or "") == room_rules.BRIDGE_CALL \
+        else [(str(tool_name or ""), args)]
+    for name, called_args in calls:
+        if name in _LOOKING_TOOLS:
+            continue
+        what = name
+        if name == "terminal" and isinstance(called_args, dict) and isinstance(called_args.get("command"), str):
+            covered = [text for pattern, text in gate._command_findings(called_args["command"])
+                       if off or gate._approval_scope(key, pattern) == "session"]
+            if not covered:
+                continue  # nothing Hermes would ask about, or it asks (the guest) itself
+            what = f"{'; '.join(covered)}: {called_args['command']}"
+        return ("off", name) if off else ("ask", what)
     return None
 
 

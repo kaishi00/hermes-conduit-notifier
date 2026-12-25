@@ -43,6 +43,8 @@ def _starts(session, turn_id):
 def _forget():
     yield
     plugin._owner_turns.clear()
+    plugin._other_turns.clear()
+    plugin._owner_chat_turns.clear()
     plugin._owner_children.clear()
     plugin._latest_turns.clear()
 
@@ -160,7 +162,7 @@ def test_a_branch_of_a_compacted_chat_isnt_that_chat(home, waiting_guest):  # no
     _compress(home, CHAT, "api_branch")
     with sqlite3.connect(home / "state.db") as db:
         db.execute("UPDATE sessions SET model_config=? WHERE id='api_branch'", (json.dumps({"_branched_from": CHAT}),))
-    assert not admissions.owner_turn(home, "api_branch")
+    assert not admissions.sender(home, "api_branch")[0] == "owner"
     assert admissions.waiting(home, "api_branch") == "" and admissions.waiting(home, CHAT) == "running"
 
 

@@ -488,6 +488,20 @@ def turn_tool_calls(api_url: str, api_key: str, session_id: str, *, since: float
     return every, own
 
 
+def own_rows(api_url: str, api_key: str, session_id: str, *, since: float, prompt_sha: str) -> list[dict]:
+    """The transcript rows a turn made: those after the user row whose text has
+    the digest ``prompt_sha`` and before the next one. [] when it isn't there."""
+    rows = _rows_since(api_url, api_key, session_id, since=since)
+    at = next((index for index in range(len(rows) - 1, -1, -1) if rows[index].get("role") == "user"
+               and prompt_digest(_content_text(rows[index].get("content"))) == prompt_sha), None)
+    own: list[dict] = []
+    for row in rows[at + 1:] if at is not None else ():
+        if row.get("role") == "user":
+            break
+        own.append(row)
+    return own
+
+
 def _rows_since(api_url: str, api_key: str, session_id: str, *, since: float) -> list[dict]:
     """The transcript's rows from ``since`` on, in id order."""
     _check_target(api_url, api_key)
@@ -653,7 +667,12 @@ def _stream(turn: _Turn, api_url: str, api_key: str, path: str, body: dict, dead
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             if line:
                 if line.startswith(":"):
-                    continue  # a keepalive
+                    if hasattr(turn, "keepalive"):
+                        try:
+                            turn.keepalive()
+                        except GuestTurnError as exc:
+                            return exc.code
+                    continue
                 key, _, value = line.partition(":")
                 value = value[1:] if value.startswith(" ") else value
                 if key == "event":

@@ -17,11 +17,15 @@ logged but codes.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import re
 import sqlite3
 import sys
+import threading
+import time
 import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -94,6 +98,85 @@ def _settle_on_gateway(chat: str, bot: str, guests: list) -> bool:
         return False
 
 
+class _OnGateway:
+    """The guest lane's gateway half (guest_desk), asked from a standalone
+    dashboard as its owner, the way its forwarded routes go."""
+
+    def _target(self) -> tuple:
+        desk = _module("guest_desk")
+        try:
+            origin, ticket = core._chats_gateway_ticket(core._chats_gateway_home(), start=False)
+            key = core._forward_key(True) if origin else None
+        except Exception as exc:  # noqa: BLE001 - nothing was sent
+            raise desk.NotReached(type(exc).__name__) from None
+        if not origin or not key:
+            raise desk.NotReached("no gateway")
+        return (f"{origin}/api/plugins/{core.PLUGIN_NAME}/guests/turns/",
+                {"content-type": "application/json", "x-hermes-gateway-ticket": ticket, core.FORWARD_KEY_HEADER: key})
+
+    def run(self, spec: dict, sink: Callable[[str, dict], Any]) -> Optional[str]:
+        desk, turns = _module("guest_desk"), _module("guest_turns")
+        url, headers = self._target()
+        request = urllib.request.Request(url + "run", data=json.dumps(spec).encode(), method="POST", headers=headers)
+        try:
+            answer = core._chats_gateway_opener.open(request, timeout=turns.FRAME_TIMEOUT_S)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code in (404, 405):  # a gateway whose plugin is older: it has no such route
+                raise desk.NotReached(str(exc.code)) from None
+            # It answered, and said no: that turn mustn't be sent another way.
+            logger.info("Conduit: the gateway refused a guest's turn (%s)", exc.code)
+            return "turn_failed"
+        except ConnectionRefusedError as exc:
+            raise desk.NotReached("refused") from exc
+        except OSError as exc:
+            if isinstance(getattr(exc, "reason", None), ConnectionRefusedError):
+                raise desk.NotReached("refused") from None
+            return "stream_lost"  # it may have been taken
+        with answer:
+            while True:
+                try:
+                    line = answer.readline()
+                except (OSError, http.client.HTTPException):
+                    return "stream_lost"
+                if not line.endswith(b"\n"):
+                    return "stream_lost"
+                if not line.strip():
+                    continue  # a keepalive
+                try:
+                    said = json.loads(line)
+                    if "end" in said:
+                        return said["end"]
+                    sink(said["event"], said["data"])
+                except turns.GuestTurnError as exc:
+                    return exc.code  # the lane let it go: closing this stream ends the turn there
+                except (ValueError, KeyError, TypeError):
+                    return "stream_lost"
+
+    def _ask(self, what: str, body: dict) -> dict:
+        desk, turns = _module("guest_desk"), _module("guest_turns")
+        try:
+            url, headers = self._target()
+            status, _, content = core._chats_gateway_call(url + what, "POST", json.dumps(body).encode(), headers,
+                                                          LOST_TURNS_TIMEOUT_S)
+        except (desk.NotReached, OSError, http.client.HTTPException) as exc:
+            logger.info("Conduit: the gateway wasn't reached for a guest's turn (%s)", type(exc).__name__)
+            raise turns.GuestTurnError("api_server_off", "the gateway didn't answer") from None
+        try:
+            answer = json.loads(content) if status == 200 else None
+        except ValueError:
+            answer = None
+        if not isinstance(answer, dict):
+            raise turns.GuestTurnError("approval_failed", f"the gateway answered {status}")
+        return answer
+
+    def answer(self, turn_id: str, request_id: str, choice: str) -> bool:
+        return self._ask("answer", {"turn": turn_id, "request": request_id, "choice": choice}).get("taken") is True
+
+    def stop(self, profile: str, turn_id: str, run_id: str) -> bool:
+        return self._ask("stop", {"turn": turn_id, "bot": profile, "run": run_id}).get("stopped") is True
+
+
 def _start_guest_loop() -> None:
     """Starts this process's guest loop when it serves the dashboard."""
     if "hermes_cli.web_server" not in sys.modules:
@@ -102,6 +185,7 @@ def _start_guest_loop() -> None:
         root = _root()
         loops = _module("guest_loop")
         loops.settle_on_gateway = _settle_on_gateway
+        _module("guest_desk").remote = _OnGateway()
         loops.start(root, root)
     except Exception:  # noqa: BLE001 - the guests only, never the routes
         logger.warning("Conduit plugin: couldn't start the guest lane's loop; a guest route tries again",
@@ -453,6 +537,141 @@ async def post_guest_lost_turns(request: Request, response: Response) -> Any:
         return {"settled": all([discard(session, bot, runs) for session, runs in lost.items()])}
 
     return await core._run_scoped(None, settle, _guests_executor)
+
+
+# --- A guest's turn for a lane in another process (_OnGateway) --------------------------------
+
+# The most a message with its pictures takes (guest_files.IMAGE_PART_BYTES each, in base64).
+GUEST_TURN_MAX_BYTES = 96 * 1024 * 1024
+_TURN_KEEPALIVE_S = 5.0
+_BOT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def _turn_fields(body: Any, *names: str) -> tuple:
+    fields = _object(body)
+    values = tuple(fields.get(name) for name in names)
+    if not all(isinstance(value, str) and 0 < len(value) <= 256 for value in values) \
+            or not _module("guest_protocol").TURN_ID.match(fields.get("turn") or "") \
+            or ("bot" in names and not _BOT.fullmatch(fields["bot"])):
+        raise _Refused("invalid", ", ".join(names) + " are needed")
+    return values
+
+
+@router.post("/guests/turns/run")
+async def post_guest_turn_run(request: Request) -> Any:
+    """Runs a guest's turn for a standalone dashboard's lane, its events one
+    JSON line each, then ``{"end": code or null}``. The turn has to be running
+    in this installation's guest ledger, for this guest, bot and chat: nothing
+    else can be sent through here. The stream closing ends it."""
+    from fastapi.responses import StreamingResponse
+
+    core._owner_only(request, "Guest access")
+    body = await core._read_json_body(request, GUEST_TURN_MAX_BYTES)
+
+    def build() -> tuple:
+        turn_id, bot, chat = _turn_fields(body, "turn", "bot", "chat")
+        message, author, timeout = body.get("message"), body.get("author"), body.get("timeout")
+        parts = message if isinstance(message, list) else [{"type": "text", "text": message}]
+        if not parts or not all(isinstance(part, dict) and (
+                part.get("type") == "image_url" or (part.get("type") == "text" and isinstance(part.get("text"), str)))
+                for part in parts) \
+                or not isinstance(author, dict) or not isinstance(author.get("id"), str) \
+                or not isinstance(author.get("name"), str) or not isinstance(body.get("host"), bool) \
+                or not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
+            raise _Refused("invalid", "message, author, host and timeout are needed")
+        home = _module("guest_chats")._profile_home(_root(), bot)
+        turn = _module("guest_ledger").turn_for_hooks(home, turn_id)
+        if turn is None or turn.state not in ("running", "waiting") or turn.run_id \
+                or (turn.guest_id, turn.profile, turn.chat_id) != (author["id"], bot, chat):
+            raise _Refused("not_yours", "no such guest's turn is waiting to run", 409)
+        return home, turn, message, author, body["host"], float(timeout)
+
+    try:
+        home, turn, message, author, host, timeout = await core._run_scoped(None, build, _guests_executor)
+    except _Refused as exc:
+        return _refusal(exc)
+    desk, turns = _module("guest_desk"), _module("guest_turns")
+    loop = asyncio.get_running_loop()
+    said: "asyncio.Queue[dict]" = asyncio.Queue()
+    gone = threading.Event()
+
+    def put(row: dict) -> None:
+        try:
+            loop.call_soon_threadsafe(said.put_nowait, row)
+        except RuntimeError:  # the server is stopping
+            gone.set()
+
+    def sink(name: str, data: dict) -> None:
+        if gone.is_set():
+            raise turns.GuestTurnError("lost")
+        if name != "keepalive":
+            put({"event": name, "data": data})
+
+    def work() -> None:
+        code: Optional[str] = "turn_failed"
+        try:
+            deadline = time.monotonic() + timeout
+            if host:
+                code = desk.run_host(turn.id, home, turn.profile, turn.chat_id, message, author, sink, deadline)
+            else:
+                code = desk.run_api(turn.id, turns.api_endpoint(home, turn.profile), turn.chat_id, message, author, sink,
+                                    deadline)
+        except turns.GuestTurnError as exc:
+            code = exc.code
+        except Exception as exc:  # noqa: BLE001 - the lane hears it end
+            logger.warning("Conduit: a guest's turn for a dashboard's lane raised (%s)", type(exc).__name__)
+        finally:
+            put({"end": code})
+
+    async def lines() -> Any:
+        threading.Thread(target=work, name=f"guest-turn-{turn.id}", daemon=True).start()
+        try:
+            while True:
+                try:
+                    row = await asyncio.wait_for(said.get(), _TURN_KEEPALIVE_S)
+                except asyncio.TimeoutError:
+                    yield b"\n"
+                    continue
+                yield json.dumps(row).encode() + b"\n"
+                if "end" in row:
+                    return
+        finally:
+            gone.set()
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson", headers=NO_STORE)
+
+
+@router.post("/guests/turns/answer")
+async def post_guest_turn_answer(request: Request, response: Response) -> Any:
+    """A guest's answer to an approval of a turn ``run`` has here."""
+    response.headers["Cache-Control"] = "no-store"
+    core._owner_only(request, "Guest access")
+    body = await core._read_json_body(request, GUESTS_MAX_BODY_BYTES)
+    checked = await _checked(lambda: _turn_fields(body, "turn", "request", "choice"))
+    if isinstance(checked, JSONResponse):
+        return checked
+    return {"taken": _module("guest_desk").answer(*checked)}
+
+
+@router.post("/guests/turns/stop")
+async def post_guest_turn_stop(request: Request, response: Response) -> Any:
+    """Stops a guest's turn in a chat the owner started, by its own run."""
+    response.headers["Cache-Control"] = "no-store"
+    core._owner_only(request, "Guest access")
+    body = await core._read_json_body(request, GUESTS_MAX_BODY_BYTES)
+    checked = await _checked(lambda: _turn_fields(body, "turn", "bot", "run"))
+    if isinstance(checked, JSONResponse):
+        return checked
+    turn_id, bot, run_id = checked
+
+    def stop() -> dict:
+        home = _module("guest_chats")._profile_home(_root(), bot)
+        try:
+            return {"stopped": _module("guest_desk").stop(home, bot, turn_id, run_id)}
+        except (sqlite3.Error, OSError):
+            return {"stopped": False}
+
+    return await core._run_scoped(None, stop, _guests_executor)
 
 
 _start_guest_loop()
