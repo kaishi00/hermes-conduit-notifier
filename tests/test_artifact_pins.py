@@ -203,6 +203,59 @@ def test_routes_save_list_note_and_unsave(client, tmp_path):
     assert client.get(f"{BASE}/artifacts/pins").json()["pins"] == []
 
 
+def test_delete_removes_the_file_its_copy_and_its_pin(client, tmp_path):
+    original = tmp_path / "page.html"
+    original.write_text("<p>hi</p>")
+    saved = client.post(f"{BASE}/artifacts/pins", json={"item": _file_row(original, kind="page")}).json()["pin"]
+    kept = pathlib.Path(saved["kept_path"])
+    assert kept.is_file()
+
+    answer = client.delete(f"{BASE}/artifacts", params={"id": str(original)})
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"ok": True, "deleted": True, "unsaved": True}
+    assert not original.exists()
+    assert not kept.exists()
+    assert client.get(f"{BASE}/artifacts/pins").json()["pins"] == []
+
+    # A retry: the file's already gone, but the answer is the same.
+    again = client.delete(f"{BASE}/artifacts", params={"id": str(original)})
+    assert again.json() == {"ok": True, "deleted": False, "unsaved": False}
+
+
+def test_delete_a_link_removes_only_the_link(client, tmp_path):
+    secret = tmp_path / ".env"
+    secret.write_text("TOKEN=1")
+    link = tmp_path / "note.txt"
+    link.symlink_to(secret)
+
+    answer = client.delete(f"{BASE}/artifacts", params={"id": str(link)})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["deleted"] is True
+    assert not link.exists() and not link.is_symlink()
+    assert secret.read_text() == "TOKEN=1"
+
+
+def test_delete_refuses_a_folder_a_secret_and_an_ssh_profile(client, tmp_path, monkeypatch):
+    folder = tmp_path / "dir"
+    folder.mkdir()
+    assert client.delete(f"{BASE}/artifacts", params={"id": str(folder)}).status_code == 403
+
+    secret = tmp_path / ".env"
+    secret.write_text("TOKEN=1")
+    assert client.delete(f"{BASE}/artifacts", params={"id": str(secret)}).status_code == 403
+    assert secret.exists()
+
+    _hermes_file_routes(monkeypatch, backend=object())
+    answer = client.delete(f"{BASE}/artifacts", params={"id": "/srv/app/report.pdf"})
+    assert answer.status_code == 400
+    assert "another machine" in answer.json()["detail"]
+
+
+def test_capabilities_list_artifact_delete():
+    text = (ROOT / "dashboard" / "api" / "capabilities.py").read_text(encoding="utf-8")
+    assert '"artifact-delete"' in text
+
+
 def test_route_refuses_a_bad_row(client):
     answer = client.post(f"{BASE}/artifacts/pins", json={"item": {"kind": "nope"}})
     assert answer.status_code == 400

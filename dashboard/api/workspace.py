@@ -489,6 +489,99 @@ async def delete_artifact_pin(response: Response, id: str, profile: Optional[str
 
 
 
+# DELETE /artifacts?id=<path>: delete the file itself from the host, its
+# saved copy and its Saved pin. A file already gone still unsaves, so a
+# retry answers the same. Refuses, as the Folder does, a file Conduit
+# doesn't touch (one holding keys or passwords, or past a hosted install's
+# folder); a link to one is removed itself, never its target. An SSH
+# profile isn't deleted here (its files are on its machine, which the
+# Folder's own delete reaches from within a root).
+
+def _artifact_target(profile: Optional[str], path: str) -> Optional[str]:
+    """The host path to delete for an artifact's path, or None with why:
+    where the profile's files aren't on this host, its routing can't be
+    read, the path is past a hosted install's folder, or the file is one
+    Conduit doesn't touch. Refusals name themselves; a missing file is
+    the caller's to answer."""
+    try:
+        from hermes_cli.web_routers.files import _fs_backend, _fs_profile_home
+        if _fs_backend(profile) is not None:
+            raise core.TokenError(400, "This artifact's file is on another machine; delete it from its folder there")
+        home = _fs_profile_home(profile)
+    except core.TokenError:
+        raise
+    except Exception:
+        # Without Hermes' own routing, a Docker or SSH profile's path
+        # would be read on this host: delete nothing.
+        raise core.TokenError(501, "This Hermes can't route its files here; update Hermes")
+    try:
+        from hermes_cli.web_server_files import _agent_fs_path
+    except Exception:
+        _agent_fs_path = None
+    try:
+        target = str(_agent_fs_path(path, profile_home=home)) if _agent_fs_path is not None else path
+    except Exception as exc:
+        raise core.TokenError(400, str(exc) or "Hermes can't place this file") from exc
+    try:
+        boundary = _managed_boundary()
+    except _BoundaryUnknown as exc:
+        raise core.TokenError(503, "Hermes couldn't read which folder its files are kept in; try again shortly") from exc
+    if boundary is not None:
+        try:
+            real = os.path.realpath(target)
+        except (OSError, ValueError):
+            raise core.TokenError(403, "That's outside Hermes' files folder")
+        if real != boundary and not real.startswith(boundary.rstrip(os.sep) + os.sep):
+            raise core.TokenError(403, "That's outside Hermes' files folder")
+    if _secret_path(target) or _secret_path(path):
+        raise core.TokenError(403, "Conduit doesn't touch files that hold keys or passwords")
+    return target
+
+
+def delete_artifact(path: str, profile: Optional[str] = None) -> Dict[str, Any]:
+    """Deletes one artifact's file (called inside the profile scope).
+
+    A link's path: the link itself goes, never what it points to (as the
+    Folder's delete). A folder isn't deleted here: an artifact is a file.
+    A file already gone (or a link whose target is gone) still drops its
+    Saved pin and copy, so Saved doesn't keep a copy of a file the user
+    just deleted."""
+    if not isinstance(path, str) or not path or len(path) > 4096 or "\x00" in path:
+        raise core.TokenError(400, "id must be the artifact's path")
+    target = _artifact_target(profile, os.path.expanduser(path))
+    # The link itself, not what it points to.
+    parent = os.path.realpath(os.path.dirname(target) or ".")
+    victim = os.path.join(parent, os.path.basename(target))
+    removed = False
+    if os.path.lexists(victim):
+        try:
+            info = os.lstat(victim)
+        except OSError:
+            info = None
+        if info is not None and not stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode):
+            raise core.TokenError(403, "Only files can be deleted here")
+        if not os.path.islink(victim) and _secret_path(os.path.realpath(victim)):
+            raise core.TokenError(403, "Conduit doesn't touch files that hold keys or passwords")
+        try:
+            os.unlink(victim)
+        except PermissionError:
+            raise core.TokenError(403, "Hermes can't delete this")
+        except IsADirectoryError:
+            raise core.TokenError(403, "Only files can be deleted here")
+        removed = not os.path.lexists(victim)
+    # Its Saved pin and copy go too (a saved file's copy is this profile's).
+    module = _artifact_pins()
+    store = module.PinStore(core._calls_home(), sensitive=_secret_path)
+    unsaved = bool(store.remove(path).get("removed"))
+    return {"deleted": removed, "unsaved": unsaved}
+
+
+@router.delete("/artifacts")
+async def delete_artifact_route(response: Response, id: str, profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return await _artifact_pins_route(profile, lambda: delete_artifact(id, profile))
+
+
 # GET /workspace/resolve: where a file a chat's reply names by its name or a
 # relative path is (hermes-conduit#1809), from the chat's folder, its git
 # repository's top, the terminal's folder for a chat with none, and its own
