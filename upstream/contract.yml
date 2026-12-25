@@ -1157,6 +1157,8 @@ imports:
     optional: ["get_pending_gateway_approval", "list_gateway_approvals"]
   approval.human_wait:
     optional: ["activity_heartbeat", "human_wait_window"]
+  approval.prompt:
+    optional: ["request_elicitation_consent"]
   bots.live_delivery:
     optional: ["*"]
   cron:
@@ -1309,6 +1311,8 @@ imports:
     optional: ["_get_approval_timeout"]
   tools.approval_context:
     optional: ["_get_approval_timeout"]
+  tools.approval_prompt:
+    optional: ["request_elicitation_consent"]
   tools.bot_desktop:
     optional: ["placement", "runtime"]
   tools.bot_live_delivery:
@@ -1388,6 +1392,7 @@ module_paths:
   - approval/context
   - approval/gate
   - approval/human_wait
+  - approval/prompt
   - bots/live_delivery
   - cron
   - cron/executions
@@ -1459,6 +1464,7 @@ module_paths:
   - tools
   - tools/approval
   - tools/approval_context
+  - tools/approval_prompt
   - tools/bot_desktop
   - tools/bot_live_delivery
   - tools/calls

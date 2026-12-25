@@ -45,6 +45,7 @@ provides_tools:
   - conduit_health
   - conduit_inbox
   - conduit_feeds
+  - conduit_feed_manage
   - conduit_event_routes
   - conduit_location
   - conduit_user_computer
