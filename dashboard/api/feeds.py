@@ -348,7 +348,7 @@ async def get_feed_listener(request: Request, response: Response, profile: Optio
 @router.put("/feeds/listener")
 async def put_feed_listener(request: Request, response: Response, profile: Optional[str] = None) -> Any:
     # One listener for the host, every profile's feeds: the dashboard's owner sets it.
-    self_update._owner_only(request, "The feed listener's settings")
+    core._owner_only(request, "The feed listener's settings")
     body = await core._read_json_body(request, FEEDS_MAX_BODY_BYTES)
     return await _route(request, response, profile, lambda: save_listener(body))
 

@@ -2,7 +2,7 @@
 owner's bot.
 
 - Hermes' tools that run things on the host (``COMMAND_TOOLS``: the
-  terminal, code, scheduled jobs, desktop control) run in a guest's turn
+  terminal, code, scheduled jobs, browser and desktop control) run in a guest's turn
   only when the owner turned the guest's ``commands`` switch on. With it
   off, the file tools also keep out of the Hermes root (``files_block``):
   its config, keys, chats and the guest records are the owner's.
@@ -45,8 +45,11 @@ GUEST_CONDUIT_TOOLS: frozenset[str] = frozenset({show_tool.TOOL_NAME, chat_done_
 # Hermes' tools that run things on the host: a guest's turn has them only with the owner's ``commands`` switch on.
 # A scheduled job runs later as the owner, with none of the guest's rules.
 # ``process`` and ``cronjob`` are an older Hermes' names for ``process_manage`` and ``cronjob_manage``.
+# ``browser_exec`` runs any Python on the host (Hermes gives it only to a chat that has the terminal), and the codemode
+# plugin's script calls other tools without the hook these rules run in. ``delegate_task`` stays: an agent it starts
+# keeps the guest's rules (``__init__._note_guest_child``), so these are off for it too.
 COMMAND_TOOLS: frozenset[str] = frozenset({"terminal", "process_manage", "process", "execute_code",
-                                           "cronjob_manage", "cronjob", "computer_use"})
+                                           "cronjob_manage", "cronjob", "computer_use", "browser_exec", "codemode"})
 # Hermes' file tools: with the switch off, kept out of the Hermes root.
 FILE_TOOLS: frozenset[str] = frozenset({"read_file", "write_file", "patch", "search_files"})
 COMMANDS_BLOCK = ("{tool} isn't available in this chat: running commands, code and scheduled jobs on this "

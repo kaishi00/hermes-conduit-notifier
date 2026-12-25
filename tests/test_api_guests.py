@@ -812,3 +812,25 @@ def test_new_invite_vets_each_bot_under_lock_before_registering_sender(host, mon
                               json={"name": "Mei", "mode": "shared", "bots": ["laifu", "kumo", "laifu"]})
     assert response.status_code == 200
     assert seen == [("laifu", True), ("kumo", True)]
+
+
+def test_guest_routes_answer_the_dashboard_owner_only(host, monkeypatch):
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/work")
+    client = _client()
+    url = f"{BASE}/guests"
+    calls = (
+        ("post", url + "/invites", {"json": {"name": "Ayaka", "bots": ["laifu"]}}),
+        ("get", url, {}),
+        ("get", url + "/chat-authors", {"params": {"ids": "chat-1"}}),
+        ("patch", url + "/g1", {"json": {"name": "New"}}),
+        ("delete", url + "/g1/allowed", {"params": {"bot": "laifu", "pattern": "*"}}),
+        ("delete", url + "/g1", {}),
+        ("delete", url + "/g1/devices/d1", {}),
+    )
+    for method, path, kwargs in calls:
+        answer = getattr(client, method)(path, **kwargs)
+        assert answer.status_code == 403, f"{method} {path} returned {answer.status_code}"
+        assert answer.headers["cache-control"] == "no-store"
+        assert answer.json()["detail"] == "Guest access answers the dashboard's owner only"
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: None)
+    assert client.get(url).status_code == 200
