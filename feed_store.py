@@ -72,6 +72,11 @@ DEFAULT_PUSH = "badge"
 INBOX_DOT_SETTINGS = ("all", "warning", "critical", "never")
 DEFAULT_INBOX_DOT = "all"
 
+# A minute's reports one feed takes: from the listener, and from Hermes itself.
+REPORTS_A_MINUTE = 60
+# Who filed a report: None for a script or service (the feed's token), or Hermes itself.
+BY_HERMES = "hermes"
+
 MAX_FEEDS = 500
 MAX_NAME_CHARS = 60
 MAX_GROUP_CHARS = 60
@@ -195,6 +200,7 @@ def parse_report(raw: bytes, content_type: str = "application/json") -> dict[str
 
 
 def _checked(value: dict[str, Any]) -> dict[str, Any]:
+    """A report's fields, checked and cleaned: the same rules whoever files it."""
     title = _plain(value.get("title"), MAX_TITLE_CHARS)
     if not title:
         raise FeedError("malformed", "A report needs a title")
@@ -240,20 +246,39 @@ def _keep(value: Any, low: int, high: int, name: str) -> int:
 # --- Store ----------------------------------------------------------------------------
 
 
-def _has_inbox_dot(connection: sqlite3.Connection) -> bool:
-    return any(row[1] == "inbox_dot" for row in connection.execute("PRAGMA table_info(feeds)"))
+# Columns added since the store's first plugin, each with its type and default. SCHEMA_VERSION stays, so an
+# older plugin still opens the store: it never names these. A write adds the ones missing; a read never changes
+# the store and takes the default.
+_ADDED = {
+    ("feeds", "inbox_dot"): ("TEXT", f"'{DEFAULT_INBOX_DOT}'"),
+    # Whether the user lets Hermes file its own reports in the feed. Off until they say yes.
+    ("feeds", "hermes_reports"): ("INTEGER", "0"),
+    ("reports", "by_hermes"): ("INTEGER", "0"),
+}
+
+
+def _has(connection: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in connection.execute(f"PRAGMA table_info({table})"))
+
+
+def _added(connection: sqlite3.Connection, table: str, column: str) -> str:
+    """The column for a SELECT, or its default where the store doesn't have it yet."""
+    return column if _has(connection, table, column) else _ADDED[table, column][1]
 
 
 def _migrate(connection: sqlite3.Connection) -> None:
+    _make(connection)
+    for (table, column), (kind, default) in _ADDED.items():
+        if not _has(connection, table, column):
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind} NOT NULL DEFAULT {default}")
+
+
+def _make(connection: sqlite3.Connection) -> None:
     connection.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     row = connection.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
     if row is not None:
         if row[0] != str(SCHEMA_VERSION):
             raise FeedError("unreadable", "This feed store was written by a newer plugin", 503)
-        # A column added since the store was made. SCHEMA_VERSION stays, so an older plugin can still
-        # open the store: it never reads or writes this column, and the column has a default.
-        if not _has_inbox_dot(connection):
-            connection.execute(f"ALTER TABLE feeds ADD COLUMN inbox_dot TEXT NOT NULL DEFAULT '{DEFAULT_INBOX_DOT}'")
         return
     # One statement at a time: executescript would commit the caller's transaction.
     for statement in (
@@ -261,8 +286,7 @@ def _migrate(connection: sqlite3.Connection) -> None:
         "token TEXT, old_token TEXT, old_token_until REAL, pinned INTEGER NOT NULL DEFAULT 0, "
         f"muted INTEGER NOT NULL DEFAULT 0, push TEXT NOT NULL DEFAULT '{DEFAULT_PUSH}', "
         f"keep_days INTEGER NOT NULL DEFAULT {KEEP_DAYS}, keep_reports INTEGER NOT NULL DEFAULT {KEEP_REPORTS}, "
-        "created REAL NOT NULL, updated REAL NOT NULL, deleted REAL, "
-        f"inbox_dot TEXT NOT NULL DEFAULT '{DEFAULT_INBOX_DOT}')",
+        "created REAL NOT NULL, updated REAL NOT NULL, deleted REAL)",
         "CREATE TABLE reports (id TEXT PRIMARY KEY, feed TEXT NOT NULL, at REAL NOT NULL, title TEXT NOT NULL, "
         "body TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL, links TEXT NOT NULL DEFAULT '[]', "
         "read INTEGER NOT NULL DEFAULT 0)",
@@ -350,7 +374,8 @@ class FeedStore:
 
     # Feeds -------------------------------------------------------------------------
 
-    def create_feed(self, name: Any, *, group: Any = "", push: Any = DEFAULT_PUSH) -> dict[str, Any]:
+    def create_feed(self, name: Any, *, group: Any = "", push: Any = DEFAULT_PUSH,
+                    hermes_reports: bool = False) -> dict[str, Any]:
         shown = _plain(name, MAX_NAME_CHARS)
         if not shown:
             raise FeedError("malformed", "A feed needs a name")
@@ -365,8 +390,10 @@ class FeedStore:
             feed_id = "f_" + secrets.token_hex(6)
             while db.execute("SELECT 1 FROM feeds WHERE id = ?", (feed_id,)).fetchone():
                 feed_id = "f_" + secrets.token_hex(6)
-            db.execute("INSERT INTO feeds (id, name, group_name, token, push, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                       (feed_id, shown, _plain(group, MAX_GROUP_CHARS), new_token(), push, now, now))
+            db.execute("INSERT INTO feeds (id, name, group_name, token, push, created, updated, hermes_reports) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (feed_id, shown, _plain(group, MAX_GROUP_CHARS), new_token(), push, now, now,
+                        int(hermes_reports is True)))
             return self._feed_row(db, feed_id)
 
     def feeds(self) -> list[dict[str, Any]]:
@@ -385,7 +412,7 @@ class FeedStore:
             return self._live(db, feed_id)
 
     def update_feed(self, feed_id: Any, changes: dict[str, Any]) -> dict[str, Any]:
-        """Name, group, pinned, muted, push, inbox_dot, keep_days,
+        """Name, group, pinned, muted, push, inbox_dot, hermes_reports, keep_days,
         keep_reports: those given change, the rest stay."""
         self._check_id(feed_id)
         if not isinstance(changes, dict):
@@ -397,7 +424,7 @@ class FeedStore:
                 raise FeedError("malformed", "A feed needs a name")
         if "group" in changes:
             columns["group_name"] = _plain(changes["group"] or "", MAX_GROUP_CHARS)
-        for flag in ("pinned", "muted"):
+        for flag in ("pinned", "muted", "hermes_reports"):
             if flag in changes:
                 if not isinstance(changes[flag], bool):
                     raise FeedError("malformed", f"{flag} is true or false")
@@ -469,26 +496,34 @@ class FeedStore:
         if not ok:
             raise FeedError("unauthorized", "That isn't this feed's token", 401)
 
-    def post(self, feed_id: Any, report: dict[str, Any]) -> dict[str, Any]:
+    def post(self, feed_id: Any, report: dict[str, Any], *, by_hermes: bool = False) -> dict[str, Any]:
         """Files a checked report (parse_report): its id, and whether it was a
         repeat of one sent within DEDUPE_S (then nothing new is filed). The
-        feed's push setting comes back for the caller to send by."""
+        feed's push setting comes back for the caller to send by.
+        ``by_hermes``: Hermes files it itself, with no token: refused unless
+        the user let it file in this feed, and kept as its own."""
         self._check_id(feed_id)
         # To the microsecond, as a page's cursor writes it: a time the cursor
         # rounded would page its own report again.
         now = round(self.clock(), 6)
         with self._write() as db:
             feed = self._live(db, feed_id)
+            if by_hermes and not feed["hermes_reports"]:
+                raise FeedError("not_allowed", "The user hasn't let Hermes file reports in this feed", 403)
             dedupe = report.get("id")
             if dedupe:
                 seen = db.execute("SELECT report FROM dedupes WHERE feed = ? AND dedupe = ? AND at > ?",
                                   (feed_id, dedupe, now - DEDUPE_S)).fetchone()
                 if seen:
                     return {"id": seen[0], "duplicate": True, "feed": feed}
+            if by_hermes and db.execute("SELECT COUNT(*) FROM reports WHERE feed = ? AND by_hermes = 1 AND at > ?",
+                                        (feed_id, now - 60)).fetchone()[0] >= REPORTS_A_MINUTE:
+                raise FeedError("rate_limited", f"At most {REPORTS_A_MINUTE} reports a minute per feed", 429)
             report_id = "r_" + secrets.token_hex(8)
-            db.execute("INSERT INTO reports (id, feed, at, title, body, severity, links) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            db.execute("INSERT INTO reports (id, feed, at, title, body, severity, links, by_hermes) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                        (report_id, feed_id, now, report["title"], report.get("body") or "", report["severity"],
-                        json.dumps(report.get("links") or [], ensure_ascii=False)))
+                        json.dumps(report.get("links") or [], ensure_ascii=False), int(by_hermes)))
             if dedupe:
                 db.execute("INSERT OR REPLACE INTO dedupes (feed, dedupe, report, at) VALUES (?, ?, ?, ?)",
                            (feed_id, dedupe, report_id, now))
@@ -540,8 +575,8 @@ class FeedStore:
             if db is None:
                 return {"reports": [], "next": None}
             rows = db.execute(
-                "SELECT r.id, r.feed, r.at, r.title, r.body, r.severity, r.links, r.read, f.name FROM reports r "
-                f"JOIN feeds f ON f.id = r.feed WHERE {' AND '.join(clauses)} ORDER BY r.at DESC, r.id DESC LIMIT ?",
+                "SELECT r.id, r.feed, r.at, r.title, r.body, r.severity, r.links, r.read, f.name, "
+                f"{_added(db, 'reports', 'by_hermes')} FROM reports r JOIN feeds f ON f.id = r.feed WHERE {' AND '.join(clauses)} ORDER BY r.at DESC, r.id DESC LIMIT ?",
                 (*params, limit + 1)).fetchall()
         page = [_report(row) for row in rows[:limit]]
         more = len(rows) > limit
@@ -552,7 +587,8 @@ class FeedStore:
             raise FeedError("not_found", "No such report", 404)
         with self._read() as db:
             row = db.execute(
-                "SELECT r.id, r.feed, r.at, r.title, r.body, r.severity, r.links, r.read, f.name FROM reports r "
+                "SELECT r.id, r.feed, r.at, r.title, r.body, r.severity, r.links, r.read, f.name, "
+                f"{_added(db, 'reports', 'by_hermes')} FROM reports r "
                 "JOIN feeds f ON f.id = r.feed WHERE r.id = ? AND f.deleted IS NULL AND r.at >= ? - f.keep_days * 86400",
                 (report_id, self.clock())).fetchone() if db is not None else None
         if row is None:
@@ -617,10 +653,9 @@ class FeedStore:
         return self._feed_row(db, feed_id)
 
     def _feed_row(self, db: sqlite3.Connection, feed_id: str) -> dict[str, Any]:
-        # A read never migrates, so a store from before the column reads "all" until its next write adds it.
-        dot = "inbox_dot" if _has_inbox_dot(db) else f"'{DEFAULT_INBOX_DOT}'"
         row = db.execute("SELECT id, name, group_name, token, old_token_until, pinned, muted, push, keep_days, "
-                         f"keep_reports, created, updated, {dot} FROM feeds WHERE id = ?", (feed_id,)).fetchone()
+                         f"keep_reports, created, updated, {_added(db, 'feeds', 'inbox_dot')}, "
+                         f"{_added(db, 'feeds', 'hermes_reports')} FROM feeds WHERE id = ?", (feed_id,)).fetchone()
         now = self.clock()
         kept_from = now - row[8] * 86400
         counts = db.execute("SELECT COUNT(*), SUM(read = 0), SUM(read = 0 AND severity = 'critical'), "
@@ -635,6 +670,7 @@ class FeedStore:
             "id": row[0], "name": row[1], "group": row[2], "token": row[3],
             "old_token_until": row[4] if row[4] and row[4] > now else None,
             "pinned": bool(row[5]), "muted": bool(row[6]), "push": row[7],
+            "hermes_reports": bool(row[13]),
             "keep_days": row[8], "keep_reports": row[9], "created": row[10], "updated": row[11],
             "reports": reports, "unread": unread, "critical_unread": critical,
             # dot_unread: how many of those unread the choice lets light the dot. Muting isn't applied, as in unread.
@@ -661,4 +697,5 @@ def _report(row: tuple) -> dict[str, Any]:
     except ValueError:
         links = []
     return {"id": row[0], "feed": row[1], "at": row[2], "title": row[3], "body": row[4], "severity": row[5],
-            "links": links if isinstance(links, list) else [], "read": bool(row[7]), "feed_name": row[8]}
+            "links": links if isinstance(links, list) else [], "read": bool(row[7]), "feed_name": row[8],
+            "by": BY_HERMES if row[9] else None}

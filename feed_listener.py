@@ -60,7 +60,7 @@ BINDS = ("auto", "local", "network")
 # A report's body is at most 64K characters, up to 4 UTF-8 bytes each, with
 # its JSON around it (escapes included).
 MAX_BODY_BYTES = 320 * 1024
-RATE_LIMIT = 60
+RATE_LIMIT = feed_store.REPORTS_A_MINUTE
 RATE_WINDOW_S = 60.0
 # Refused requests (a wrong token, no such feed) from one address: a
 # sender with a typo hears why, and guessing is slowed down.

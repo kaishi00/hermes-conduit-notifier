@@ -275,8 +275,9 @@ def register(ctx: Any) -> None:
     # the plugin's feed listener (backups, Home Assistant...), read-only.
     feed_tool.register(ctx, is_child=_is_child)
     # Making a feed, or renaming, moving or muting one, each confirmed by the
-    # user on Hermes' own prompt.
-    feed_manage_tool.register(ctx, is_child=_is_child)
+    # user on Hermes' own prompt, and filing Hermes' own reports in the feeds
+    # they let it.
+    feed_manage_tool.register(ctx, is_child=_is_child, profile=_current_profile)
     # Connector events in a Bot Chat: an email, a Slack message (any platform
     # Hermes serves) that matches one of the bot's rules also shows in its Bot
     # Chat, or wakes it (event_routes); the bot keeps the rules with its tool.

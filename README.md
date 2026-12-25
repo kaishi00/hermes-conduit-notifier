@@ -5258,6 +5258,19 @@ feed still needs those copied from the feed's settings in Conduit. A feed made
 this way leaves the listener as it is, so on a host where it isn't on yet, turn
 it on in Conduit before a script posts.
 
+Hermes files reports of its own too (`report`), in the feeds you let it: a
+Monday job can put new papers in a Research feed, with that feed's unread
+count, folder and push setting. You allow it once per feed, when Hermes makes
+the feed or later (`hermes_reports`), because a scheduled job has nobody to
+ask; after that it files there without asking, from chats and scheduled jobs.
+Every feed starts without it, and you take it back by asking Hermes, or with
+`PATCH /feeds/{id}`. These reports follow a script's rules (the same fields,
+limits, `id` for a retry, 60 a minute per feed, and the feed's push setting)
+and need no token or listener. Each is marked as Hermes' own: `by` is
+`hermes` in the routes and in `conduit_feeds`, and its text ends with
+"Filed by Hermes", so an app that doesn't know `by` shows it too. The job's
+own result still goes wherever the job delivers it.
+
 Pulse reads a feed's critical reports that nobody has read yet (plugin
 0.260.0+), from every profile it reads and never from a muted feed, and may
 bring one up as a card under its usual bar: one card for what went wrong,
@@ -5269,7 +5282,7 @@ Info and warning reports stay in the Inbox.
 The routes Conduit uses (capability `feeds`): `GET /feeds` (each feed with
 its token, unread counts, newest report and the path its senders post to,
 and the listener's state), `POST /feeds`, `PATCH /feeds/{id}` (name, group,
-pinned, muted, push, inbox_dot, keep_days, keep_reports), `POST /feeds/{id}/rotate`,
+pinned, muted, push, inbox_dot, hermes_reports, keep_days, keep_reports), `POST /feeds/{id}/rotate`,
 `DELETE /feeds/{id}`, `GET /feeds/reports` (newest first, by `feed`,
 `unread`, `severity`, `q`, `unmuted` to leave muted feeds out as All unread
 does, a page at a time with `before`),
