@@ -260,6 +260,160 @@ def test_the_gateways_running_are_read_from_their_state_files(monkeypatch, tmp_p
     assert api.self_update._gateways_running() == set()
 
 
+_MISSING = object()
+
+
+def _fake_gateway_state(monkeypatch, tmp_path, state="running", pid=None, start_time=7, own_start=_MISSING):
+    """A gateway_state.json for this process (pid and start time), and its Hermes helpers."""
+    if own_start is _MISSING:
+        own_start = start_time
+    record = {"gateway_state": state, "pid": os.getpid() if pid is None else pid, "start_time": start_time}
+    status = types.ModuleType("gateway.status")
+    status.read_runtime_status = lambda path: record if path == tmp_path / "gateway_state.json" else None
+    status.runtime_status_is_stale = lambda record: False
+    status.get_process_start_time = lambda target: own_start if target == os.getpid() else None
+    monkeypatch.setitem(sys.modules, "gateway", types.ModuleType("gateway"))
+    monkeypatch.setitem(sys.modules, "gateway.status", status)
+    monkeypatch.setattr(api.self_update, "_gateway_homes", lambda: [tmp_path])
+    monkeypatch.setattr(api.self_update, "_own_start_time", lambda: None)
+    return record
+
+
+def _run_hosted_update(monkeypatch, tmp_path, *, before_state="running", after_state=None, limit=None):
+    """Runs an update whose restart target is this process's gateway, returning (job, scheduled, execs)."""
+    record = _fake_gateway_state(monkeypatch, tmp_path, before_state)
+    if limit is not None:
+        monkeypatch.setattr(api.self_update, "SELF_UPDATE_GATEWAY_LIMIT_S", limit)
+    execs = []
+
+    def restart(draining):
+        if after_state is not None:
+            record["gateway_state"] = after_state
+        return 0
+
+    monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+    monkeypatch.setattr(api.self_update, "_gateways_running", lambda: {(os.getpid(), 7)})
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+    path = tmp_path / api.self_update.SELF_UPDATE_FILE
+    scheduled, notified = [], []
+    job = {"id": "j1", "step": "downloading", "from_version": api.capabilities.LOADED_VERSION,
+           "boot_id": api.capabilities.BOOT_ID, "profile": "coder"}
+    api.self_update._run_self_update(job, path, lambda: {"ok": True}, restart,
+                                     lambda delay, fn: scheduled.append((delay, fn)), lambda: [tmp_path],
+                                     notified.append, sleep=lambda s: None, gateway_work=lambda: 0,
+                                     point_profiles=lambda: None)
+    return json.loads(path.read_text()), scheduled, execs
+
+
+def test_the_dashboard_hosted_in_the_restarted_gateway_does_not_re_exec(monkeypatch, tmp_path):
+    job, scheduled, execs = _run_hosted_update(monkeypatch, tmp_path)
+    assert job["step"] == "restarting_dashboard" and len(scheduled) == 1
+    scheduled.pop(0)[1]()
+    assert execs == [] and len(scheduled) == 1
+    assert scheduled[0][0] == api.self_update.SELF_RESTART_RECHECK_S
+    assert api.self_update._self_restart_scheduled is True
+
+
+def test_a_dashboard_in_its_own_process_still_re_execs_while_the_gateway_drains(monkeypatch, tmp_path):
+    source = {"record": _fake_gateway_state(monkeypatch, tmp_path, "running", pid=os.getpid() + 1)}
+
+    def restart(draining):
+        source["record"]["gateway_state"] = "draining"
+        return 0
+
+    monkeypatch.setattr(api.self_update, "SELF_UPDATE_GATEWAY_LIMIT_S", 0.0)
+    monkeypatch.setattr(api.self_update, "_gateways_running", lambda: {(os.getpid() + 1, 7)})
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+    execs = []
+    monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+    path = tmp_path / api.self_update.SELF_UPDATE_FILE
+    scheduled = []
+    job = {"id": "j1", "step": "downloading", "boot_id": api.capabilities.BOOT_ID}
+    api.self_update._run_self_update(job, path, lambda: {"ok": True}, restart,
+                                     lambda delay, fn: scheduled.append((delay, fn)), lambda: [tmp_path],
+                                     lambda job: None, sleep=lambda s: None, gateway_work=lambda: 0,
+                                     point_profiles=lambda: None)
+    scheduled.pop(0)[1]()
+    assert execs == [True]
+
+
+def test_a_hosted_gateway_that_never_stops_is_re_exec_ed_after_the_wait(monkeypatch, tmp_path):
+    job, scheduled, execs = _run_hosted_update(monkeypatch, tmp_path, after_state="running", limit=0.0)
+    assert job["step"] == "restarting_dashboard"
+    scheduled.pop(0)[1]()
+    assert execs == [True]
+
+
+def test_a_hosted_gateway_is_never_re_exec_ed_while_it_drains(monkeypatch, tmp_path):
+    job, scheduled, execs = _run_hosted_update(monkeypatch, tmp_path, after_state="draining", limit=0.0)
+    assert job["step"] == "restarting_dashboard"
+    scheduled.pop(0)[1]()
+    assert execs == [] and len(scheduled) == 1
+    assert scheduled[0][0] == api.self_update.SELF_RESTART_RECHECK_S
+    # Once the drain ends and it still hasn't been replaced, the fallback re-execs.
+    record = sys.modules["gateway.status"].read_runtime_status(tmp_path / "gateway_state.json")
+    record["gateway_state"] = "running"
+    scheduled.pop(0)[1]()
+    assert execs == [True]
+
+
+def test_a_hosted_restart_whose_detection_fails_re_execs_as_before(monkeypatch, tmp_path):
+    for start_time, own_start in ((7, 8), (None, 7), (7, None)):
+        root = tmp_path / f"case-{start_time}-{own_start}"
+        root.mkdir()
+        _fake_gateway_state(monkeypatch, root, "running", start_time=start_time, own_start=own_start)
+        monkeypatch.setattr(api.self_update, "_gateways_running", lambda: {(os.getpid(), start_time)})
+        monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+        execs = []
+        monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+        path = root / api.self_update.SELF_UPDATE_FILE
+        scheduled = []
+        job = {"id": "j1", "step": "downloading", "boot_id": api.capabilities.BOOT_ID}
+        api.self_update._run_self_update(job, path, lambda: {"ok": True}, lambda draining: 0,
+                                         lambda delay, fn: scheduled.append((delay, fn)), lambda: [root],
+                                         lambda job: None, sleep=lambda s: None, gateway_work=lambda: 0,
+                                         point_profiles=lambda: None)
+        scheduled.pop(0)[1]()
+        assert execs == [True], (start_time, own_start)
+        monkeypatch.setattr(api.self_update, "_self_restart_scheduled", False)
+
+
+def test_a_gateways_running_check_that_fails_keeps_todays_re_exec(monkeypatch, tmp_path):
+    _fake_gateway_state(monkeypatch, tmp_path, "running")
+
+    def fail():
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(api.self_update, "_gateways_running", fail)
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "9.9.9")
+    execs = []
+    monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+    path = tmp_path / api.self_update.SELF_UPDATE_FILE
+    scheduled = []
+    job = {"id": "j1", "step": "downloading", "boot_id": api.capabilities.BOOT_ID}
+    api.self_update._run_self_update(job, path, lambda: {"ok": True}, lambda draining: 0,
+                                     lambda delay, fn: scheduled.append((delay, fn)), lambda: [tmp_path],
+                                     lambda job: None, sleep=lambda s: None, gateway_work=lambda: 0,
+                                     point_profiles=lambda: None)
+    scheduled.pop(0)[1]()
+    assert execs == [True]
+
+
+def test_a_hosted_gateway_update_stays_pending_while_it_drains_and_the_new_boot_finishes_it(monkeypatch, tmp_path):
+    job, scheduled, execs = _run_hosted_update(monkeypatch, tmp_path, after_state="draining", limit=0.0)
+    scheduled.pop(0)[1]()
+    assert execs == []
+    path = tmp_path / api.self_update.SELF_UPDATE_FILE
+    # The old process still draining reads the job as under way, not failed.
+    assert api.self_update.self_update_status(path, notify=lambda job: None)["step"] == "restarting_dashboard"
+    # The new boot (new boot_id, new pid) loads the updated plugin and finishes the job.
+    job.update(boot_id="old-boot", pid=os.getpid() + 100000, version=api.capabilities.LOADED_VERSION)
+    path.write_text(json.dumps(job))
+    notified = []
+    done = api.self_update.finish_self_update_after_restart(path, notified.append, delay=0)
+    assert done["step"] == "done" and done["loaded_version"] == api.capabilities.LOADED_VERSION
+
+
 def _fake_detach(monkeypatch, alive=None):
     """A Hermes whose `gateway restart` takes --detach, and its action spawner."""
     spawned = []

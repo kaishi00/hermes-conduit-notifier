@@ -8017,7 +8017,9 @@ gateway (`POST /api/gateway/restart`), then this dashboard:
 - `POST /api/plugins/conduit_push/self/restart` answers
   `{ok, restarting, boot_id, loaded_version, version}` and a second later
   re-executes the dashboard with the command line it started with, keeping its
-  pid, so systemd, launchd and terminal launches carry on. On Windows, which
+  pid, so systemd, launchd and terminal launches carry on. When this process is
+  also the gateway and it is shutting down (draining), the dashboard waits for
+  that shutdown instead of re-executing in the middle of it. On Windows, which
   can't re-execute a process in place, the dashboard exits and a small
   detached helper (`windows_relaunch.py`) starts the same command line again
   once it's gone, in the background, with its output in
@@ -8045,7 +8047,10 @@ while it runs:
   answers `{ok, job}`: Hermes pulls the plugin, the gateway restarts, and the
   dashboard re-executes once no chat turn runs here (a profile the dashboard
   didn't start with comes as `?conduit_profile=`, see above; plain
-  `?profile=` still works for the launch profile). A second call while one
+  `?profile=` still works for the launch profile). When the gateway hosts the
+  dashboard in its own process, the dashboard does not re-execute during that
+  gateway restart: it lets the shutdown finish, and the gateway's new process
+  loads the new plugin and finishes the job. A second call while one
   runs answers the same job. From Hermes 1.0.4 Hermes' pull loads the new
   files into the running dashboard; the job stays with the load that started
   it, and the new load answers for it from there. A host that can't restart itself (a Hermes
