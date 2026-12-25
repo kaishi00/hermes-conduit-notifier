@@ -263,6 +263,7 @@ def note(home,sid,history):
                 objective_now=objective(store,worker)
                 if objective_now not in replay:parts.append('Recovery, not a new grant: '+(objective_now if len(objective_now)<=520 else worker.ref+' consult work_read for the full assignment and updates.'))
                 parts.append('Preserve holds, approvals and previously performed actions. Inspect before retrying.')
+            elif work_runtime.unsaid(store,worker.ref):parts.append(work_runtime.ENDING)
             for ev in store.events(worker.ref,kinds=('inform','flag'),limit=8):
                 if ev['at']<max(worker.created_at,worker.reopened_at) or ev['key'].startswith('impact:'):continue
                 inbox.append(ev)

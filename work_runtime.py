@@ -39,6 +39,11 @@ BRIEF = ("Assignment runtime: never spend a step on work_progress alone: send it
          "No approval by implication. End of turn alone never completes work.")
 
 
+#: For a workstream that knows the rules above and still ended without saying so, or that joined them just now.
+ENDING = ("This assignment ends only when you say so: with everything done and checked, send assignment=completed with your last "
+          "work_progress report, then answer. A report alone leaves it open, for your coordinator to judge.")
+
+
 def enabled(home):
     return work_passive.enabled(home) and work_passive.switched(home, 'assignment-v1')
 
@@ -97,7 +102,7 @@ def attach(store,w,direct=False,*,group=False,since=None):
                chat=w.coordinator,reopened=w.reopened_at,turn=w.turn_at,group=bool(group),
                intent='',jobs={},until=time.time()+LIMIT,scope=token(w.goal,w.title,w.cwd,w.repo),attempt=0)
         if since:
-            a['since']=since
+            a.update(since=since,unsaid=True)
             talking(a,store.home,w.session_id,con)
         if current(con,a):
             save(con,a,'working','enrolled' if since else 'assigned')
@@ -138,6 +143,12 @@ def enrol(store,ref,began):
 def coordinated(store):
     """Ask Me First limits what a bot starts, stops or redirects by itself (work_tool, work_coord), not how its work waits, finishes or reports."""
     return store.coordination()!='off'
+
+
+def unsaid(store,ref):
+    """Whether its worker still has to be reminded to say when it's done (``ENDING``)."""
+    with store._db(write=False) as con:
+        return bool((get(con,ref) or {}).get('unsaid'))
 
 
 def state(store,ref):
@@ -292,6 +303,7 @@ def intent(store,w,value,*,caller=None,exit_only=None,on_accept=None):
             w=current(con,a)
             if not w:raise ValueError('owner changed during progress')
         a['intent']=value
+        if not wait:a.pop('unsaid',None)
         a['frontier']=frontier(con,w)
         save(con,a,'working','intent:'+value)
         return True
@@ -526,6 +538,9 @@ def _consumed_snapshot(home,a,name,entry,job):
             obj=json.loads(payload);info=obj.get('local_automation_v1',{})
             ids=info.get('identities',[req])
             if not isinstance(ids,list) or key not in ids:continue
+            # Several that end while a turn runs are told as one: Hermes cancels each waiting notice and names its job in the
+            # next one. The cancelled ones prove nothing either way (Herta's W85, 2026-12-25).
+            if status=='terminal' and outcome=='cancelled':continue
             if (ids.count(key)!=1 or info.get('owner')!=sid or info.get('target')!=sid or info.get('route')!=job.session_key
                     or info.get('identity')!=req or info.get('resumes_parent') is not True or info.get('display_kind')!='process_complete'
                     or not (status in ('queued','started','running') or (status=='terminal' and outcome=='completed'))):raise ValueError('admission')
@@ -1073,6 +1088,7 @@ def _settle(store,w,body,began,failed):
                 save(con,a,'completed','finished-notice-due')
                 return False
             if intent!='completed' or waiting or not body.strip() or body.strip()=='[SILENT]' or len(body)>32000:
+                if intent!='completed':a['unsaid']=True
                 save(con,a,'blocked','needs-reconciliation');return False
             why=unsafe(store,con,a,w,after=True) or ('direction' if a['frontier']!=frontier(con,w) else '')
             if why:
@@ -1128,7 +1144,10 @@ def unsafe(store,con,a,w,*,after=False,shown=False):
     if t._call_on(store.home,a['chat']):return 'call'
     if not work_passive.reviews_clear(store,con,a['chat'],w):return 'open-review'
     if not after and stepped(con,a):return 'later-step'
-    if con.execute('SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND started_at>=?',(w.ref,a.get('since',a['created']))).fetchone():return 'open-step'
+    # A step a restart cut off never ends. Its worker has had a turn since, and that one's report is what counts (W17, 2026-12-25).
+    host=work_store.host_stamp();ran=float(host.partition(':')[2] or 0)
+    since=max(a.get('since',a['created']),ran if ran<=a['turn'] and w.host==host else 0)
+    if con.execute('SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND started_at>=?',(w.ref,since)).fetchone():return 'open-step'
     if con.execute("SELECT 1 FROM outbox WHERE ref=? AND kind IN ('send','user_send') AND (accepted_at=0 OR delivered_at=0) AND outcome NOT IN ('refused','cancelled')",(w.ref,)).fetchone():return 'undelivered-send'
     if con.execute("SELECT 1 FROM requests WHERE done_at=0").fetchone():return 'open-request'
     gaps=store.home/'conduit'/t._UNJOURNALED_FILE
