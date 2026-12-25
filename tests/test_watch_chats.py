@@ -415,9 +415,12 @@ def test_pulse_tells_legacy_workers_apart_the_same_way(tmp_path):
     # Pulse's worker cards (pulse_hermes.worker_tasks) read the first message
     # the way the Watch's find chat reads the preview.
     import sqlite3
-    spec = importlib.util.spec_from_file_location("conduit_pulse_hermes_watch_chats", ROOT / "pulse_hermes.py")
-    hermes = importlib.util.module_from_spec(spec)
     import sys
+    import types
+    package = sys.modules.setdefault("conduit_push", types.ModuleType("conduit_push"))
+    package.__path__ = [str(ROOT)]
+    spec = importlib.util.spec_from_file_location("conduit_push.pulse_hermes_watch_chats", ROOT / "pulse_hermes.py")
+    hermes = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = hermes  # its dataclasses look their module up
     spec.loader.exec_module(hermes)
     rows = [("w", "cli", "work kanban task t_9f2c"), ("w2", "local", " Work Kanban Task t_1 "),

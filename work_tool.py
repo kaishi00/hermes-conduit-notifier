@@ -3191,8 +3191,9 @@ def _users_words(home: Path, coordinator: str) -> str:
     prompt holds none, and is passed over (notifier #1739). When a hidden
     one (a work update) is newer than any of the user's, the user didn't
     start this turn and nothing is quoted: an older message would pass for
-    a go-ahead the user never gave for this work."""
-    for content, shown in work_coord._turn_prompts(home, coordinator) or ():
+    a go-ahead the user never gave for this work. Nor does a bot's note that
+    Hermes joined to their message go along as theirs."""
+    for content, shown in work_coord._turn_prompts(home, coordinator, drawn=True) or ():
         if shown not in (None, "steer") or not isinstance(content, str):
             return ""  # a hidden turn, or another kind of row: not the user's words
         if shown == "steer":

@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from .joined_words import DRAWN, drawn
+
 STATE_DB = "state.db"
 # Hermes writes this display kind on the assistant row of a turn that failed
 # (agent/turn_failure_copy.py): it ends the turn but delivers nothing.
@@ -57,6 +59,7 @@ def _connect(home: Path) -> sqlite3.Connection:
     except sqlite3.Error as error:
         raise HermesUnreadable(str(error)) from error
     conn.row_factory = _row
+    conn.create_function("conduit_drawn", 2, drawn, deterministic=True)  # _shown calls it
     return conn
 
 
@@ -121,10 +124,15 @@ _SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY \u2014 respond to the message 
 def _shown(alias: str = "") -> str:
     """SQL: the row's ``content`` (``alias``-qualified), a user row's or a
     reply's without the summary a compaction folded into it, so a cut from
-    its head reads the row's own words."""
+    its head reads the row's own words. A row Hermes joined from several
+    reads as the chat draws it (``joined_words``), so a bot's note joined to
+    the user's message never passes for theirs."""
     content, role, blank = f"{alias}content", f"{alias}role", "' ' || char(9, 10, 13)"
     header, delimiter, end = len(_MERGED_PRIOR_HEADER), _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER
-    return (f"(CASE WHEN {role} IN ('user', 'assistant') AND substr({content}, 1, {header}) = '{_MERGED_PRIOR_HEADER}' "
+    metadata = f"{alias}display_metadata"
+    return (f"(CASE WHEN {role} = 'user' AND instr(COALESCE({metadata}, ''), '\"{DRAWN}\"') > 0 "
+            f"AND conduit_drawn({content}, {metadata}) != {content} THEN conduit_drawn({content}, {metadata}) "
+            f"WHEN {role} IN ('user', 'assistant') AND substr({content}, 1, {header}) = '{_MERGED_PRIOR_HEADER}' "
             f"AND instr({content}, '{delimiter}') > 0 "
             f"THEN trim(substr({content}, {header + 1}, instr({content}, '{delimiter}') - {header + 1}), {blank}) "
             f"WHEN {role} IN ('user', 'assistant') AND instr({content}, '{end}') > 0 "
