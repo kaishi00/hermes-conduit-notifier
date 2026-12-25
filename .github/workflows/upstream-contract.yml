@@ -101,7 +101,7 @@ jobs:
 
       - uses: actions/setup-node@v5
         with:
-          # test_guest_lane_upstream.py runs the mailbox itself (Node 22.13 or later).
+          # The guest lane tests run the mailbox themselves (Node 22.13 or later).
           node-version: "22"
 
       - name: Install Hermes

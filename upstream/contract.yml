@@ -154,6 +154,23 @@ notes:
     session.resume and prompt.resolve_unknown (admission_id, execution_generation); a lane in a standalone
     dashboard asks its gateway to, on the native-http ticket its forwarded routes use. Without it the chat
     stays held until the owner discards the turn. upstream/test_guest_lane_upstream.py holds all of it.
+  guest lane owner chats: >-
+    guest_desk sends a Shared guest's message into a chat the owner started (sessions.source not api_server or
+    bot_room, which the API server refuses) through the session authority, as gateway_chats does: session.resume,
+    prompt.submit (submission_id conduit-plugin-guest-<turn>, turn_author, api_text, attachments staged in
+    gateway.platforms.base.get_image_cache_dir), the chat's events by admission_id (tool.start, tool.complete,
+    message.delta, approval.request, message.complete outcome and content, error), prompt.receipt's usage and
+    prompt.cancel. It goes over the owner's connection, so the plugin's hooks hold the turn: guest_admissions
+    finds the mark in session_admissions.request_id, pre_llm_call takes the turn for the guest's before the model
+    is asked (action block ends it), and pre_tool_call refuses every tool outside
+    tools.toolsets._get_platform_tools(config, "api_server"). gateway.session_managed_worker.managed_policy tells
+    a chat whose turns run where no hook does. An approval in any guest's turn is settled with the guest's answer
+    inside pre_approval_request, before Hermes shows it (approval.gate.list_gateway_approvals,
+    resolve_gateway_approval, withdraw_gateway_approval), and the owner's grants for the chat are read from
+    approval.gate (_session_approved, _session_grant_key, _command_findings, _approval_scope,
+    is_session_yolo_enabled). A renamed one refuses the guest's tool or denies the approval; a hook that ran after
+    the approval was shown stops the turn. upstream/test_guest_owner_chats_upstream.py holds all of it, with the
+    lane in the gateway and in a standalone dashboard.
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for
@@ -1083,10 +1100,17 @@ imports:
     optional: ["generate_title"]
   agent.web_search_registry:
     optional: ["get_active_search_provider"]
+  approval:
+    required: ["gate"]
   approval.clarify_gateway:
     optional: ["get_clarify_timeout"]
+  approval.context:
+    required: ["get_current_session_key"]
+    optional: ["_get_approval_timeout"]
   approval.gate:
     optional: ["get_pending_gateway_approval", "list_gateway_approvals"]
+  approval.human_wait:
+    optional: ["activity_heartbeat", "human_wait_window"]
   bots.live_delivery:
     optional: ["*"]
   cron:
@@ -1100,20 +1124,27 @@ imports:
   gateway.config:
     optional: ["Platform"]
   gateway.platforms.base:
+    required: ["get_image_cache_dir"]
     optional: ["BasePlatformAdapter", "validate_media_delivery_path"]
   gateway.response_filters:
     optional: ["is_autonomous_silence_response", "is_intentional_silence_response", "strip_trailing_silence_marker"]
   gateway.restart:
     optional: ["DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT", "parse_restart_after_turn_timeout"]
+  gateway.run:
+    required: ["_redact_approval_command"]
   gateway.run_notifications:
     required: ["completion_event_scope_or_refuse"]
   gateway.session_authorities:
     required: ["active_authority"]
+  gateway.session_contract:
+    optional: ["SessionRef"]
   gateway.session_controls:
     required: ["AuthorityConnection"]
   gateway.session_finite:
     required: ["held_for_finite_turn"]
     optional: ["finite_turn_required"]
+  gateway.session_managed_worker:
+    optional: ["managed_policy"]
   gateway.session_policy:
     optional: ["SURFACES"]
   gateway.status:
@@ -1138,7 +1169,7 @@ imports:
   hermes_cli.auth_xai:
     optional: ["resolve_xai_http_credentials"]
   hermes_cli.config:
-    required: ["load_config"]
+    required: ["load_config", "load_config_readonly"]
     optional: ["get_env_value", "get_project_root"]
   hermes_cli.config_backend:
     optional: ["CONFIG_MUTATION_LOCK"]
@@ -1183,7 +1214,8 @@ imports:
   hermes_cli.providers:
     optional: ["resolve_provider_full"]
   hermes_cli.tools_config:
-    optional: ["_get_platform_tools", "_get_plugin_toolset_keys"]
+    required: ["_get_platform_tools"]
+    optional: ["_get_plugin_toolset_keys"]
   hermes_cli.update_cmd_drain_report:
     optional: ["_cron_job_name"]
   hermes_cli.web_routers:
@@ -1263,6 +1295,8 @@ imports:
     optional: ["_find_skill"]
   tools.tool_backend_helpers:
     optional: ["*"]
+  tools.toolsets:
+    optional: ["_get_platform_tools", "resolve_toolset"]
   tools.transcription_tools:
     optional: ["transcribe_audio"]
   tools.url_safety:
@@ -1277,6 +1311,7 @@ imports:
   tools.xai_http:
     optional: ["resolve_xai_http_credentials"]
   toolsets:
+    required: ["resolve_toolset"]
     optional: ["*"]
   tui_gateway:
     optional: ["turn_marker"]
@@ -1302,8 +1337,11 @@ module_paths:
   - agent/subagents/registry
   - agent/title_generator
   - agent/web_search_registry
+  - approval
   - approval/clarify_gateway
+  - approval/context
   - approval/gate
+  - approval/human_wait
   - bots/live_delivery
   - cron
   - cron/executions
@@ -1313,10 +1351,13 @@ module_paths:
   - gateway/platforms/base
   - gateway/response_filters
   - gateway/restart
+  - gateway/run
   - gateway/run_notifications
   - gateway/session_authorities
+  - gateway/session_contract
   - gateway/session_controls
   - gateway/session_finite
+  - gateway/session_managed_worker
   - gateway/session_policy
   - gateway/status
   - gateway/user_device_bridge
@@ -1387,6 +1428,7 @@ module_paths:
   - tools/registry
   - tools/skill_manager_tool
   - tools/tool_backend_helpers
+  - tools/toolsets
   - tools/transcription_tools
   - tools/url_safety
   - tools/voice_live
@@ -1483,6 +1525,9 @@ routes:
   - GET /guests/chat-authors
   - POST /guests/invites
   - POST /guests/lost-turns
+  - POST /guests/turns/answer
+  - POST /guests/turns/run
+  - POST /guests/turns/stop
   - DELETE /guests/{guest_id}
   - PATCH /guests/{guest_id}
   - DELETE /guests/{guest_id}/allowed

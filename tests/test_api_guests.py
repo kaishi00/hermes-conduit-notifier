@@ -894,3 +894,73 @@ def test_a_dashboards_lane_reaches_its_gateway_as_its_owner_and_never_starts_one
         assert api.guests._settle_on_gateway("chat-1", "laifu", ["g-1"]) is False
     ticket[0] = (None, "absent")
     assert api.guests._settle_on_gateway("chat-1", "laifu", ["g-1"]) is False
+
+
+# --- A guest's turn run for a lane in another process ---------------------------------------
+
+
+@pytest.fixture
+def turn_routes(tmp_path, monkeypatch):
+    package = api.core._plugin_package_module
+    ledger_module, desk = package("guest_ledger"), package("guest_desk")
+    ledger = ledger_module.Ledger(tmp_path)
+    ledger.begin("turn-1234", "g-1", "chat-1", "default")
+    monkeypatch.setattr(api.guests, "_root", lambda: tmp_path)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    spec = {"turn": "turn-1234", "bot": "default", "chat": "chat-1", "message": "Hi", "host": True, "timeout": 5,
+            "author": {"id": "g-1", "name": "Mei", "kind": "guest"}}
+    return TestClient(app), desk, ledger, spec
+
+
+def test_a_turn_is_run_for_another_process_only_as_the_ledger_has_it(turn_routes, monkeypatch):
+    client, desk, ledger, spec = turn_routes
+    ran = []
+
+    def run_host(turn_id, home, profile, chat, message, author, sink, deadline):
+        ran.append((turn_id, profile, chat, message, author["id"]))
+        sink("run.started", {"run_id": "host_1"})
+        sink("keepalive", {})
+        return None
+    monkeypatch.setattr(desk, "run_host", run_host)
+    url = f"{BASE}/guests/turns/run"
+    answer = client.post(url, json=spec)
+    assert [json.loads(line) for line in answer.text.splitlines() if line] == [
+        {"event": "run.started", "data": {"run_id": "host_1"}}, {"end": None}]
+    assert ran == [("turn-1234", "default", "chat-1", "Hi", "g-1")]
+    # Another guest's, chat's or bot's name, or a turn nobody began, runs nothing.
+    for other in ({"author": {"id": "g-2", "name": "Mei"}}, {"chat": "chat-2"}, {"bot": "other"}, {"turn": "turn-9999"}):
+        assert client.post(url, json={**spec, **other}).status_code == 409
+    for bad in ({"message": 5}, {"message": []}, {"host": "yes"}, {"timeout": 0}, {"bot": "../x"}, {"author": {}}):
+        assert client.post(url, json={**spec, **bad}).status_code == 400, bad
+    ledger.set_run("turn-1234", "host_1")
+    assert client.post(url, json=spec).status_code == 409  # it runs once
+    assert len(ran) == 1
+
+
+def test_a_turns_answer_and_stop_are_the_owners_routes(turn_routes, monkeypatch):
+    client, desk, _, spec = turn_routes
+    monkeypatch.setattr(desk, "answer", lambda *args: args == ("turn-1234", "p1", "once"))
+    monkeypatch.setattr(desk, "stop", lambda home, bot, turn, run: (bot, turn, run) == ("default", "turn-1234", "host_1"))
+    answer = {"turn": "turn-1234", "request": "p1", "choice": "once"}
+    stop = {"turn": "turn-1234", "bot": "default", "run": "host_1"}
+    assert client.post(f"{BASE}/guests/turns/answer", json=answer).json() == {"taken": True}
+    assert client.post(f"{BASE}/guests/turns/answer", json={**answer, "request": "p2"}).json() == {"taken": False}
+    assert client.post(f"{BASE}/guests/turns/stop", json=stop).json() == {"stopped": True}
+    assert client.post(f"{BASE}/guests/turns/stop", json={**stop, "bot": "../x"}).status_code == 400
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/some/profile")
+    for path, body in (("run", spec), ("answer", answer), ("stop", stop)):
+        assert client.post(f"{BASE}/guests/turns/{path}", json=body).status_code == 403
+
+
+def test_a_dashboards_lane_with_no_gateway_sends_nothing(monkeypatch):
+    desk = api.core._plugin_package_module("guest_desk")
+    turns = api.core._plugin_package_module("guest_turns")
+    monkeypatch.setattr(api.core, "_chats_gateway_home", lambda: "/home")
+    monkeypatch.setattr(api.core, "_chats_gateway_ticket", lambda home, start=True: (None, "absent"))
+    remote = api.guests._OnGateway()
+    with pytest.raises(desk.NotReached):
+        remote.run({}, lambda name, data: None)
+    for ask in (lambda: remote.answer("turn-1234", "p1", "once"), lambda: remote.stop("default", "turn-1234", "host_1")):
+        with pytest.raises(turns.GuestTurnError):
+            ask()

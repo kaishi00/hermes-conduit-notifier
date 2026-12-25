@@ -7078,7 +7078,8 @@ Each guest is **Shared** or **Private**, and it applies to the chats they
 start from then on:
 
 - Shared: their chats are the bot's ordinary chats, and you see them in your
-  chat list, marked with who started them. They see the bot's chats too.
+  chat list, marked with who started them. They see the bot's chats too, and
+  you can both write in any of them, whoever started it.
 - Private: their chats are theirs alone. You don't see them in your chat list,
   the bot doesn't learn from them (no memory or skills), and the bot's other
   chats never see them.
@@ -7091,6 +7092,19 @@ something in a guest's chat, the guest is asked, not you: Allow once, Always
 allow or Deny. Always allow is kept for that guest on that bot only, never
 added to the bot's own list, and you can clear it. You can give a guest a
 daily limit of messages, and see how many they've sent today and this month.
+
+A guest's message is always theirs, in your chats too. A chat you started runs
+with everything your bot can do, so there a guest's message is also held to the
+tools you chose for guests in **Settings > Multiplayer**; your own messages in
+the same chat keep every tool. An approval in a guest's turn is put to that
+guest and never to you, even while you have the chat open. What you allowed
+"for this chat" doesn't count as their yes: they're asked. While approvals are
+off in a chat, a guest's message there runs nothing that could need one. What
+a guest's background job finds is held to their limits too. If Conduit can't
+tell whose message is running, or the guest has been revoked, no tool runs.
+A few chats can't be held to this and don't take a guest's message: ones that
+run without plugins (safe mode, or a separate worker) and ones on a messaging
+app. In your chats an `@file:` or `@url:` a guest types stays plain words.
 
 A guest's turns keep the bot's own Hermes tools (files, web search, images
 and the rest), with the bot's permissions. Running things on this computer is

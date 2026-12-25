@@ -112,8 +112,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-from . import (guest_admissions, guest_chats, guest_files, guest_handlers, guest_lane, guest_ledger, guest_protocol,
-               guest_records, guest_stream, guest_turns, room_envelope, room_links, room_mailbox)
+from . import (guest_admissions, guest_chats, guest_desk, guest_files, guest_handlers, guest_lane, guest_ledger,
+               guest_protocol, guest_records, guest_stream, guest_turns, room_envelope, room_links, room_mailbox)
 
 logger = logging.getLogger(__name__)
 
@@ -720,9 +720,10 @@ class GuestLoop:
     def _stop_run(self, turn: guest_ledger.Turn) -> bool:
         """Asks Hermes to stop the turn's run: True when it's stopping or not running."""
         try:
-            return guest_turns.stop_run(*guest_turns.api_endpoint(self.profile_home(turn.profile), turn.profile),
-                                        turn.run_id)
-        except guest_turns.API_ERRORS as exc:
+            home = self.profile_home(turn.profile)
+            return guest_desk.stop_run(turn.id, home, turn.profile,
+                                       lambda: guest_turns.api_endpoint(home, turn.profile), turn.run_id)
+        except (*guest_turns.API_ERRORS, sqlite3.Error) as exc:
             logger.info("Guest run not stopped (%s)", getattr(exc, "code", type(exc).__name__))
             return False
 
@@ -1059,7 +1060,7 @@ class GuestLoop:
     def _serve(self, guest: guest_records.Guest, turn: guest_ledger.Turn, endpoint: tuple[str, str],
                message: Any, audience: _Audience, stop: Optional[_Stop] = None) -> None:
         stop = stop or _Stop()
-        api_url, api_key = endpoint
+        home = self.profile_home(turn.profile)
         ledger = self.ledger
         outcome: dict = {}
         refusal: dict = {"code": None}
@@ -1138,7 +1139,7 @@ class GuestLoop:
             if run["id"] is None:
                 return None
             try:
-                return guest_turns.stop_run(api_url, api_key, run["id"])
+                return guest_desk.stop_run(turn.id, home, turn.profile, lambda: endpoint, run["id"])
             except Exception as exc:  # noqa: BLE001 - the turn fails either way
                 logger.warning("Guest run's stop failed (%s)", type(exc).__name__)
                 return False
@@ -1231,8 +1232,8 @@ class GuestLoop:
             if (run_id is not None and _offers_always(data)
                     and ledger.is_allowed(guest.id, turn.profile, patterns)):
                 try:
-                    guest_turns.answer_approval(api_url, api_key, run_id, "once", request_id,
-                                                stop.generations.get(request_id))
+                    guest_desk.send_answer(turn.id, home, endpoint, run_id, "once", request_id,
+                                           stop.generations.get(request_id))
                 except guest_turns.GuestTurnError as exc:
                     logger.info("Guest's Always allow not answered (%s): the guest is asked", exc.code)
                     if exc.code == "prompt_closed":
@@ -1321,8 +1322,8 @@ class GuestLoop:
                     if not still_granted():  # transcription or the wait may have outlasted the grant
                         raise guest_turns.GuestTurnError("lost")
                     if clear:
-                        result = guest_turns.run_turn(api_url, api_key, turn.chat_id, message,
-                                                      author=author, on_item=on_item, on_event=on_event)
+                        result = guest_desk.run_turn(turn, home, endpoint, message, author=author, on_item=on_item,
+                                                     on_event=on_event)
                     else:
                         result = guest_turns.TurnResult(text="", failed="busy")
                 except Exception as exc:  # noqa: BLE001 - the guest still hears the turn end

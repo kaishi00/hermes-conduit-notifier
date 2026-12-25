@@ -3,10 +3,10 @@
 Every message sent into a chat is a row of ``session_admissions`` in the
 profile's ``state.db``, with who sent it (``principal_id``): this machine's
 owner, from any app they're signed in to, or ``api`` for the API server, the
-only door the guest lane uses. One turn of a chat runs at a time, and its row
-is ``started`` until it ends. The guest lane reads two things from it:
+guest lane's door into the chats guests start. One turn of a chat runs at a time, and its row
+is ``started`` until it ends. The guest lane reads from it:
 
-* whether the turn starting now is the owner's (``owner_turn``), so a guest's
+* whether the turn starting now is the owner's (``sender``), so a guest's
   message waiting behind it doesn't put a guest's rules on the owner's tools
   (notifier#1769);
 * what a message to the chat would wait behind (``waiting``), so a guest's
@@ -14,7 +14,9 @@ is ``started`` until it ends. The guest lane reads two things from it:
   reads the chat's history as the request arrives, and one sent during the
   owner's turn would show the model that request unanswered;
 * a guest's own runs a gateway restart cut off (``lost_runs``), which hold the
-  chat until they're settled.
+  chat until they're settled;
+* a guest's message in a chat the owner started (``sender`` too), so its turn
+  is held to that guest's limits.
 
 Read-only. A Hermes without the table has no answer (None), and everything
 stays as it was there.
@@ -35,6 +37,11 @@ _HOPS = 32
 _OWNER_PREFIXES = ("uid:", "sid:")
 # The plugin's own sends (work updates, Pulse, Watch jobs): nobody typed them.
 _PLUGIN_REQUEST = "conduit-plugin-"
+# A guest's message in a chat the owner started (guest_desk), then their turn's id. It reaches Hermes over the
+# owner's own connection, so this mark, never the principal, says whose it is.
+GUEST_REQUEST = _PLUGIN_REQUEST + "guest-"
+# How far back a turn nobody typed looks for whose message it goes on from.
+_SENDERS_BACK = 200
 
 
 def _open(home: Any) -> Optional[sqlite3.Connection]:
@@ -89,7 +96,7 @@ def _rows(connection: sqlite3.Connection, ids: Optional[Iterable[str]], states: 
     ids = None if ids is None else list(ids)
     where = "" if ids is None else f" AND target_session_id IN ({','.join('?' * len(ids))})"
     return connection.execute(
-        f"SELECT admission_id, principal_id, request_id, payload_json, status, generation, target_session_id "
+        f"SELECT admission_id, principal_id, request_id, payload_json, status, generation, target_session_id, seq "
         f"FROM session_admissions WHERE status IN ({','.join('?' * len(states))}){where}",
         (*states, *(ids or ()))).fetchall()
 
@@ -104,21 +111,84 @@ def _typed_by_owner(row: sqlite3.Row) -> bool:
         and not (isinstance(native, dict) and native.get("automation"))
 
 
-def owner_turn(home: Any, session_id: str) -> bool:
-    """Whether the turn running in the chat now is one its owner sent. False
-    whenever that isn't certain: no such table, nothing running, a read that
-    fails, or any other sender."""
+def _guest_turn_of(row: sqlite3.Row) -> str:
+    request = str(row["request_id"] or "")
+    return request[len(GUEST_REQUEST):] if request.startswith(GUEST_REQUEST) else ""
+
+
+def sender(home: Any, session_id: str) -> tuple[str, str]:
+    """Who the chat's running turn is for:
+
+    * ``("owner", "")``: a message the owner typed;
+    * ``("guest", turn id)``: a guest's message in a chat the owner started;
+    * ``("after", turn id)``: a turn nobody typed (a background job's result,
+      say) in a chat whose last message was such a guest's: it goes on with
+      what they asked for, so it's held as theirs;
+    * ``("other", "")``: anything else;
+    * ``("", "")``: nothing running, or no such queue, so it can't be said.
+
+    Raises sqlite3.Error, OSError or ValueError when it can't be read."""
+    connection = _open(home)
+    if connection is None:
+        return "", ""
     try:
-        connection = _open(home)
-        if connection is None:
-            return False
-        try:
-            running = _rows(connection, _chain(connection, session_id), ("started",))
-            return bool(running) and all(_typed_by_owner(row) for row in running)
-        finally:
-            connection.close()
-    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+        chain = _chain(connection, session_id)
+        running = _rows(connection, chain, ("started",))
+        for row in running:
+            if _guest_turn_of(row):
+                return "guest", _guest_turn_of(row)
+        if not running:
+            return "", ""
+        if all(_typed_by_owner(row) for row in running):
+            return "owner", ""
+        for row in connection.execute(
+                "SELECT principal_id, request_id, payload_json FROM session_admissions WHERE seq < ? AND "
+                f"target_session_id IN ({','.join('?' * len(chain))}) ORDER BY seq DESC LIMIT {_SENDERS_BACK}",
+                (min(row["seq"] for row in running), *chain)):
+            if _guest_turn_of(row):
+                return "after", _guest_turn_of(row)
+            if _typed_by_owner(row):
+                break
+        return "other", ""
+    finally:
+        connection.close()
+
+
+def made_by_api(home: Any, session_id: str) -> bool:
+    """Whether Hermes' API server takes messages for this chat: only the ones
+    it made, on a Hermes with the queue. A chat it can't find is left to it."""
+    connection = _open(home)
+    if connection is None:
+        return True
+    try:
+        row = connection.execute("SELECT source FROM sessions WHERE id=?",
+                                 (_chain(connection, session_id)[-1],)).fetchone()
+        return row is None or row["source"] in ("api_server", "bot_room", "conduit_guest")
+    finally:
+        connection.close()
+
+
+def keeps_queue(home: Any) -> bool:
+    """Whether this Hermes keeps the queue at all (v1.0 and later)."""
+    connection = _open(home)
+    if connection is None:
         return False
+    connection.close()
+    return True
+
+
+def admission(home: Any, request_id: str) -> Optional[dict]:
+    """One message by its request id: ``{id, chat, status, outcome, generation}``, or None."""
+    connection = _open(home)
+    if connection is None:
+        return None
+    try:
+        row = connection.execute("SELECT admission_id, target_session_id, status, outcome, generation "
+                                 "FROM session_admissions WHERE request_id=? ORDER BY seq DESC LIMIT 1",
+                                 (request_id,)).fetchone()
+        return dict(zip(("id", "chat", "status", "outcome", "generation"), tuple(row))) if row else None
+    finally:
+        connection.close()
 
 
 def waiting(home: Any, session_id: str) -> Optional[str]:
@@ -149,10 +219,11 @@ def lost_runs(home: Any, guest_ids: Iterable[str], session_id: Optional[str] = N
     found: dict[str, dict[str, int]] = {}
     try:
         for row in _rows(connection, None if session_id is None else _chain(connection, session_id), ("unknown",)):
-            if row["principal_id"] != "api" or type(row["generation"]) is not int:
+            field = "cli_turn_v1" if _guest_turn_of(row) else "api_turn_v1" if row["principal_id"] == "api" else None
+            if field is None or type(row["generation"]) is not int:
                 continue
             try:
-                author = json.loads(row["payload_json"])["api_turn_v1"]["turn_author"]
+                author = json.loads(row["payload_json"])[field]["turn_author"]
                 mine = author["id"] in guests
             except (ValueError, TypeError, KeyError):
                 continue
