@@ -79,7 +79,7 @@ REPAIRED = "carried-display-repaired-3"
 ROLES = ("user", "assistant")
 # Words added to a running turn (Hermes' STEER_DISPLAY_KIND), the user's or Conduit's, in the wrapper Hermes puts around them.
 STEER = "steer"
-_WRAPPED = re.compile(r"\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\n.*\n\[/OUT-OF-BAND USER MESSAGE\]\s*\Z", re.S)
+WRAPPED = re.compile(r"\s*\[OUT-OF-BAND USER MESSAGE[^\]\n]*\]\n(.*)\n\[/OUT-OF-BAND USER MESSAGE\]\s*\Z", re.S)
 _CHUNK = 400
 
 _lock = threading.Lock()
@@ -94,7 +94,7 @@ def _uid(message: Any) -> str:
 
 def _tells(kind: Any, content: Any) -> bool:
     """Whether a row with this kind says how a copy of it is shown."""
-    return bool(kind) and (kind != STEER or (isinstance(content, str) and _WRAPPED.match(content) is not None))
+    return bool(kind) and (kind != STEER or (isinstance(content, str) and WRAPPED.match(content) is not None))
 
 
 def restore(before: Any, after: Any) -> int:
@@ -258,6 +258,8 @@ def _chunks(items: list, size: int = _CHUNK) -> Iterable[list]:
 
 
 def _digest(content: Any) -> str:
+    # A history is rebuilt without a row's outer blank space, so that never tells two apart (``stored``).
+    content = content.strip() if isinstance(content, str) else content
     data = content if isinstance(content, bytes) else repr(content).encode("utf-8", "surrogatepass")
     return hashlib.blake2b(data, digest_size=16).hexdigest()
 
@@ -276,7 +278,7 @@ def repair(db_path: Path) -> int:
         shown: dict[str, dict[tuple[str, str], tuple[str, Any]]] = {}
         for uid, role, content, kind, metadata in conn.execute(
                 "SELECT message_uid, role, content, display_kind, display_metadata FROM messages "
-                "WHERE display_kind IS NOT NULL AND message_uid IS NOT NULL AND role IN (?, ?) "
+                "WHERE display_kind IS NOT NULL AND message_uid != '' AND role IN (?, ?) "
                 # A reply is hidden while Hermes holds it and shown once it's settled, so a hidden copy proves nothing.
                 "AND NOT (role = 'assistant' AND display_kind = 'hidden') "
                 "ORDER BY id", ROLES):

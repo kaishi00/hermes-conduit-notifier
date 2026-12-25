@@ -423,3 +423,16 @@ def test_the_repair_runs_again_after_the_one_that_left_steers(carried, tmp_path)
     (home / "conduit" / "carried-display-repaired-2").write_text("{}")
     _store(home / "state.db")
     assert carried.repair_once(home) == 1 and carried.repair_once(home) is None
+
+
+def test_the_repair_needs_a_real_uid_and_ignores_outer_blank_space(carried, tmp_path):
+    db = tmp_path / "state.db"
+    text = _steered("go left")
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, active INTEGER, "
+                     "display_kind TEXT, display_metadata TEXT, message_uid TEXT)")
+        conn.executemany("INSERT INTO messages VALUES (?, 'child', 'user', ?, ?, ?, NULL, ?)", [
+            (1, text, 0, "steer", ""), (2, text, 1, None, ""),  # no uid: a paste of the wrapper is nobody's copy
+            (3, text + "\n", 0, "steer", "u1"), (4, text, 1, None, "u1")])
+    assert carried.repair(db) == 1
+    assert (_kinds(db)[2][0], _kinds(db)[4][0]) == (None, "steer")

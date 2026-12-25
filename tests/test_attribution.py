@@ -95,3 +95,72 @@ def test_the_copy_on_screen_comes_before_older_copies(runtime,home,on,hermes,mon
             text=ANSWER.replace('A7',f'A{n}');on.outbox_done(on.outbox_add('W1','answer',WORKER,text),'accepted')
             for copy in range(4):db.execute('INSERT INTO messages VALUES(?,?,?,?,?,NULL,?,?,?,?)',(copy*10+n+1,WORKER,'user',WRAP%text,'steer',at,f'u{n}',copy==3,copy!=3))
     assert [r['row_id'] for r in work._app_row(on,on.get('W1'))['note_rows']]==[33,32,31]
+
+
+def rows_table(db,without=()):
+    db.execute('CREATE TABLE messages(%s)'%','.join(c for c in COLUMNS.split(',') if c.split()[0] not in without))
+    names=[c.split()[0] for c in COLUMNS.split(',')]
+    def put(n,text,kind='steer',md=None,uid='u1',active=1,compacted=0,at=None):
+        row={k:v for k,v in zip(names,(n,WORKER,'user',text,kind,md,at,uid,active,compacted)) if k not in without}
+        db.execute(f"INSERT INTO messages({','.join(row)}) VALUES({','.join('?'*len(row))})",list(row.values()))
+    return put
+
+
+def claimed(on):
+    return {r['row_id']:r['bytes'] for r in work._app_row(on,on.get('W1')).get('note_rows',[])}
+
+
+def answered(on,hermes,text=ANSWER):
+    assign(on,hermes);on.outbox_done(on.outbox_add('W1','answer',WORKER,text),'accepted');return time.time()+1
+
+
+def submitted(db,text=ANSWER):
+    """The admission of a message Conduit sent, and the metadata Hermes stored with it."""
+    req='conduit-plugin-'+'c'*32
+    db.execute('INSERT INTO session_admissions VALUES(NULL,?,?,?,?,?,?)',(WORKER,'uid:0',req,'terminal','completed',json.dumps(dict(text=text))))
+    return json.dumps(dict(submission_id=req,gateway_input_owner='x'))
+
+
+@pytest.mark.parametrize('without',[(),('compacted',),('active',),('active','compacted'),('message_uid',),('message_uid','active','compacted')])
+def test_an_older_store_keeps_its_cards(runtime,home,on,hermes,without):
+    at=answered(on,hermes)
+    with sqlite3.connect(runtime.db) as db:rows_table(db,without)(1,WRAP%ANSWER,at=at)
+    assert claimed(on)=={1:len(ANSWER.encode())}
+
+
+def test_an_original_set_aside_counts_while_a_copy_stands(runtime,home,on,hermes):
+    """Hermes can mark the original as if it was taken back; an app that read the chat before still shows it."""
+    at=answered(on,hermes)
+    with sqlite3.connect(runtime.db) as db:
+        put=rows_table(db);put(1,WRAP%ANSWER,active=0,at=at);put(5,WRAP%ANSWER,at=at)
+    assert set(claimed(on))=={1,5}
+
+
+@pytest.mark.parametrize('steer',[True,False])
+def test_a_copy_without_its_outer_blank_space_is_the_same_message(runtime,home,on,hermes,steer):
+    at=answered(on,hermes,ANSWER+'\n')
+    with sqlite3.connect(runtime.db) as db:
+        put=rows_table(db);md=None if steer else submitted(db,ANSWER+'\n')
+        text=(WRAP%ANSWER if steer else ANSWER)+'\n'
+        put(1,text,'steer' if steer else None,md,active=0,compacted=1,at=at);put(5,text.strip(),'steer' if steer else None,at=at)
+    # Each at the size the app reads on that row.
+    assert claimed(on)[5]==len(ANSWER.encode()) and set(claimed(on))=={1,5}
+
+
+@pytest.mark.parametrize('steer',[True,False])
+def test_a_plain_paste_leaves_a_steer_unclaimed_but_not_a_proven_message(runtime,home,on,hermes,steer):
+    at=answered(on,hermes)
+    with sqlite3.connect(runtime.db) as db:
+        put=rows_table(db);md=None if steer else submitted(db)
+        put(1,WRAP%ANSWER if steer else ANSWER,'steer' if steer else None,md,at=at);put(2,ANSWER,None,uid='u2',at=at+5)
+    assert set(claimed(on))==(set() if steer else {1})
+
+
+def test_an_old_message_condensed_again_is_still_seen_beside_a_new_paste(runtime,home,on,hermes):
+    """Read by its newest copy: by its first one it fell out of a long chat's scan, and the user's own steer got the card."""
+    at=answered(on,hermes)
+    with sqlite3.connect(runtime.db) as db:
+        put=rows_table(db);put(1,WRAP%ANSWER,active=0,compacted=1,at=at)
+        for n in range(2,602):put(n,WRAP%f'go on {n}',uid=f'v{n}',at=at)
+        put(700,WRAP%ANSWER,at=at);put(701,WRAP%ANSWER,uid='u2',at=at+5)
+    assert claimed(on)=={}
