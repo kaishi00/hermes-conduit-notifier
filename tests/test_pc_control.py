@@ -905,6 +905,44 @@ def test_run_ask_answered_on_the_computer_and_withdrawn(client, tmp_path, monkey
                                                  "scope": "ever"}).status_code == 400
 
 
+def test_a_run_ask_whose_id_never_reached_the_computer_is_known_by_its_request(client, tmp_path, monkeypatch):
+    # The plugin kept the copy, but its reply was lost: the computer still follows, answers and takes it back
+    # by the request it sent (hermes-conduit-desktop#2522).
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("run-asks",))
+    monkeypatch.setattr(api.pc_control, "_wake_phone", lambda *args: None)
+    keep = lambda request, **more: client.post(f"{BASE}/pc/asks", json={**RUN_ASK, "request": request, **more})
+    read = lambda request, computer=PC: client.get(
+        f"{BASE}/pc/ask", params={"computer": computer, "id": request}).json()["status"]
+    waiting = lambda: [prompt["session_id"] for prompt in _phone(present, features=("run-asks",))["prompts"]]
+    assert read("lost-request-0001") == "gone"
+    for number, session in ((1, "chat-one"), (2, "chat-two"), (3, "chat-three")):
+        keep(f"lost-request-000{number}", session=session)
+    assert read("lost-request-0001") == "waiting" and read("lost-request-0001", "someone-else-1") == "gone"
+    # Another computer's ask can carry the same request: each computer reaches its own.
+    other = keep("lost-request-0001", computer="someone-else-1", session="").json()["id"]
+    assert client.delete(f"{BASE}/pc/ask", params={"computer": "someone-else-1", "id": other}).json()["status"] == "closed"
+    assert read("lost-request-0001") == "waiting"
+    answered = client.post(f"{BASE}/pc/ask", json={"computer": PC, "id": "lost-request-0001", "answer": "allowed",
+                                                   "scope": "once"})
+    assert answered.json() == {"ok": True, "status": "allowed", "scope": "once"}
+    assert waiting() == ["chat-two", "chat-three"]
+    gone = client.delete(f"{BASE}/pc/ask", params={"computer": "someone-else-1", "id": "lost-request-0002"})
+    assert gone.json()["status"] == "gone" and waiting() == ["chat-two", "chat-three"]
+    back = client.delete(f"{BASE}/pc/ask", params={"computer": PC, "id": "lost-request-0002"})
+    # Only that ask leaves the phone: another chat's stays.
+    assert back.json()["status"] == "closed" and waiting() == ["chat-three"]
+
+
+def test_a_control_ask_is_known_by_its_id_alone(tmp_path):
+    present = present_mod.PresentStore(tmp_path)
+    _phone(present, features=("pc-asks",))
+    present.ask_pc("Allow?", "Chat: A", pc={"computer": PC, "request": "request-0001", "name": "Asuka"})
+    assert present.pc_ask("request-0001", PC) is None
+    assert present.settle_pc("request-0001", True, computer=PC) == "gone"
+    assert present.withdraw_pc("request-0001", PC) == "gone"
+
+
 def test_run_ask_scope_once_only_on_an_allow_and_only_for_run_asks(tmp_path):
     present = present_mod.PresentStore(tmp_path)
     _phone(present, features=("pc-asks", "run-asks"))
