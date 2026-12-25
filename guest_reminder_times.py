@@ -85,6 +85,10 @@ def epoch(local: datetime, zone: str) -> int:
     return int(local.replace(tzinfo=ZoneInfo(zone)).astimezone(timezone.utc).timestamp())
 
 
+def wall(start: str) -> datetime:
+    return datetime.strptime(start, _START)
+
+
 def local(at: float, zone: str) -> datetime:
     return datetime.fromtimestamp(at, ZoneInfo(zone))
 

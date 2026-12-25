@@ -323,6 +323,8 @@ class GuestLoop:
         self._chores = _TurnPool(MAX_CHORES, "Guest chore")
         # File windows and push claims wait on the mailbox/relay; keep them off the Leave/revoke pool.
         self._io = _TurnPool(MAX_CHORES, "Guest file/push job")
+        # A due reminder can wait on a busy chat and the relay: never in the way of files and pairing.
+        self._reminders = _TurnPool(MAX_CHORES, "Guest reminder")
         self._file_windows = 0
         self._push_claims: set[str] = set()
         self._lock = threading.Lock()
@@ -414,6 +416,7 @@ class GuestLoop:
         for every chore (a Leave, a file window, a push claim) to finish. For tests."""
         deadline = time.monotonic() + timeout
         return (self._chores.wait_idle(timeout) and self._io.wait_idle(max(0.0, deadline - time.monotonic()))
+                and self._reminders.wait_idle(max(0.0, deadline - time.monotonic()))
                 and self._pool.wait_idle(max(0.0, deadline - time.monotonic())))
 
     def run_chore(self, key: str, job: Callable[[], None]) -> None:
@@ -426,6 +429,10 @@ class GuestLoop:
         """Runs a file window or push claim off the reading thread, on its own
         pool so concurrent Leaves/revokes can't hold up every guest's files."""
         self._io.submit(key, job)
+
+    def run_reminder(self, key: str, job: Callable[[], None]) -> None:
+        """Runs one due reminder's delivery, on a pool of its own."""
+        self._reminders.submit(key, job)
 
     def file_window_slot(self) -> bool:
         """Takes a slot for one file window about to be queued; False when too

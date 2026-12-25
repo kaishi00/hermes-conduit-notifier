@@ -218,7 +218,7 @@ def test_one_that_happens_once_comes_late_and_says_when(loop, lane, records, rel
     monkeypatch.setattr(reminders.guest_push, "event_for",
                         lambda *a, **k: said.append(k["body"]) or real(*a, **k))
     fire(loop, clock, "2026-12-28T09:00")
-    assert said == ["Pick up the kids (17:00)"]
+    assert said == ["Pick up the kids (Sat 26 Dec 2026, 17:00)"]
     assert told(lane, "dev-a")[0]["text"] == "Pick up the kids"
 
 
@@ -271,6 +271,64 @@ def test_with_no_device_to_tell_it_is_written_in_the_chat(loop, lane, records, r
     assert len(notes.written) == 1
 
 
+def test_no_chat_is_made_for_a_notification_nobody_can_show(loop, lane, records, relay, store, clock, notes):
+    """Asked for in the owner's chat, with nothing to show it on: it waits for a device, and is never put in a chat."""
+    guest = add_guest(records, "dev-a")
+    keep(store, records.get(guest.id))
+    fire(loop, clock, "2026-12-26T17:00")
+    assert not notes.written and not notes.made
+    assert len(store.of(records.get(guest.id))) == 1  # still theirs to see and stop
+    _paired(records, guest, "dev-a")
+    fire(loop, clock, "2026-12-26T17:10")
+    assert len(relay.posts()) == 1 and not notes.made and store.of(records.get(guest.id)) == []
+
+
+def test_a_chat_that_fails_never_holds_the_notification(loop, lane, records, relay, store, clock, notes, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    _paired(records, guest, "dev-a")
+
+    def down(*_args, **_more):
+        raise turns.GuestTurnError("api_server_off")
+
+    monkeypatch.setattr(turns, "create_chat", down)
+    keep(store, records.get(guest.id), how="message")
+    fire(loop, clock, "2026-12-26T17:00")
+    assert len(relay.posts()) == 1 and len(told(lane, "dev-a")) == 1 and not notes.written
+
+
+def test_messages_that_repeat_share_one_new_chat(loop, lane, records, relay, store, clock, notes, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    keep(store, records.get(guest.id), how="message", start="2026-12-27T07:00", repeat={"unit": "day", "interval": 1})
+    notes.fail = True
+    monkeypatch.setattr(reminders, "NOTE_WAIT_S", 0.0)
+    fire(loop, clock, "2026-12-27T07:00")
+    notes.fail = False
+    fire(loop, clock, "2026-12-27T07:05")
+    fire(loop, clock, "2026-12-28T07:00")
+    assert notes.made == ["fresh-1"] and [chat for chat, _ in notes.written.values()] == ["fresh-1"] * 2
+
+
+def test_a_late_message_says_the_time_it_was_for(loop, lane, records, relay, store, clock, notes):
+    guest = add_guest(records, "dev-a")
+    own_chat(loop, guest)
+    keep(store, records.get(guest.id), how="message")
+    fire(loop, clock, "2026-12-26T19:00")
+    (_, text), = notes.written.values()
+    assert text.endswith("Pick up the kids (17:00)")
+
+
+def test_a_repeat_held_up_past_its_time_waits_for_the_next(loop, lane, records, relay, store, clock, notes):
+    guest = add_guest(records, "dev-a")
+    _paired(records, guest, "dev-a")
+    keep(store, records.get(guest.id), repeat={"unit": "day", "interval": 1})
+    relay.status = 503
+    fire(loop, clock, "2026-12-26T17:00")
+    relay.status = None
+    tried = len(relay.posts())
+    fire(loop, clock, "2026-12-27T08:00")
+    assert len(relay.posts()) == tried
+
+
 # --- Whose it is ------------------------------------------------------------------------
 
 
@@ -311,7 +369,7 @@ def test_revoke_and_leave_delete_them(loop, lane, records, relay, store, clock, 
         assert db.execute("SELECT (SELECT COUNT(*) FROM reminders) + (SELECT COUNT(*) FROM devices)").fetchone() == (0,)
 
 
-def test_a_reminder_deleted_while_its_chat_was_busy_is_never_sent(loop, lane, records, relay, store, clock, notes):
+def test_a_reminder_deleted_while_its_chat_was_busy_is_never_sent(loop, lane, records, relay, store, clock, notes, monkeypatch):
     guest = add_guest(records, "dev-a")
     _paired(records, guest, "dev-a")
     kept = keep(store, records.get(guest.id), repeat={"unit": "day", "interval": 1})
@@ -321,15 +379,78 @@ def test_a_reminder_deleted_while_its_chat_was_busy_is_never_sent(loop, lane, re
         store.delete(records.get(guest.id), kept.id)
         return real(*args, **more)
 
-    reminders.cron_bot_chat.write_note = deleting
+    monkeypatch.setattr(reminders.cron_bot_chat, "write_note", deleting)
     own_chat(loop, guest)
     store.update(records.get(guest.id), kept.id, how="message")
     fire(loop, clock, "2026-12-26T17:00")
     assert not relay.posts() and not told(lane, "dev-a")
 
 
-def ask(loop, lane, device, **body):
-    req = f"rem-{len(lane.sent):05d}"
+@pytest.mark.parametrize("do", ["pause", "delete"])
+@pytest.mark.parametrize("repeat", [None, {"unit": "day", "interval": 1}])
+def test_one_on_its_way_can_still_be_stopped(loop, lane, records, relay, store, clock, notes, do, repeat, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    real = lane.send
+
+    def send(to, kind, *args, **more):
+        if kind == protocol.REMINDER:
+            raise OSError("the mailbox is away")
+        return real(to, kind, *args, **more)
+
+    monkeypatch.setattr(lane, "send", send)
+    _paired(records, guest, "dev-a")
+    kept = keep(store, records.get(guest.id), repeat=repeat)
+    relay.status = 503
+    fire(loop, clock, "2026-12-26T17:00")
+    tried = len(relay.posts())
+    listed = ask(loop, lane, "dev-a")["data"]["reminders"]
+    assert [r["id"] for r in listed] == [kept.id] and listed[0]["at"] >= at("2026-12-26T17:00", NY)
+    assert ask(loop, lane, "dev-a", do=do, id=kept.id)["ok"] is True
+    relay.status = None
+    fire(loop, clock, "2026-12-26T17:10")
+    assert len(relay.posts()) == tried
+    assert len(store.of(records.get(guest.id))) == (do == "pause")
+
+
+def test_the_list_read_as_one_arrives_no_longer_has_it(loop, lane, records, relay, store, clock, notes, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    keep(store, records.get(guest.id))
+    real, listed = lane.send, []
+
+    def send(to, kind, *args, **more):
+        if kind == protocol.REMINDER:
+            listed.append(store.of(records.get(guest.id)))
+        return real(to, kind, *args, **more)
+
+    monkeypatch.setattr(lane, "send", send)
+    store.note_device(guest.id, "dev-a", NY)
+    fire(loop, clock, "2026-12-26T17:00")
+    assert listed == [[]]
+
+
+def test_a_request_sent_again_undoes_nothing(loop, lane, records, store):
+    guest = add_guest(records, "dev-a")
+    kept = keep(store, records.get(guest.id))
+    ask(loop, lane, "dev-a", do="pause", id=kept.id, req="same-0001")
+    ask(loop, lane, "dev-a", do="resume", id=kept.id)
+    again = ask(loop, lane, "dev-a", do="pause", id=kept.id, req="same-0001")
+    assert again["data"]["reminders"][0]["paused"] is False
+    ask(loop, lane, "dev-a", do="delete", id=kept.id, req="same-0002")
+    again = ask(loop, lane, "dev-a", do="delete", id=kept.id, req="same-0002")
+    assert again["ok"] is True and again["data"]["reminders"] == []
+
+
+def test_a_repeat_of_many_years_goes_on_after_a_pause(records, store, clock):
+    guest = add_guest(records, "dev-a")
+    kept = keep(store, records.get(guest.id), repeat={"unit": "year", "interval": 6})
+    clock.now = at("2026-12-27T09:00", NY)
+    store.claim_due()
+    store.pause(records.get(guest.id), kept.id)
+    assert store.resume(records.get(guest.id), kept.id).next_at == at("2032-12-26T17:00", NY)
+
+
+def ask(loop, lane, device, *, req=None, **body):
+    req = req or f"rem-{len(lane.sent):05d}"
     lane.deliver(peer(device), protocol.REMINDERS, {"req": req, **body})
     assert loop.poll_once(wait=0) == 1
     settle(loop)
@@ -407,6 +528,11 @@ def test_a_reminder_reads_as_the_bots_words_and_typed_text_never_does(loop, reco
     shown = chats._with_authors(_page(rows), chat, {guest.id: "Mei"}, loop.ledger, "chat-1", {})["messages"]
     assert shown[0] == {"id": 1, "role": "assistant", "text": "Pick up the kids", "at": 5}
     assert shown[1]["role"] == "user" and shown[1]["author"] == "owner"
+    # A compaction folded into its row takes the kind away and leaves the marks.
+    folded = turns._message({"id": 3, "role": "user", "content": "\n" + note, "timestamp": 7,
+                             "display_metadata": {turns.REMINDER_MARK: True}})
+    shown, = chats._with_authors(_page([folded]), chat, {guest.id: "Mei"}, loop.ledger, "chat-1", {})["messages"]
+    assert (shown["role"], shown["text"]) == ("assistant", "Pick up the kids")
 
 
 # --- The bot's tool -------------------------------------------------------------------------
@@ -429,7 +555,7 @@ def test_the_bot_sets_lists_changes_and_deletes_one(records, store, call):
     store.note_device(guest.id, "dev-a", NY)
     made = call(guest, action="create", text="Pick up the kids", at="2026-12-26T17:00")
     assert made["reminder"]["next"] == "Sat 26 Dec 2026, 17:00" and made["now"] == "Sat 26 Dec 2026, 15:00"
-    assert made["time_zone"] == NY and "time_zone_note" not in made and "message" in made["reaches_them"]
+    assert made["time_zone"] == NY and "time_zone_note" not in made
     changed = call(guest, action="update", id=made["reminder"]["id"], repeat="weekdays")
     assert changed["reminder"]["next"] == "Mon 28 Dec 2026, 17:00"
     assert changed["reminder"]["repeats"]["days"] == ["mon", "tue", "wed", "thu", "fri"]
@@ -445,11 +571,71 @@ def test_in_minutes_and_a_zone_nobody_said(records, store, call, monkeypatch):
     assert made["reminder"]["next"] == "Sat 26 Dec 2026, 21:20" and "time_zone_note" in made
 
 
+def test_an_update_changes_only_what_it_names(records, store, call):
+    guest = add_guest(records, "dev-a")
+    store.note_device(guest.id, "dev-a", NY)
+    made = call(guest, action="create", text="Bins", at="2026-12-29T19:00", repeat="weekly", every=2, days=["tue", "fri"])
+    which = made["reminder"]["id"]
+    assert call(guest, action="update", id=which, every=3)["reminder"]["repeats"] == {
+        "every": 3, "unit": "week", "days": ["tue", "fri"]}
+    assert call(guest, action="update", id=which, days=["tue"])["reminder"]["repeats"] == {
+        "every": 3, "unit": "week", "days": ["tue"]}
+    moved = call(guest, action="update", id=which, at="2026-12-30T19:00")["reminder"]
+    assert moved["next"] == "Wed 30 Dec 2026, 19:00" and moved["repeats"]["days"] == ["wed"]
+    assert "repeats" not in call(guest, action="update", id=which, repeat="once")["reminder"]
+    assert "error" in call(guest, action="update", id=which, every=2)
+
+
+@pytest.mark.parametrize("now", [
+    at("2027-03-14T07:00") - 600,  # ten minutes before the clocks go forward, 14 March 2027
+    at("2027-11-07T06:00") + 600,  # in the second 1 o'clock hour of 7 November 2027
+])
+def test_in_minutes_counts_minutes_when_the_clocks_change(records, store, call, clock, now):
+    guest = add_guest(records, "dev-a")
+    store.note_device(guest.id, "dev-a", NY)
+    clock.now = now
+    call(guest, action="create", text="Tea", in_minutes=20)
+    assert store.of(records.get(guest.id))[0].next_at == now + 1200
+
+
+def test_a_message_keeps_the_zone_it_was_written_in(records, store, call, clock):
+    guest = add_guest(records, "dev-a")
+    store.note_device(guest.id, "dev-a", NY)
+    store.note_turn_zone("turn-0001", guest.id, NY)
+    clock.now += 5
+    store.note_device(guest.id, "dev-b", "Europe/Paris")
+    store.note_turn_zone("turn-0001", guest.id, "Europe/Paris")  # sent again from there
+    assert call(guest, action="list")["time_zone"] == NY
+
+
+def test_the_bot_says_how_it_really_reaches_them(loop, records, store, call, monkeypatch):
+    monkeypatch.setattr(reminders, "can_post", lambda: True)
+    guest = add_guest(records, "dev-a")
+    args = {"action": "create", "text": "Tea", "at": "2026-12-26T17:00"}
+    assert call(guest, **args)["reaches_them"].startswith("Nothing on their side")
+    assert "not this one" in call(guest, how="message", **args)["reaches_them"]
+    own_chat(loop, guest)
+    assert call(guest, **args)["reaches_them"].startswith("A message in this chat.")
+    store.note_device(guest.id, "dev-a", NY, shows=True)
+    said = call(guest, how="message", **args)["reaches_them"]
+    assert said.startswith("In their Conduit app when it's open, and a message in this chat.")
+    _paired(records, guest, "dev-a")
+    assert call(records.get(guest.id), **args)["reaches_them"] == "A notification on their phone."
+
+
+def test_a_removed_bots_reminders_dont_count(records, store):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    for _ in range(reminders.MAX_PER_GUEST):
+        store.add(records.get(guest.id), "kumo", "chat-1", text="Tea", start="2026-12-27T17:00", zone=NY)
+    records.update(guest.id, bots=("laifu",))
+    assert keep(store, records.get(guest.id)).text == "Pick up the kids"
+
+
 @pytest.mark.parametrize("args", [
     {"at": "2026-12-26T14:00"}, {"at": "tomorrow"}, {}, {"at": "2099-01-01T09:00"},
     {"at": "2026-12-26T17:00", "text": " "}, {"at": "2026-12-26T17:00", "repeat": "sometimes"},
     {"at": "2026-12-26T17:00", "how": "call"}, {"at": "2026-12-26T17:00", "repeat": "weekly", "days": ["noday"]},
-    {"in_minutes": True}])
+    {"in_minutes": True}, {"at": "2026-12-26T17:00", "in_minutes": 20}, {"at": "2026-12-26T17:00", "every": 2}])
 def test_what_cant_be_kept_is_said_and_nothing_kept(records, store, call, args):
     guest = add_guest(records, "dev-a")
     assert "error" in call(guest, **{"action": "create", "text": "Tea", **args})

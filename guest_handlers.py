@@ -308,7 +308,11 @@ def _note_zone(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer",
                shows: bool = False) -> None:
     """Where the guest is, as their device says: what "at five" means when the bot sets them a reminder."""
     try:
-        loop.reminders.store.note_device(guest.id, peer.id, request.get("zone"), shows=shows)
+        store, zone = loop.reminders.store, request.get("zone")
+        # Only an app that shows reminders says its zone.
+        store.note_device(guest.id, peer.id, zone, shows=shows or zone is not None)
+        if request.get("turn"):
+            store.note_turn_zone(request["turn"], guest.id, zone)
     except Exception as exc:  # noqa: BLE001 - the message still goes; a reminder uses the zone kept before
         logger.info("A guest device's time zone not kept (%s)", type(exc).__name__)
 
@@ -1292,16 +1296,19 @@ def on_reminders(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer
     store = loop.reminders.store
     try:
         if request["do"] == "pause":
-            store.pause(guest, request["id"])
+            store.pause(guest, request["id"], req=request["req"])
         elif request["do"] == "resume":
-            store.resume(guest, request["id"])
+            store.resume(guest, request["id"], req=request["req"])
         elif request["do"] == "delete":
-            store.delete(guest, request["id"])
+            store.delete(guest, request["id"], req=request["req"])
     except guest_reminders.ReminderError as exc:
         return refused(request, exc.code)
     data = {"reminders": [guest_reminders.row(r) for r in store.of(guest)],
             "others": guest_reminders.owner_jobs(loop.home, guest)}
     body = guest_protocol.reply_body(request["req"], data)
+    if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
+        # The change is made by now: the guest's own go without the bot's jobs rather than a refusal.
+        body = guest_protocol.reply_body(request["req"], {**data, "others": []})
     return body if guest_protocol.encoded_len(body) <= guest_protocol.DONE_PART_BYTES else refused(request, "too_large")
 
 

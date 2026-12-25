@@ -359,10 +359,10 @@ def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[
             messages.append(message)
             continue
         text, author = message.get("text") or "", "owner"
-        reminder = _REMINDER.match(text) if noted else None
+        reminder = _REMINDER.match(text.lstrip()) if noted else None
         if reminder:
             # The bot's own words to the guest. Only Hermes' note mark says so: typed text never does.
-            messages.append({**message, "role": "assistant", "text": text[reminder.end():]})
+            messages.append({**message, "role": "assistant", "text": text.lstrip()[reminder.end():]})
             continue
         framed = _FRAME.match(text)
         if framed:

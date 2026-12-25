@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -74,6 +73,7 @@ _ERRORS = {
     "past": "That time has already passed where they are. Check now and ask them which day they mean.",
     "too_far": f"That's more than {times.MAX_YEARS} years away. Check the year.",
     "bad_time": "at is their local date and time, like 2026-12-26T17:00, with no offset.",
+    "two_times": "Give at or in_minutes, not both.",
     "bad_repeat": "repeat, every or days can't be read.",
     "bad_how": "how is notification or message.",
     "bad_text": f"text is 1 to {guest_reminders.MAX_TEXT} characters.",
@@ -147,7 +147,7 @@ def _answer(args: dict, guest: guest_records.Guest, found: guest_rules.GuestTurn
     action = args.get("action")
     if action not in ACTIONS:
         return _say(error=f"action is one of {', '.join(ACTIONS)}.")
-    known = store.zone_of(guest.id)
+    known = store.zone_for(guest.id, found.turn.id)
     zone = known or host_zone()
     here = {"now": times.words(now, zone), "time_zone": zone}
     if known is None:
@@ -160,43 +160,70 @@ def _answer(args: dict, guest: guest_records.Guest, found: guest_rules.GuestTurn
         return _say(deleted=True, **here)
     if action in ("pause", "resume"):
         return _say(reminder=_shown(getattr(store, action)(guest, args.get("id"))), **here)
-    start = _start(args, zone, now)
+    start, exact = _start(args, zone, now)
     how = args.get("how")
     if action == "create":
         if start is None:
             return _say(error=_ERRORS["bad_time"], **here)
         kept = store.add(guest, found.turn.profile, found.turn.chat_id, text=args.get("text"), start=start, zone=zone,
-                         repeat=_repeat(args), how="notification" if how is None else how)
+                         repeat=_repeat(args), how="notification" if how is None else how, exact=exact)
         # A revoke deletes a guest's reminders after it marks them: either it finds this one, or this read sees it.
         if not guest_reminders.granted(guest_rules.guest_record(home, guest.id), kept):
             store.drop(kept.id)
             return _say(error=UNSURE)
     else:
-        kept = store.update(guest, args.get("id"), text=args.get("text"), start=start, zone=zone, how=how,
-                            repeat=_repeat(args) if "repeat" in args or "days" in args or "every" in args else ...)
-    return _say(reminder=_shown(kept), reaches_them=_reach(guest, kept, store), **here)
+        old = next((r for r in store.of(guest) if r.id == args.get("id")), None)
+        kept = store.update(guest, args.get("id"), text=args.get("text"), start=start, zone=zone, how=how, exact=exact,
+                            repeat=_changed_repeat(args, old, start) if old is not None else ...)
+    return _say(reminder=_shown(kept), reaches_them=_reach(guest, kept, store, home), **here)
 
 
-def _start(args: dict, zone: str, now: float) -> Optional[str]:
+def _changed_repeat(args: dict, old: guest_reminders.Reminder, start: Optional[str]) -> Any:
+    """The repeat an update leaves: only what it names changes. ``...`` for as it was."""
+    if args.get("repeat") is not None:
+        return _repeat(args)
+    every, days = args.get("every"), args.get("days")
+    if every is None and not days:
+        # Tuesdays, moved to a Wednesday: Wednesdays. Days they chose stay.
+        if start is not None and old.repeat and old.repeat.get("days") == [times.wall(old.start).weekday()]:
+            return {"unit": "week", "interval": old.repeat["interval"]}
+        return ...
+    weekly = old.repeat is not None and old.repeat["unit"] == "week"
+    if days:
+        return _repeat({"repeat": "weekly", "days": days,
+                        "every": every if every is not None else old.repeat["interval"] if weekly else 1})
+    if old.repeat is None:
+        raise guest_reminders.ReminderError("bad_repeat")
+    return {**old.repeat, "interval": every}
+
+
+def _start(args: dict, zone: str, now: float) -> tuple[Optional[str], Optional[int]]:
+    """The wall clock it starts at, and for ``in_minutes`` the instant too: minutes are minutes, also on the
+    night the clocks change."""
     minutes = args.get("in_minutes")
     if args.get("at") is not None:
-        return args["at"]
+        if minutes is not None:
+            raise guest_reminders.ReminderError("two_times")
+        return args["at"], None
     if minutes is None:
-        return None
+        return None, None
     if type(minutes) is not int or not 1 <= minutes <= 10080:
         raise guest_reminders.ReminderError("bad_time")
-    # Rounded up: "in a minute" is never already past.
-    return (times.local(now, zone) + timedelta(minutes=minutes, seconds=59)).strftime("%Y-%m-%dT%H:%M")
+    # Rounded up to the minute: "in a minute" is never already past.
+    exact = -(-(int(now) + minutes * 60) // 60) * 60
+    return times.local(exact, zone).strftime("%Y-%m-%dT%H:%M"), exact
 
 
 def _repeat(args: dict) -> Optional[dict]:
-    name = args.get("repeat", "weekly" if args.get("days") else "once")
+    name = args.get("repeat") or ("weekly" if args.get("days") else "once")
+    if name == "once" and args.get("every") not in (None, 1):
+        raise guest_reminders.ReminderError("bad_repeat")  # every two of what?
     if name not in REPEATS:
         raise guest_reminders.ReminderError("bad_repeat")
     unit = REPEATS[name]
     if unit is None:
         return None
-    repeat: dict = {"unit": unit, "interval": args.get("every", 1)}
+    repeat: dict = {"unit": unit, "interval": 1 if args.get("every") is None else args["every"]}
     if name == "weekdays":
         repeat["days"] = [0, 1, 2, 3, 4]
     elif unit == "week" and args.get("days"):
@@ -219,15 +246,24 @@ def _shown(r: guest_reminders.Reminder) -> dict:
     return shown
 
 
-def _reach(guest: guest_records.Guest, r: guest_reminders.Reminder, store: guest_reminders.Store) -> str:
-    told = any(isinstance(d.push, dict) and d.push.get("e2e") for d in guest.devices)
-    if told:
-        return "A notification on their phone" + (", and a message in this chat." if r.how == "message" else ".")
-    if any(d.id in store.shows_on(guest.id) for d in guest.devices):
-        return ("In their Conduit app when it's open. Notifications aren't on for a phone: on an iPhone or iPad they "
-                "can turn them on in Conduit's Settings, Notifications.")
-    return ("As a message in their chat with you. For a notification too, they can turn on Settings, Notifications "
-            "in Conduit.")
+def _reach(guest: guest_records.Guest, r: guest_reminders.Reminder, store: guest_reminders.Store, home: Any) -> str:
+    """How it gets to them as things are now, for the bot to tell them."""
+    push = any(isinstance(d.push, dict) and d.push.get("e2e") for d in guest.devices)
+    app = any(d.id in store.shows_on(guest.id) for d in guest.devices)
+    chat = guest_ledger.Ledger(guest_ledger.ledger_root(Path(home))).chat(r.chat)
+    here = chat is not None and chat.started_by == guest.id
+    turn_on = "on an iPhone or iPad they can turn notifications on in Conduit's Settings, Notifications."
+    ways = []
+    if push:
+        ways.append("A notification on their phone")
+    elif app:
+        ways.append("In their Conduit app when it's open")
+    if guest_reminders.can_post() and (r.how == "message" or here and not ways):
+        ways.append("a message in this chat" if here else "a message in a chat of their own with you, not this one")
+    if not ways:
+        return "Nothing on their side can show it yet. They need Conduit's newest version, and " + turn_on
+    said = ", and ".join(ways)
+    return f"{said[0].upper()}{said[1:]}." + ("" if push else f" For a notification too, {turn_on}")
 
 
 def host_zone() -> str:

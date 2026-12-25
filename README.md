@@ -7167,7 +7167,10 @@ Reminders, and can pause or delete them there; to add or change one they ask
 the bot. A Shared guest also sees the names and times of the bot's own
 scheduled jobs, and nothing else about them; a Private guest doesn't. A message goes only in a chat
 the guest started: for one asked for in your chat, a new chat of theirs is
-made. If this computer was off at the time, a one-time reminder comes late with
+made, and later ones go there too. If nothing of theirs can show a reminder (an
+older Conduit, with notifications off), its words go in the chat they asked in
+when that's their own, and otherwise wait up to a day for a device that can.
+If this computer was off at the time, a one-time reminder comes late with
 the time it was for, and a repeating one only within three hours. Each guest
 can keep 50. Revoking a guest, their leaving, or taking the bot away from them
 deletes them, and giving the bot back doesn't bring them back.
