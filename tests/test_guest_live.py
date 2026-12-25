@@ -22,6 +22,8 @@ CALL = "call-0001"
 class FakeSession:
     def __init__(self, session_id="live_sess_1", answer="v=0\r\no=openai"):
         self.id, self.answer = session_id, answer
+        self.origin = ("https://api.openai.com/v1", "key-then")
+        self.confirms = True
         self.events = queue.Queue()
         self.sent, self.closed, self.dropped = [], False, False
         self.seconds = 90
@@ -38,7 +40,7 @@ class FakeSession:
         if self.dropped:
             raise live.Closed("gone")
         self.sent.append(event)
-        if event["type"] == "session.close":
+        if event["type"] == "session.close" and self.confirms:
             self.events.put({"type": "session.closed", "reason": "close_requested", "usage": {"seconds": self.seconds}})
 
     def close(self):
@@ -54,6 +56,7 @@ class FakeProvider:
         self.before_answer = lambda: None
         self.fail = None
         self.can_reopen = True
+        self.origins, self.reopen_error = [], None
 
     def ready(self, bot):
         return self.on and bot == "laifu"
@@ -71,8 +74,11 @@ class FakeProvider:
         self.before_answer()
         return session
 
-    def reopen(self, bot, session_id):
+    def reopen(self, bot, session_id, origin):
         self.reopened.append((bot, session_id))
+        self.origins.append(origin)
+        if self.reopen_error:
+            raise self.reopen_error
         if not self.can_reopen:
             raise OSError("no such call")
         session = FakeSession(session_id)
@@ -87,6 +93,8 @@ def openai(monkeypatch):
     monkeypatch.setattr(live, "CHECK_S", 0.05)
     monkeypatch.setattr(live, "BILLING_CHECK_S", 0.05)
     monkeypatch.setattr(live, "REATTACH_S", 0.2)
+    monkeypatch.setattr(live, "CLOSE_WAIT_S", 0.3)
+    monkeypatch.setattr(live, "RECOVER_S", 0.05)
     return fake
 
 
@@ -378,9 +386,155 @@ def test_a_dropped_socket_is_opened_again_or_the_call_ends(loop, lane, records, 
     begin(loop, lane, records)
     openai.sessions[0].dropped = True
     assert until(lambda: len(openai.sessions) == 2) and ended(root) is None
+    assert openai.origins == [("https://api.openai.com/v1", "key-then")], "the key and address the call was made with"
     openai.can_reopen = False
     openai.sessions[1].dropped = True
-    assert until(lambda: ended(root)) and ended(root)["reason"] == "lost"
+    ledger = ledger_module.Ledger(root)
+    assert until(lambda: ledger.call(CALL)["reason"] == "lost") and loop.calls.wait_idle(2)
+    assert ended(root) is None, "it may still be going at OpenAI: it isn't closed until that's known"
+    time.sleep(0.1)
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert ended(root) is None
+    openai.can_reopen = True
+    time.sleep(0.1)
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert ended(root)["reason"] == "lost" and openai.sessions[-1].sent == [{"type": "session.close"}]
+
+
+def test_a_close_openai_never_confirms_is_asked_for_again(loop, lane, records, root, openai):  # noqa: F811
+    _, device, _, _ = begin(loop, lane, records)
+    openai.sessions[0].confirms = False
+    deliver(loop, lane, device, protocol.LIVE_END, {"req": "end-0001", "call": CALL})
+    assert loop.calls.wait_idle(2) and ended(root) is None
+    openai.reopen_error = live.Gone()
+    time.sleep(0.1)
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert ended(root)["reason"] == "hung_up", "OpenAI has no such call: it's closed"
+
+
+def test_a_call_made_but_never_held_is_closed_later(loop, lane, records, root, openai):  # noqa: F811
+    def unheld():
+        raise live.LiveError("live_failed")
+
+    openai.before_answer = unheld
+    _, _, _, refusal = begin(loop, lane, records)
+    assert refusal["code"] == "live_failed" and until(lambda: loop.calls.wait_idle(1)) and ended(root) is None
+    time.sleep(0.1)
+    loop.poll_once(wait=0)
+    settle(loop)
+    assert ended(root)["reason"] == "live_failed" and openai.reopened == [("laifu", "live_sess_1")]
+
+
+def test_a_reply_goes_on_where_a_dropped_socket_cut_it(loop, lane, api, records, openai):  # noqa: F811
+    words = " ".join(f"word{number}" for number in range(300))
+    api.stream = lambda session_id, body: reply_frames(words)
+    _, device, marker, _ = begin(loop, lane, records)
+    first = openai.sessions[0]
+    send_event = first.send
+
+    def once(event):
+        if event["type"].endswith(".append") and first.said():
+            first.dropped = True
+        send_event(event)
+
+    first.send = once
+    deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0001", marker))
+    settle(loop)
+    assert until(lambda: len(openai.sessions) == 2
+                 and " ".join(event["content"] for event in first.said() + openai.sessions[1].said()) == words)
+
+
+def test_nothing_more_is_read_out_once_the_guest_hangs_up(openai):  # noqa: F811
+    call = live._Call(CALL, None, None, "laifu", "m")
+    session = FakeSession()
+    call.outbox.put((None, "session.commentary.append", "x " * 2000))
+    send_event = session.send
+    session.send = lambda event: (send_event(event), call.end("hung_up"))
+    live.Calls(None)._send_waiting(call, session)
+    assert len(session.said()) == 1
+
+
+def test_the_switch_going_off_while_openai_answers_gives_no_call(loop, lane, records, root, openai):  # noqa: F811
+    openai.before_answer = lambda: setattr(openai, "on", False)
+    _, _, _, refusal = begin(loop, lane, records)
+    assert refusal == {"req": f"start-{CALL}", "ok": False, "code": "live_off"}
+    assert {"type": "session.close"} in openai.sessions[0].sent and ended(root)["reason"] == "live_off"
+
+
+def test_a_device_never_has_two_calls_being_made(loop, lane, records, root, openai):  # noqa: F811
+    guest = add_guest(records, "dev-a")
+    device = peer("dev-a")
+    marker = marker_of(loop, lane, device)
+    go, making, most = threading.Event(), [], []
+
+    def slow():
+        making.append(1)
+        most.append(len(making))
+        go.wait(3)
+        making.pop()
+
+    openai.before_answer = slow
+    ask = {"bot": "laifu", "classic": marker, "sdp": OFFER}
+    for number in range(1, 5):
+        deliver(loop, lane, device, protocol.LIVE, {"req": f"start-000{number}", "call": f"call-000{number}", **ask})
+        assert until(lambda: making)
+    time.sleep(0.2)
+    go.set()
+    assert answer(lane, device, "start-0004")["ok"] is True and guest.id
+    assert len(openai.opened) == 2 and max(most) == 1, "the ones replaced while waiting are never asked of OpenAI"
+    assert answer(lane, device, "start-0002")["code"] == "call_ended"
+
+
+def test_a_start_asked_again_is_answered_as_the_call_is_now(loop, lane, records, root, openai):  # noqa: F811
+    _, device, marker, first = begin(loop, lane, records)
+    ask = {"call": CALL, "bot": "laifu", "classic": marker, "sdp": OFFER}
+    deliver(loop, lane, device, protocol.LIVE, {"req": "start-again", **ask})  # its first answer was lost
+    assert answer(lane, device, "start-again")["data"] == first["data"] and len(openai.opened) == 1
+    deliver(loop, lane, device, protocol.LIVE_ON, {"req": "beat-0001", "call": CALL})
+    deliver(loop, lane, device, protocol.LIVE_END, {"req": "end-0001", "call": CALL})
+    assert until(lambda: ended(root))
+    for kind, body in ((protocol.LIVE, {"req": f"start-{CALL}", **ask}), (protocol.LIVE_ON, {"req": "beat-0001", "call": CALL})):
+        lane.sent.clear()
+        deliver(loop, lane, device, kind, body)
+        assert answer(lane, device, body["req"])["code"] == "call_ended", "never an earlier yes"
+
+
+def test_one_handover_is_one_turn_in_the_calls_chat(loop, lane, api, records, root, openai):  # noqa: F811
+    _, device, marker, _ = begin(loop, lane, records)
+    deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0001", marker))
+    settle(loop)
+    deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0002", marker))  # item_1 again
+    assert answer(lane, device, "q-turn-0002")["code"] == "call_ended"
+    deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0003", marker, delegation="item_3", chat="another-chat"))
+    settle(loop)
+    ledger = ledger_module.Ledger(root)
+    assert ledger.get("turn-0002") is None and ledger.get("turn-0003").chat_id == ledger.get("turn-0001").chat_id
+
+
+def test_a_request_whose_call_ends_as_it_is_made_ready_never_runs(loop, lane, api, records, root, openai, monkeypatch):  # noqa: F811
+    _, device, marker, _ = begin(loop, lane, records)
+    openai.sessions[0].confirms = False  # it takes a moment to close, and is still held meanwhile
+    make = base.handlers.guest_turns.create_chat
+
+    def slow(*args, **kwargs):
+        chat = make(*args, **kwargs)
+        loop.calls.end_all("hung_up")
+        return chat
+
+    monkeypatch.setattr(base.handlers.guest_turns, "create_chat", slow)
+    deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0001", marker))
+    settle(loop)
+    assert answer(lane, device, "q-turn-0001")["code"] == "call_ended" and api.streams() == []
+    assert ledger_module.Ledger(root).get("turn-0001").state == "failed"
+
+
+def test_a_process_that_exits_closes_its_calls_first(loop, lane, records, root, openai):  # noqa: F811
+    begin(loop, lane, records)
+    loop.calls.close_all()  # what it registers with atexit
+    assert ended(root)["reason"] == "host_stopped" and openai.sessions[0].closed
 
 
 def test_a_call_a_crash_left_open_is_closed(root, lane, records, openai):  # noqa: F811
@@ -414,6 +568,14 @@ def test_a_bot_without_live_calls_and_a_refusal_say_why(loop, lane, records, roo
     deliver(loop, lane, device, protocol.LIVE, {"req": "start-0002", "call": "call-0002", "bot": "laifu",
                                                 "classic": marker, "sdp": OFFER})
     assert answer(lane, device, "start-0002")["code"] == "live_limit"
+
+
+def test_the_cost_shown_is_never_under_what_was_used(root):  # noqa: F811
+    ledger = ledger_module.Ledger(root)
+    for number, (seconds, total) in enumerate([(4, 0.01), (13, 0.02), (583, 0.5)]):
+        ledger.begin_call(f"call-{number}", "g1", "dev-a", "laifu")
+        ledger.end_call(f"call-{number}", "hung_up", seconds)
+        assert ledger.usage_today("g1")["call_cost_usd"] == total
 
 
 def test_long_replies_are_cut_for_the_voice():
@@ -479,8 +641,8 @@ def test_a_call_the_host_cannot_hold_is_never_handed_over(host):
 
 def test_only_the_owners_own_number_limits_guests(host):
     provider = guest_live_api.Provider(lambda *args: (201, OPENED, ""), lambda session, *args: session)
-    for _ in range(25):  # past the plugin's default of 20
-        provider.open("laifu", OFFER, "rules", "p", lambda session_id: None)
+    for number in range(25):  # past the plugin's default of 20
+        provider.open("laifu", OFFER, "rules", f"p{number}", lambda session_id: None)
     host["conduit_api_daily_calls"] = 1
     provider.open("laifu", OFFER, "rules", "p", lambda session_id: None)
     with pytest.raises(lane_module.LiveError) as refused:
@@ -501,6 +663,28 @@ def test_a_bot_offers_live_only_on_openai_with_the_switch_on(host, change, reaso
     with pytest.raises(lane_module.LiveError) as refused:
         provider.open("laifu", OFFER, "rules", "p", lambda session_id: None)
     assert refused.value.code == "live_off"
+
+
+def test_a_device_asking_in_a_loop_is_turned_away(host):
+    posts = []
+    provider = guest_live_api.Provider(lambda *args: (posts.append(1), (201, OPENED, ""))[1], lambda session, *args: session)
+    for _ in range(gpt_live.GPT_LIVE_LIMIT):
+        provider.open("laifu", OFFER, "rules", "p", lambda session_id: None)
+    with pytest.raises(lane_module.LiveError):
+        provider.open("laifu", OFFER, "rules", "p", lambda session_id: None)
+    assert len(posts) == gpt_live.GPT_LIVE_LIMIT
+    provider.open("laifu", OFFER, "rules", "someone else", lambda session_id: None)
+
+
+def test_a_call_is_only_reached_again_at_openai(host):
+    reached = []
+    provider = guest_live_api.Provider(None, lambda session, base_url, key: reached.append((session.id, base_url, key)))
+    host.update(base_url="https://voice.example/v1", api_key="sk-other")
+    with pytest.raises(lane_module.LiveError):
+        provider.reopen("laifu", "live_sess_7")
+    assert reached == []
+    provider.reopen("laifu", "live_sess_7", ("https://api.openai.com/v1", "sk-then"))
+    assert reached == [("live_sess_7", "https://api.openai.com/v1", "sk-then")]
 
 
 def test_a_refused_call_gives_its_place_back(host):
@@ -585,7 +769,7 @@ def test_the_hosts_socket_attaches_reads_and_closes():
             guest_live_api.grok_live._connect_realtime = connect
         assert session.recv(2)["usage"] == {"seconds": 12}
         assert session.recv(0.05) is None
-        assert lane_module._finish(session) == 15
+        assert lane_module._finish(session) == (15, True)
         server.shutdown()
     assert seen == {"path": "/v1/live/sessions/live%2Fsess%201/attach", "auth": "Bearer sk-test",
                     "got": {"type": "session.close"}}

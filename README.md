@@ -7210,10 +7210,12 @@ with `live`. How a call works:
   reply is read out through the control connection. One call keeps to one chat.
 - The call ends when the guest hangs up, loses the bot or the device, changes
   between Shared and Private, or when Live calls are turned off; when the device
-  misses its check-ins (`guest.live.on`); and when this host stops. One left open
-  by a crash is closed at the next start. OpenAI may finish a sentence it's
+  misses its check-ins (`guest.live.on`); and when this host stops. One OpenAI
+  didn't confirm closed, or a crash left open, is closed again until OpenAI
+  confirms it (for up to a day). OpenAI may finish a sentence it's
   already saying; Conduit on the guest's device cuts the sound at once.
-- There's no Conduit limit on a call's length or number. A
+- There's no Conduit limit on a call's length or number, only a guard of ten
+  starts a minute per guest against a device that asks in a loop. A
   `conduit_api_daily_calls` you set yourself also counts guests' calls; its
   built-in default doesn't. Silence puts a call on OpenAI's cheaper standby.
 - `/guests` adds `call_seconds` and `call_cost_usd` to a guest's usage: OpenAI's

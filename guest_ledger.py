@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import secrets
 import sqlite3
@@ -722,7 +723,7 @@ class Ledger:
                     "SELECT COALESCE(SUM(seconds), 0) FROM calls WHERE guest_id=? AND started_at>=?",
                     (guest_id, int(since.timestamp()))).fetchone()[0]
                 if seconds:
-                    total.update(call_seconds=seconds, call_cost_usd=round(seconds / 60 * CALL_MINUTE_USD, 2))
+                    total.update(call_seconds=seconds, call_cost_usd=math.ceil(seconds / 60 * CALL_MINUTE_USD * 100 - 1e-6) / 100)
         for (raw,) in rows:
             try:
                 usage = json.loads(raw or "{}")
@@ -758,6 +759,12 @@ class Ledger:
             connection.execute("UPDATE calls SET ended_at=?, reason=?, seconds=COALESCE(?, seconds) "
                                "WHERE id=? AND ended_at IS NULL", (self._now(), reason, seconds, call_id))
 
+    def leave_call(self, call_id: str, reason: str, seconds: Optional[int] = None) -> None:
+        """A call that's over here but OpenAI didn't confirm closed: it stays among ``open_calls``."""
+        with self._write() as connection:
+            connection.execute("UPDATE calls SET reason=?, seconds=COALESCE(?, seconds) WHERE id=? AND ended_at IS NULL",
+                               (reason, seconds, call_id))
+
     def call(self, call_id: str) -> Optional[dict]:
         rows = self._call_rows("id=?", (call_id,))
         return rows[0] if rows else None
@@ -769,10 +776,11 @@ class Ledger:
         with self._read() as connection:
             if connection is None or not _has_calls(connection):
                 return []
-            rows = connection.execute("SELECT id, guest_id, device_id, profile, session, seconds, reason, ended_at "
+            rows = connection.execute("SELECT id, guest_id, device_id, profile, session, seconds, reason, ended_at, "
+                                      "started_at "
                                       f"FROM calls WHERE {where} ORDER BY started_at", values).fetchall()
         return [{"id": r[0], "guest": r[1], "device": r[2], "bot": r[3], "session": r[4], "seconds": r[5],
-                 "reason": r[6], "ended_at": r[7]} for r in rows]
+                 "reason": r[6], "ended_at": r[7], "started_at": r[8]} for r in rows]
 
     # Uploads ------------------------------------------------------------------------
 

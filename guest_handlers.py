@@ -445,9 +445,10 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             ledger.set_upload_chat(entry["upload"], turn.chat_id)  # who else may be shown it (a Shared chat's guests)
         except Exception as exc:  # noqa: BLE001 - the turn runs; the upload just isn't offered to others
             logger.info("A guest upload's chat not noted (%s)", type(exc).__name__)
+    if "call" in request and not loop.calls.bind(request, turn.id, turn.chat_id):
+        _drop_begun(loop, turn, "call_ended", forgotten=False)
+        return refused(request, "call_ended")
     accept(loop, peer, request, turn)
-    if "call" in request:
-        loop.calls.bind(request, turn.id, turn.chat_id)
     loop.start_turn(guest, peer, turn, endpoint, message)
     return None
 
@@ -993,8 +994,11 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     (``GuestLoop.still_theirs``)."""
     loop = _loop_for(root, loop)
     guest = loop.records.revoke(guest_id)
-    loop.calls.end_for(guest_id, "revoked")
-    loop.end_guest_turns(guest_id)
+    calls = loop.calls.end_for(guest_id, "revoked")
+    try:
+        loop.end_guest_turns(guest_id)  # before the wait: a running turn is stopped at once
+    finally:
+        loop.calls.wait_closed(calls)
     _forget_pushes(guest)  # the record goes below, and every pairing with it
     for device in guest.devices:
         _tell_revoked(loop, device.id)
@@ -1061,9 +1065,12 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
             return
         raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
     loop.records.remove_device(guest_id, device_id)
-    loop.calls.end_for(guest_id, "revoked", device_id)
+    calls = loop.calls.end_for(guest_id, "revoked", device_id)
     _forget_pushes(guest, device_id)
-    loop.end_guest_turns(guest_id)
+    try:
+        loop.end_guest_turns(guest_id)
+    finally:
+        loop.calls.wait_closed(calls)
     _tell_revoked(loop, device_id)
     loop.lane.forget(device_id)
     logger.info("A guest's device was removed")

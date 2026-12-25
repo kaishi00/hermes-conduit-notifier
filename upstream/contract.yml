@@ -1548,6 +1548,8 @@ routes:
   - GET /guests
   - GET /guests/chat-authors
   - POST /guests/invites
+  - GET /guests/live
+  - POST /guests/live
   - POST /guests/lost-turns
   - POST /guests/turns/answer
   - POST /guests/turns/run

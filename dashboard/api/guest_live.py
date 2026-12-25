@@ -55,8 +55,11 @@ class Session:
         self.answer = answer
         self._loop = asyncio.new_event_loop()
         self._ws: Any = None
+        # Where, and with which key: a reconnect of this call never reads them again.
+        self.origin: Optional[tuple] = None
 
     def attach(self, base_url: str, key: str) -> "Session":
+        self.origin = (base_url, key)
         address = urllib.parse.urlsplit(base_url)
         url = f"wss://{address.netloc}{address.path}/live/sessions/{urllib.parse.quote(self.id, safe='')}/attach"
 
@@ -72,6 +75,11 @@ class Session:
 
         try:
             self._ws = self._loop.run_until_complete(connect())
+        except grok_live.RealtimeUpstreamRefused as exc:
+            self._loop.close()
+            if exc.status in (404, 410):
+                raise _lane().Gone() from None
+            raise
         except BaseException:
             self._loop.close()
             raise
@@ -155,6 +163,8 @@ class Provider:
     def __init__(self, post: Optional[Callable[..., tuple]] = None, attach: Optional[Callable[..., Any]] = None) -> None:
         self._post = post or (lambda *args: gpt_live._post_sdp(*args))
         self._attach = attach or (lambda session, base_url, key: session.attach(base_url, key))
+        # Per guest, the same as for the owner's own calls: it stops a device asking in a loop, not a person.
+        self._starts = core._MintLimiter(gpt_live.GPT_LIVE_LIMIT, gpt_live.GPT_LIVE_WINDOW_S)
 
     def ready(self, bot: str) -> bool:
         with core._profile_scope(bot):
@@ -173,6 +183,10 @@ class Provider:
             found = state(live)
             if not found["enabled"] or not found["available"]:
                 raise lane.LiveError("live_off")
+            try:
+                self._starts.acquire(person)
+            except core.TokenError:
+                raise lane.LiveError("live_failed") from None
             key, base_url, _host = gpt_live._gpt_live_api_credentials(live)
             limit, slot, slot_key = _own_limit(live), None, core._limiter_key(bot)
             if limit is not None:
@@ -202,9 +216,16 @@ class Provider:
             logger.warning("Conduit: a guest's Live call couldn't be held by this host (%s)", type(exc).__name__)
             raise lane.LiveError("live_failed") from None
 
-    def reopen(self, bot: str, session_id: str) -> Session:
-        with core._profile_scope(bot):
-            key, base_url, _host = gpt_live._gpt_live_api_credentials(gpt_live._gpt_live_settings())
+    def reopen(self, bot: str, session_id: str, origin: Optional[tuple] = None) -> Session:
+        """The host's socket to a call again: with ``origin`` as it was opened, else (after a restart)
+        with the bot's key now, and only to OpenAI."""
+        if origin is None:
+            with core._profile_scope(bot):
+                key, base_url, host = gpt_live._gpt_live_api_credentials(gpt_live._gpt_live_settings())
+            if host != gpt_live.GPT_LIVE_API_HOST:
+                raise _lane().LiveError("live_off")
+        else:
+            base_url, key = origin
         return self._attach(Session(session_id), base_url, key)
 
 

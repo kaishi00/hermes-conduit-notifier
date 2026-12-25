@@ -290,6 +290,10 @@ def _profile_names(root: Path) -> set[str]:
     return names
 
 
+# Answered as things are now, never from an earlier answer: the bots shared, and a Live call.
+_AS_IT_IS = frozenset({guest_protocol.BOTS, guest_protocol.LIVE, guest_protocol.LIVE_ON, guest_protocol.LIVE_END})
+
+
 class GuestLoop:
     def __init__(self, root: Any, *, home: Any, clock: Callable[[], float] = time.time, lane: Any = None,
                  records: Optional[guest_records.GuestRecords] = None,
@@ -499,6 +503,8 @@ class GuestLoop:
             generation = self._lease_gen
         if not self._recovered:
             self._recover(generation)
+        elif self.calls.recovery_due():
+            self.run_chore("live-calls", self._recover_calls)
         if self._swept_at is None or time.monotonic() - self._swept_at >= INVITE_SWEEP_S:
             self._swept_at = time.monotonic()
             self.sweep_invite_senders()
@@ -550,7 +556,7 @@ class GuestLoop:
             # history to this grant, including changes made on another device.
             history = opened.header.kind in (guest_protocol.CHATS, guest_protocol.PAGE)
             cache_key = (f"history:{guest.grant_revision}:{request['req']}" if history else request["req"])
-            if opened.header.kind == guest_protocol.BOTS or (history and guest.unavailable_bots):
+            if opened.header.kind in _AS_IT_IS or (history and guest.unavailable_bots):
                 cached = None
             else:
                 cached = self.ledger.reply(guest.id, cache_key)
@@ -571,7 +577,7 @@ class GuestLoop:
             logger.warning("A guest %s slipped (%s): refused unavailable", kind, type(exc).__name__)
             reply = guest_handlers.refused(request, "unavailable")
         if reply is not None:
-            self._send_reply(None if opened.header.kind == guest_protocol.BOTS else guest, peer, reply,
+            self._send_reply(None if opened.header.kind in _AS_IT_IS else guest, peer, reply,
                              cache_key=cache_key)
         return True
 
