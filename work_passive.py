@@ -18,7 +18,7 @@ except (OSError, TypeError, ValueError):
 
 
 # Whether a bot runs the new way of working when neither it nor its host chose: no, so a plugin update alone
-# changes nothing for anyone. TestFlight builds of Conduit turn it on for their host (work_store.host_managed_work).
+# changes nothing for anyone. Conduit 2.8.0 and later, which draws it, turns it on for its host (work_store.host_managed_work).
 DEFAULT = False
 PARTS = True  # the parts that stand on it, unless one is turned off for support
 MAIN = 'passive-v1'  # the part the others stand on, so the one the choice is kept for

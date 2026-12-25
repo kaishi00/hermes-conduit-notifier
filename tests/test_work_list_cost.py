@@ -4,10 +4,11 @@ them held up a workstream someone was opening (Eric, 2026-12-25)."""
 from importlib import import_module
 import sqlite3
 import threading
+import time
 
 import pytest
 from test_assignment_runtime import runtime,home,on,bots,hermes,work,WORKER
-from test_attribution import ANSWER,WRAP,answered,rows_table,submitted
+from test_attribution import ANSWER,FACT,WRAP,answered,rows_table,submitted
 
 cards=import_module(work.__package__+'.work_attribution')
 stores,passive=work.work_store,work.work_passive
@@ -57,6 +58,14 @@ def test_a_message_counts_once_its_turn_or_its_send_is_known(runtime,home,on,her
     assert notes(home)==[1]
     with on._db() as con:con.execute("UPDATE outbox SET outcome='refused' WHERE kind='answer'")
     assert notes(home)==[] and len(read)==3
+
+
+def test_what_another_workstream_told_it_is_looked_for_at_once(runtime,home,on,hermes,read):
+    answered(on,hermes);fact=import_module(work.__package__+'.work_coord').PEER_FACT+FACT
+    with sqlite3.connect(runtime.db) as db:marked(db);rows_table(db)(1,WRAP%fact,at=time.time()+1)
+    assert notes(home)==notes(home)==[] and read==['W1']
+    on.event_add('W1','inform','worker',FACT)
+    assert notes(home)==notes(home)==[1] and read==['W1','W1']
 
 
 def test_a_hermes_without_the_mark_is_read_each_time(runtime,home,on,hermes,read):
@@ -119,6 +128,9 @@ def test_reads_kept_together_are_one_bots(bots):
         with pytest.raises(sqlite3.OperationalError):
             with first._db(write=False) as con:con.execute("UPDATE meta SET value='9'")
         assert first.get_meta('a')=='1'
+        other=threading.Thread(target=lambda:first.set_meta('a','3'));other.start();other.join()
+        second.let_go();assert first.get_meta('a')=='1'  # another bot's wait leaves this one's reads be
+        first.let_go();assert first.get_meta('a')=='3'
 
 
 def test_a_switch_is_asked_once_a_list_and_afresh_by_the_next(home,on):

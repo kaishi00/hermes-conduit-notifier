@@ -2700,10 +2700,13 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 
 ### The new way of working (beta)
 
-Off unless someone turns it on, so a plugin update alone changes nothing. A
-TestFlight build of Conduit turns it on for the Hermes it connects to
-(`managed_work_host`), and Edit Bot > Work has each bot's own switch, which
-always wins (`managed_work`). It reports as the `managed-work` capability.
+Off unless someone turns it on, so a plugin update alone changes nothing.
+Conduit 2.8.0 and later, which has the screens for it, turns it on for the
+Hermes it connects to (`managed_work_host`), and Edit Bot > Work has each bot's
+own switch, which always wins (`managed_work`). An older Conduit never turns it
+on. On a Hermes where a newer one did, it still works but draws it plainer: a
+workstream's result as a System note, its brief as plain text. It reports as the
+`managed-work` capability.
 
 With it on:
 

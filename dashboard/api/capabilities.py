@@ -520,7 +520,7 @@ ROUTE_CAPABILITIES = (
     # restart, the workstreams' approvals).
     "bot-work-settings",
     # The same route takes `managed_work` (on or off, this bot's own pick of the
-    # new way of working) and `managed_work_host` (on, what a TestFlight Conduit
+    # new way of working) and `managed_work_host` (on, what Conduit 2.8.0 and later
     # sends: every bot that never picked, unless this Hermes already has one).
     "managed-work",
     # POST /workstreams/adopt: a voice call's job kept in its bot's registry,

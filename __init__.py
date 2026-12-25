@@ -23,7 +23,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
                room_memory, room_planner, room_posts, room_pushes, room_rules, room_tool, standing_notes,
-               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, tool_dispatch, turn_surface, voice_archive,
+               push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, thread_turns, tool_dispatch, turn_surface, voice_archive,
                voice_recall_coord, work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
 from .client import enqueue
@@ -121,6 +121,8 @@ def register(ctx: Any) -> None:
     # Every profile that turns the plugin on runs this copy from its next
     # load (profile_copies, hermes-conduit#1538).
     _point_profiles_here()
+    # What the apps wait on isn't held up behind a busy thread (thread_turns).
+    thread_turns.shorten()
     # Background work belongs to this load: unloading the plugin (disable,
     # reload) stops it. A Hermes without on_unload keeps it until exit.
     client.start()

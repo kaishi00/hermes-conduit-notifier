@@ -4478,6 +4478,10 @@ def test_pulse_routes(remembering, db, monkeypatch):
     got = http.get(base)
     assert got.status_code == 200 and got.headers["cache-control"] == "no-store"
     assert got.json()["ok"] and got.json()["home_chat"]["id"] == SID
+    # An update mounted in place keeps the store the process loaded, an older one without one_connection().
+    with monkeypatch.context() as older:
+        older.delattr(store.PulseStore, "one_connection")
+        assert http.get(base).json()["home_chat"]["id"] == SID
     put = http.put(base, json={"enabled": True, "daily_report": False})
     assert put.status_code == 200 and put.json()["enabled"] and put.json()["next_report_at"] is None
     bad = http.put(base, json={"report_times": ["noon"]})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import tempfile
 from pathlib import Path
 from typing import Any, Dict
@@ -40,13 +41,19 @@ def _pulse_call(action: Any, reads_only: bool = False) -> Any:
         if reads_only and not (Path(home) / pulse.store.DB_NAME).exists():
             # Never turned on: answer from the defaults and leave no file behind.
             with tempfile.TemporaryDirectory() as scratch:
-                return action(control, pulse.open_store(Path(scratch)), home)
-        return action(control, pulse.open_store(home), home)
+                return _acted(action, control, pulse.open_store(Path(scratch)), home)
+        return _acted(action, control, pulse.open_store(home), home)
     except control.Refused as refused:
         # 409 with the reason's code, so Conduit words it; "invalid" is the caller's mistake.
         raise HTTPException(status_code=400 if refused.code == "invalid" else 409,
                             detail={"code": refused.code, **refused.data},
                             headers={"Cache-Control": "no-store"})
+
+
+def _acted(action: Any, control: Any, store: Any, home: Any) -> Any:
+    # An older store loaded before the plugin was replaced has no one_connection().
+    with getattr(store, "one_connection", contextlib.nullcontext)():
+        return action(control, store, home)
 
 
 async def _pulse_route(name: str, action: Any, reads_only: bool = False) -> Dict[str, Any]:

@@ -641,8 +641,8 @@ def _change_host_defaults(home: Path, change: Any) -> None:
             _managed_cache.pop(str(path), None)
 
 
-# Whether bots of this Hermes that never picked run the new way of working. A
-# TestFlight Conduit turns it on once; nothing kept is off.
+# Whether bots of this Hermes that never picked run the new way of working.
+# Conduit 2.8.0 and later turns it on once; nothing kept is off.
 MANAGED_WORK = ("on", "off")
 _managed_cache: dict[str, tuple[float, Optional[str]]] = {}
 
@@ -809,7 +809,7 @@ class Store:
         to the gateway): the reads so far are done with, so a registry without
         WAL can be written meanwhile, and the next read looks afresh."""
         kept = getattr(_reads, "kept", None)
-        if kept is not None:
+        if kept is not None and kept.path == self.path:
             kept.let_go()
 
     # Settings
