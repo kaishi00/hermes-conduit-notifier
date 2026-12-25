@@ -836,13 +836,13 @@ def resume_owner(store,a,name,job):
 
 
 def finished(store,a):
-    """A card an older plugin left waiting because its workstream made a tool call after saying it was done. The same proof
-    as at a turn's end; its bot already has the report, so nothing is sent and nobody is woken."""
+    """A card an older plugin left waiting because its workstream made a tool call after saying it was done, or for a
+    step a restart had cut off. The same proof as at a turn's end; its bot already has the report, so nothing is sent and nobody is woken."""
     with store._db() as con:
         a=get(con,a['ref']);w=current(con,a) if a else None
         if not w or w.status!='waiting' or a['state']!='blocked' or a.get('intent')!='completed':return
-        last=con.execute("SELECT text FROM events WHERE ref=? AND kind='runtime' AND instr(detail,'\"state\"')>0 ORDER BY id DESC LIMIT 1",(w.ref,)).fetchone()
-        if not last or last[0]!='scope-changed' or not stepped(con,a) or unsafe(store,con,a,w,after=True,shown=True) or a['frontier']!=frontier(con,w):return
+        last=con.execute("SELECT text,json_extract(detail,'$.gate') FROM events WHERE ref=? AND kind='runtime' AND instr(detail,'\"state\"')>0 ORDER BY id DESC LIMIT 1",(w.ref,)).fetchone()
+        if not last or last[0]!='scope-changed' or not (stepped(con,a) or last[1]=='open-step') or unsafe(store,con,a,w,after=True,shown=True) or a['frontier']!=frontier(con,w):return
         with closing(hermes_store.open_store(store.home,read_only=True)) as db:end=(db.get_messages(w.session_id) or [{}])[-1]
         if (end.get('role')!='assistant' or end.get('tool_calls') or end.get('active',1)!=1 or not (end.get('timestamp') or 0)>=a['turn']
                 or unmarked(end.get('content') or '').strip() in ('','[SILENT]')):return
@@ -1144,9 +1144,10 @@ def unsafe(store,con,a,w,*,after=False,shown=False):
     if t._call_on(store.home,a['chat']):return 'call'
     if not work_passive.reviews_clear(store,con,a['chat'],w):return 'open-review'
     if not after and stepped(con,a):return 'later-step'
-    # A step a restart cut off never ends. Its worker has had a turn since, and that one's report is what counts (W17, 2026-12-25).
-    host=work_store.host_stamp();ran=float(host.partition(':')[2] or 0)
-    since=max(a.get('since',a['created']),ran if ran<=a['turn'] and w.host==host else 0)
+    # A step a restart cut off never ends. One from before the Hermes that ran the worker's last turn holds nothing back:
+    # that turn's report is what counts (W17, 2026-12-25).
+    ran=float(w.host.partition(':')[2] or 0)
+    since=max(a.get('since',a['created']),ran if ran<=a['turn'] else 0)
     if con.execute('SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND started_at>=?',(w.ref,since)).fetchone():return 'open-step'
     if con.execute("SELECT 1 FROM outbox WHERE ref=? AND kind IN ('send','user_send') AND (accepted_at=0 OR delivered_at=0) AND outcome NOT IN ('refused','cancelled')",(w.ref,)).fetchone():return 'undelivered-send'
     if con.execute("SELECT 1 FROM requests WHERE done_at=0").fetchone():return 'open-request'

@@ -66,6 +66,26 @@ def test_a_step_of_a_hermes_that_ended_holds_nothing_back(runtime,on,hermes,monk
     end(runtime,'Merged.','completed');assert rt.state(on,'W1')==state
 
 
+@pytest.mark.parametrize('since',['nothing','a step still out','new direction'])
+def test_one_left_by_the_version_before_settles_at_the_next_start(runtime,on,hermes,monkeypatch,since):
+    monkeypatch.setattr(work.work_broker.Broker,'wake',lambda *_:'queued');pid=work.work_store.host_stamp().partition(':')[0]
+    with monkeypatch.context() as m:
+        for where,name in ((work.work_store,'host_stamp'),(work,'_host_stamp')):m.setattr(where,name,lambda:pid+':1.000')
+        _left_open(runtime,on,hermes)
+    on.update('W1',host=f'{pid}:{on.get("W1").turn_at-10:.3f}')  # the Hermes of that turn, gone by now
+    if since=='a step still out':work.step_started(WORKER,'terminal',{'command':'df'},tool_call_id='new')
+    if since=='new direction':on.event_add('W1','flag','bot','Check the other branch too.')
+    rt.recover(on);assert (rt.state(on,'W1'),on.get('W1').status)==(('completed','done') if since=='nothing' else ('blocked','waiting'))
+
+
+def _left_open(runtime,on,hermes):
+    assign(on,hermes);began=on.get('W1').turn_at;work.step_started(WORKER,'terminal',{'command':'df'},tool_call_id='cut')
+    with on._db() as con:
+        con.execute('UPDATE steps SET started_at=? WHERE tool_call_id=?',(began-20,'cut'));a=rt.get(con,'W1');a['since']=began-60;rt.put(con,a)
+    # Its Hermes' start reads as long before the step, so it's judged open, as the version before did.
+    end(runtime,'Merged.','completed');assert (rt.state(on,'W1'),on.get('W1').status)==('blocked','waiting')
+
+
 def test_it_does_while_its_own_hermes_may_still_run(runtime,on,hermes,monkeypatch):
     assign(on,hermes);began=time.time();work.step_started(WORKER,'terminal',{'command':'df'},tool_call_id='cut')
     with on._db() as con:con.execute('UPDATE steps SET started_at=? WHERE tool_call_id=?',(began-20,'cut'));a=rt.get(con,'W1');a['since']=began-60;rt.put(con,a)
