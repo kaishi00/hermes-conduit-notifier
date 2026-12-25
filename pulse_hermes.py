@@ -17,8 +17,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from .joined_words import DRAWN, drawn
-
 STATE_DB = "state.db"
 # Hermes writes this display kind on the assistant row of a turn that failed
 # (agent/turn_failure_copy.py): it ends the turn but delivers nothing.
@@ -50,6 +48,14 @@ class TurnRows:
     skipped: str = ""
 
 
+def _drawn(content: Any, metadata: Any) -> Any:
+    try:
+        from . import joined_words  # this module is also read on its own
+    except ImportError:
+        return content
+    return joined_words.drawn(content, metadata)
+
+
 def _connect(home: Path) -> sqlite3.Connection:
     path = Path(home) / STATE_DB
     if not path.exists():
@@ -59,7 +65,7 @@ def _connect(home: Path) -> sqlite3.Connection:
     except sqlite3.Error as error:
         raise HermesUnreadable(str(error)) from error
     conn.row_factory = _row
-    conn.create_function("conduit_drawn", 2, drawn, deterministic=True)  # _shown calls it
+    conn.create_function("conduit_drawn", 2, _drawn, deterministic=True)  # _shown calls it
     return conn
 
 
@@ -130,7 +136,7 @@ def _shown(alias: str = "") -> str:
     content, role, blank = f"{alias}content", f"{alias}role", "' ' || char(9, 10, 13)"
     header, delimiter, end = len(_MERGED_PRIOR_HEADER), _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER
     metadata = f"{alias}display_metadata"
-    return (f"(CASE WHEN {role} = 'user' AND instr(COALESCE({metadata}, ''), '\"{DRAWN}\"') > 0 "
+    return (f"(CASE WHEN {role} = 'user' AND instr(COALESCE({metadata}, ''), '\"withheld_prompt\"') > 0 "
             f"AND conduit_drawn({content}, {metadata}) != {content} THEN conduit_drawn({content}, {metadata}) "
             f"WHEN {role} IN ('user', 'assistant') AND substr({content}, 1, {header}) = '{_MERGED_PRIOR_HEADER}' "
             f"AND instr({content}, '{delimiter}') > 0 "
@@ -364,7 +370,7 @@ def chat_activity(home: Path, *, exclude_chat: str, since: float,
     counted up to ``max_chars``."""
     return _run(home, (
         _EXCLUDED + "SELECT s.id AS chat_id, s.parent_session_id AS parent, MAX(m.id) AS last_id, "
-        "MAX(m.timestamp) AS last_at, SUM(MIN(LENGTH(m.content), ?)) AS chars FROM messages m "
+        "MAX(m.timestamp) AS last_at, SUM(MIN(LENGTH(" + _shown("m.") + "), ?)) AS chars FROM messages m "
         "JOIN sessions s ON s.id = m.session_id WHERE m.timestamp > ? AND m.timestamp <= ? AND "
         + _person_rows(home) + " GROUP BY s.id ORDER BY last_at"
     ), (exclude_chat, exclude_chat, max_chars, since, float("inf") if until is None else until,
