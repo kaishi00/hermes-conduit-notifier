@@ -31,8 +31,8 @@ REPEATS = {"once": None, "hourly": "hour", "daily": "day", "weekdays": "week", "
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 DESCRIPTION = (
-    "Remind the guest you're talking to: set, list, change, pause or delete their reminders. For someone the owner "
-    "shared you with, in their chat with you, whenever they ask to be reminded of something; it reaches the guest's own "
+    "Set, list, change, pause or delete a guest's reminders. For the guest you're talking to, someone the owner "
+    "shared you with, whenever they ask to be reminded of something; it reaches the guest's own "
     "phone or computer and never the owner's. Never use cronjob_manage for that: it belongs to the owner. Times are the guest's local time: if you don't know the "
     "time where they are, call list first, which says it. The result says when it will go and how it reaches them; "
     "tell them both. A reminder is fixed words: nothing is looked up or done when it comes."
