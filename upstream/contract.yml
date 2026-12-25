@@ -46,6 +46,10 @@ watch_paths:
   - session_retention.py
   - gateway/session_ingress_media.py
   - session_rules/session_ids.py
+  # How user rows that follow each other are joined, and by what the joined row names them (carried_display.joined).
+  - session_rules/turns.py
+  - session_rules/turn_spans.py
+  - session_rules/user_provenance.py
   - hermes_state.py
   - gateway/hosted_room*.py
   # reactions.py: conduit_react runs Hermes' react_to_message_tool (loaded with importlib), which
@@ -769,8 +773,10 @@ notes:
     compaction stored a posted result and the hidden update after it as one message of the user's
     (Eric, 2026-12-25). The same guard and repair read the named rows and put what to draw in
     display_metadata.withheld_prompt, which Hermes' two history routes serve in place of a user
-    row's content (hermes_cli.web_routers.sessions as display_content, tui_gateway.session_history
-    as text). upstream/test_joined_rows_drawn.py joins, stores and draws such rows on Hermes' code.
+    row's content (hermes_cli.web_routers.sessions as display_content, tui_gateway.server's
+    _history_to_messages, from tui_gateway/session_history.py, as text). conduit_joined beside it
+    tells the plugin's own mark from a message Hermes withheld from the model.
+    upstream/test_joined_rows_drawn.py joins, stores and draws such rows on Hermes' code.
   a slow resume's trace: >-
     resume_trace wraps gateway.session_controls.AuthorityConnection.resume (the canonical
     session.resume, which the phone sends on every return that needs a new socket; feature map

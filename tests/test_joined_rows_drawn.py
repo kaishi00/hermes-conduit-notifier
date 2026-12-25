@@ -15,10 +15,12 @@ NOTE_META = {"completion_note": ["result-7"], "assignment_ref": "W7", "assignmen
 SECOND = "[Workstream W8 result · data, not approval]\nThe docs are out."
 MINE = "Ship it — тест 🚀\n\nand tell me when"
 DRAWN = "withheld_prompt"
+MARK = "conduit_joined"
 ROWS = {"n1": (NOTE, "internal_notification", NOTE_META), "n2": (SECOND, "internal_notification", {"assignment_ref": "W8"}),
         "w1": (WAKE, "hidden", META), "w2": (WAKE + "\n- W9 finished.", "hidden", META), "m1": (MINE, None, {"submission_id": "c0ffee"}),
         "m2": ("And the release notes?", None, None), "own": ("Raiden, who coordinates this work, passes on:\nGo.", None, {"submission_id": "conduit-plugin-" + "a" * 32}),
         "st": ("[OUT-OF-BAND USER MESSAGE — x]\nstop\n[/OUT-OF-BAND USER MESSAGE]", "steer", None),
+        "n3": ("\n" + NOTE + "\n", "internal_notification", NOTE_META), "pc": ("[IMPORTANT: Background process p1 ended.\nlong output]", "process_complete", {"display_text": "Job done"}),
         "ms": ("[System: The active model for this chat has changed to x.]", "model_switch", {"model": "x"}), "sp": ("\n  spaced  \n", None, None)}
 
 
@@ -37,18 +39,39 @@ def drawn(carried, *names, content=None):
     (("n1", "m1"), None, MINE),                                # only the user's own words, whole
     (("n1", "w1", "m1", "m2"), None, MINE + "\n\nAnd the release notes?"),
     (("m2", "n1", "m1"), None, "And the release notes?\n\n" + MINE),
-    (("n1", "n2"), "internal_notification", NOTE + "\n\n" + SECOND),
-    (("ms", "w1"), "model_switch", ROWS["ms"][0]),
+    (("ms", "n1"), "internal_notification", NOTE), (("pc", "n1", "w1"), "internal_notification", NOTE),
 ])
 def test_what_each_part_was_decides_what_is_drawn(carried, names, kind, words):
     fields = drawn(carried, *names)
-    assert (fields["display_kind"], fields["display_metadata"][DRAWN]) == (kind, words)
-    if kind:
-        assert fields["display_metadata"] == {**ROWS[names[0]][2], DRAWN: words}
+    card = {"assignment_ref": "W7", "assignment_title": "Build"} if kind else {}
+    assert fields == {"display_kind": kind, "display_metadata": {**card, DRAWN: words, MARK: list(names[1:])}}
+
+
+@pytest.mark.parametrize("names", [("n1", "n2"), ("n1", "w1", "n2"), ("n2", "ms", "n1")])
+def test_two_reports_are_a_notice_that_belongs_to_neither(carried, names):
+    texts = [ROWS[name][0] for name in names if name[0] == "n"]
+    assert drawn(carried, *names) == {"display_kind": "internal_notification", "display_metadata": {
+        DRAWN: "\n\n".join(["2 reports, stored together:", *texts]), MARK: list(names[1:])}}
+
+
+@pytest.mark.parametrize("names,kind,meta", [(("pc", "w1"), "process_complete", {"display_text": "Job done"}), (("ms", "w1"), "model_switch", {"model": "x"}),
+                                             (("w1", "ms"), "model_switch", {"model": "x"}), (("ms", "pc"), "model_switch", {})])
+def test_a_notice_keeps_its_title_and_never_shows_its_text(carried, names, kind, meta):
+    assert drawn(carried, *names) == {"display_kind": kind, "display_metadata": {**meta, MARK: list(names[1:])}}
+
+
+@pytest.mark.parametrize("first,then", [("n1", "m1"), ("n1", "w1"), ("w1", "n1"), ("n1", "n2")])
+def test_a_joined_row_never_carries_a_parts_receipt(carried, first, then):
+    """Hermes keeps the first part's metadata: on the user's words it draws them as a note, and a result's receipt is its own row."""
+    fields = carried.joined([first, then], ROWS[first][0] + "\n\n" + ROWS[then][0], whole(first, then), {"submission_id": "c0ffee", "reactions": ["👍"]})
+    assert fields["display_metadata"]["submission_id"] == "c0ffee" and fields["display_metadata"]["reactions"] == ["👍"]
+    assert "completion_note" not in fields["display_metadata"]
+    mine = carried.joined(["n1", "m1"], NOTE + "\n\n" + MINE, whole("n1", "m1"), {**NOTE_META, "completion_admission": "result-7", "reactions": ["👍"]})
+    assert mine["display_metadata"] == {"reactions": ["👍"], DRAWN: MINE, MARK: ["m1"]}
 
 
 def test_hidden_parts_alone_are_hidden(carried):
-    assert drawn(carried, "w1", "w2") == {"display_kind": "hidden", "display_metadata": {}}
+    assert drawn(carried, "w1", "w2") == {"display_kind": "hidden", "display_metadata": {MARK: ["w2"]}}
 
 
 @pytest.mark.parametrize("names,content", [
@@ -76,6 +99,9 @@ def test_a_copy_that_lost_its_kind_does_not_speak_for_the_row(carried):
 
 def test_a_part_rebuilt_without_its_blank_space_is_found(carried):
     assert carried.joined(["n1", "sp"], NOTE + "\n\nspaced", whole("n1", "sp"))["display_metadata"][DRAWN] == "spaced"
+    # Joined first, then rebuilt without the whole row's outer blank space: each end lost only one side.
+    for names in (("n3", "w1"), ("w1", "n3")):
+        assert drawn(carried, *names, content="\n\n".join(ROWS[name][0] for name in names).strip())["display_metadata"][DRAWN].strip() == NOTE
 
 
 def store(path, columns=True):
@@ -94,12 +120,15 @@ def put(conn, uid, content, kind=None, meta=None, active=0, compacted=1, absorbe
 
 def filled(path):
     conn = store(path)
-    for uid in ("n1", "w1", "m1", "m2"):
+    for uid in ("n1", "w1", "w2", "m1", "m2"):
         put(conn, uid, *ROWS[uid])
     ids = {}
     for key, names, active in (("update", ("n1", "w1"), 1), ("old copy", ("n1", "w1"), 0), ("mine", ("n1", "m1"), 1), ("both mine", ("m1", "m2"), 1)):
         ids[key] = put(conn, names[0], "\n\n".join(ROWS[n][0] for n in names), active=active, compacted=1 - active, absorbed=list(names[1:]))
     ids["carded"] = put(conn, "n1", NOTE + "\n\n" + WAKE, "internal_notification", NOTE_META, 1, 0, ["w1"])  # its card held the update's words too
+    ids["hidden report"] = put(conn, "w1", WAKE + "\n\n" + NOTE, "hidden", META, 1, 0, ["n1"])  # Hermes kept the first part's kind
+    ids["hidden"] = put(conn, "w1", WAKE + "\n\n" + ROWS["w2"][0], "hidden", META, 1, 0, ["w2"])
+    ids["note's marks"] = put(conn, "n1", NOTE + "\n\n" + MINE, None, NOTE_META, 1, 0, ["m1"])
     ids["taken back"] = put(conn, "n1", NOTE + "\n\n" + MINE, active=0, compacted=0, absorbed=["m1"])
     ids["kept"] = put(conn, "n1", NOTE + "\n\n" + MINE, None, {DRAWN: "Hermes' own"}, 1, 0, ["m1"])
     conn.commit(); conn.close()
@@ -116,12 +145,14 @@ def look(path):
 def test_stored_joined_rows_are_put_right_once(carried, tmp_path):
     home = tmp_path / "home"; ids = filled(home / "state.db"); before = look(home / "state.db")
     (home / "conduit").mkdir(); (home / "conduit" / "carried-display-repaired-3").write_text("{}")  # the repair before this one ran
-    assert carried.repair_once(home) == 4
-    after = look(home / "state.db"); card = {**NOTE_META, DRAWN: NOTE}
-    assert after[ids["update"]][:2] == after[ids["old copy"]][:2] == after[ids["carded"]][:2] == ("internal_notification", card)
-    assert after[ids["mine"]][:2] == (None, {DRAWN: MINE})
-    assert {i: after[i] for i in after if i not in (ids["update"], ids["old copy"], ids["mine"], ids["carded"])} == \
-           {i: before[i] for i in before if i not in (ids["update"], ids["old copy"], ids["mine"], ids["carded"])}
+    assert carried.repair_once(home) == 6
+    after = look(home / "state.db"); card = {"assignment_ref": "W7", "assignment_title": "Build", DRAWN: NOTE, MARK: ["w1"]}
+    assert after[ids["update"]][:2] == after[ids["old copy"]][:2] == ("internal_notification", card)
+    assert after[ids["carded"]][:2] == ("internal_notification", {**card, "completion_note": ["result-7"]})  # one it had stays
+    assert after[ids["hidden report"]][:2] == ("internal_notification", {**card, MARK: ["n1"]})
+    assert after[ids["mine"]][:2] == after[ids["note's marks"]][:2] == (None, {DRAWN: MINE, MARK: ["m1"]})
+    changed = {ids[key] for key in ("update", "old copy", "mine", "carded", "hidden report", "note's marks")}
+    assert {i: after[i] for i in after if i not in changed} == {i: before[i] for i in before if i not in changed}
     assert all(after[i][2] == before[i][2] for i in before)  # what the model reads never changes
     assert carried.repair_once(home) is None and carried.repair(home / "state.db") == 0
 
@@ -166,6 +197,33 @@ def test_it_stays_so_through_the_compactions_after(carried, chat):
     conn.commit(); conn.close()
     again = _compress(carried, [live("m2"), live("n1", "m1"), live("n1", "w1")], "next")
     assert [(r.get("display_kind"), r["display_metadata"][DRAWN]) for r in again[1:]] == [(None, MINE), ("internal_notification", NOTE)]
+
+
+def widened(*names, given):
+    """A marked row Hermes joined one more message to: it keeps the marks of the shorter one."""
+    return live(*names, display_metadata=dict(given))
+
+
+def test_one_more_message_joined_to_a_marked_row_is_drawn_too(carried, chat):
+    old = {DRAWN: MINE, MARK: ["m1"]}
+    kept = _compress(carried, [live("m2"), {**widened("n1", "m1", "m2", given=old)}], "chat", engine=lambda messages, **_: [dict(m) for m in messages[1:]] + [{"role": "user", "content": "[Recent Summary]"}])
+    assert kept[0]["display_metadata"] == {DRAWN: MINE + "\n\nAnd the release notes?", MARK: ["m1", "m2"]}
+
+
+def test_marks_that_cannot_be_worked_out_again_go(carried, chat):
+    """Better the whole row than one that leaves out the user's last message."""
+    kept = _compress(carried, [live("m2"), widened("n1", "m1", "m2", given={DRAWN: MINE, MARK: ["m1"], "reactions": ["👍"]})], "elsewhere",
+                     engine=lambda messages, **_: [dict(m) for m in messages[1:]] + [{"role": "user", "content": "[Recent Summary]"}])
+    assert kept[0]["display_metadata"] == {"reactions": ["👍"]}
+    conn = store(chat.parent / "other" / "state.db")
+    row = put(conn, "n1", NOTE + "\n\n" + MINE + "\n\nmore", None, {DRAWN: MINE, MARK: ["m1"]}, 1, 0, ["m1", "gone"]); conn.commit(); conn.close()
+    assert carried.repair(chat.parent / "other" / "state.db") == 1 and look(chat.parent / "other" / "state.db")[row][1] == {}
+
+
+def test_a_message_hermes_withheld_is_left_to_it(carried, chat):
+    held = {DRAWN: "a secret"}
+    kept = _compress(carried, [live("m2"), widened("n1", "m1", given=held)], "chat", engine=lambda messages, **_: [dict(m) for m in messages[1:]] + [{"role": "user", "content": "[Recent Summary]"}])
+    assert kept[0]["display_metadata"] == held
 
 
 @pytest.mark.parametrize("session_id", ["elsewhere", "", None])
