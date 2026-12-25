@@ -1,4 +1,4 @@
-"""Shared fixtures: no test leaves Pulse's loop thread running.
+"""Shared fixtures: no test leaves Pulse's loop thread or a plugin timer running.
 
 Test modules stand in for the Hermes modules they need when Hermes isn't
 there (``if "hermes_constants" not in sys.modules: ...``). Inside a real
@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import urllib.request
@@ -216,6 +217,23 @@ def _pulse_loop_stops_with_the_test():
         thread = getattr(pulse, "_thread", None)
         if thread is not None and getattr(thread, "is_alive", lambda: False)() and callable(getattr(pulse, "stop", None)):
             pulse.stop(timeout=2.0)
+
+
+@pytest.fixture(autouse=True)
+def _plugin_timers_stop_with_the_test():
+    before = set(threading.enumerate())
+    yield
+    # A test of the work tools can leave a timer of theirs waiting: a look at
+    # open requests (work_stall.watch), which arms the next one itself, or at
+    # background jobs (work_runtime.schedule). Fired inside a later test, it
+    # enters that test's stand-in Hermes, which fails test_grok_live.py's "no
+    # host work before auth" the way CI saw (2026-12-24). The copy of the
+    # plugin that started it may have left sys.modules by now, so this asks
+    # the threads rather than the modules.
+    for thread in set(threading.enumerate()) - before:
+        if isinstance(thread, threading.Timer) and \
+                (getattr(thread.function, "__module__", None) or "").startswith("conduit_push"):
+            thread.cancel()
 
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
