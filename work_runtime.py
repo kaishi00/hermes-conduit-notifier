@@ -102,7 +102,7 @@ def attach(store,w,direct=False,*,group=False,since=None):
                chat=w.coordinator,reopened=w.reopened_at,turn=w.turn_at,group=bool(group),
                intent='',jobs={},until=time.time()+LIMIT,scope=token(w.goal,w.title,w.cwd,w.repo),attempt=0)
         if since:
-            a.update(since=since,unsaid=True)
+            a.update(since=since,undeclared=True)
             talking(a,store.home,w.session_id,con)
         if current(con,a):
             save(con,a,'working','enrolled' if since else 'assigned')
@@ -145,10 +145,10 @@ def coordinated(store):
     return store.coordination()!='off'
 
 
-def unsaid(store,ref):
+def undeclared(store,ref):
     """Whether its worker still has to be reminded to say when it's done (``ENDING``)."""
     with store._db(write=False) as con:
-        return bool((get(con,ref) or {}).get('unsaid'))
+        return bool((get(con,ref) or {}).get('undeclared'))
 
 
 def state(store,ref):
@@ -225,6 +225,9 @@ def begin(store,w,began):
             a['scope']=token(w.goal,w.title,w.cwd,w.repo)
         for key in ('accepted_until','exit_only','frontier','final','question','input_live','read_here','answers'):
             a.pop(key,None)
+        if a['state']=='blocked' and a.get('intent')!='completed':
+            last=con.execute("SELECT text FROM events WHERE ref=? AND kind='runtime' AND instr(detail,'\"state\"')>0 ORDER BY id DESC LIMIT 1",(w.ref,)).fetchone()
+            if last and last[0]=='needs-reconciliation':a['undeclared']=True  # its last turn just ended, whichever version saw it
         if a.pop('replied',None):  # a conversation picks up again whenever the user does
             a.update(reopened=w.reopened_at,scope=token(w.goal,w.title,w.cwd,w.repo))
         talking(a,store.home,w.session_id,con)
@@ -303,7 +306,7 @@ def intent(store,w,value,*,caller=None,exit_only=None,on_accept=None):
             w=current(con,a)
             if not w:raise ValueError('owner changed during progress')
         a['intent']=value
-        if not wait:a.pop('unsaid',None)
+        if value not in ('working','waiting'):a.pop('undeclared',None)  # it said how it ends
         a['frontier']=frontier(con,w)
         save(con,a,'working','intent:'+value)
         return True
@@ -1088,7 +1091,6 @@ def _settle(store,w,body,began,failed):
                 save(con,a,'completed','finished-notice-due')
                 return False
             if intent!='completed' or waiting or not body.strip() or body.strip()=='[SILENT]' or len(body)>32000:
-                if intent!='completed':a['unsaid']=True
                 save(con,a,'blocked','needs-reconciliation');return False
             why=unsafe(store,con,a,w,after=True) or ('direction' if a['frontier']!=frontier(con,w) else '')
             if why:

@@ -2,7 +2,7 @@
 Each is paired with what must stay open."""
 import json,sqlite3,time
 import pytest
-from test_assignment_runtime import runtime,on,home,hermes,bots,work,rt,call,assign,end,snapshot,WORKER  # noqa: F401
+from test_assignment_runtime import runtime,on,home,hermes,bots,work,rt,call,assign,launch,end,admit,snapshot,WORKER  # noqa: F401
 from test_two_bots import wakes  # noqa: F401
 from test_split import chat  # noqa: F401
 from test_condensed import run,finish,delivered,ONE,TWO
@@ -98,12 +98,16 @@ def test_it_does_while_its_own_hermes_may_still_run(runtime,on,hermes,monkeypatc
 def told(on,history):return intent.note(on.home,WORKER,history) or ''
 
 
+def joins(on):
+    w=on.get('W1')
+    with on._db() as con:con.execute("DELETE FROM meta WHERE key=?",(rt.PREFIX+'W1',))
+    rt.attach(on,w,since=w.turn_at)
+
+
 def test_one_that_joins_is_reminded_though_it_was_told_before(runtime,on,hermes):
     assign(on,hermes);before=[dict(role='user',content=rt.BRIEF)]
     assert rt.ENDING not in told(on,before)  # it knows, and nothing went wrong
-    w=on.get('W1')
-    with on._db() as con:con.execute("DELETE FROM meta WHERE key=?",(rt.PREFIX+'W1',))
-    rt.attach(on,w,since=w.turn_at);assert rt.ENDING in told(on,before)
+    joins(on);assert rt.ENDING in told(on,before)
     assert rt.BRIEF in told(on,[]) and rt.ENDING not in told(on,[])  # never both
 
 
@@ -115,10 +119,41 @@ def test_one_that_ended_without_saying_so_is_reminded_until_it_does(runtime,on,h
     assert call('work_progress',{'assignment':'completed'},WORKER)['ok'] and rt.ENDING not in told(on,before)
 
 
-def test_its_bot_hears_how_to_put_it_away(runtime,on,hermes,monkeypatch):
+def test_the_reminder_outlasts_working_and_a_wait(runtime,on,hermes):
+    assign(on,hermes);before=[dict(role='user',content=rt.BRIEF)]
+    with on._db() as con:a=rt.get(con,'W1');a['undeclared']=True;rt.put(con,a)
+    assert call('work_progress',{'assignment':'working'},WORKER)['ok'] and rt.ENDING in told(on,before)
+    job=launch(runtime,ONE,7);end(runtime,'[SILENT]',None);assert rt.state(on,'W1')=='waiting'
+    admit(runtime,job);on.update('W1',status='running');work.turn_started(WORKER);assert rt.ENDING in told(on,before)
+    assert call('work_progress',{'assignment':'needs_input'},WORKER)['ok'] and rt.ENDING not in told(on,before)
+
+
+def test_a_card_from_the_version_before_is_reminded_at_its_first_turn(runtime,on,hermes,monkeypatch):
     monkeypatch.setattr(work.work_broker.Broker,'wake',lambda *_:'queued')
-    assign(on,hermes);end(runtime,'Build 7 is out.',None)
+    assign(on,hermes);end(runtime,'Build 7 is out.',None);assert rt.state(on,'W1')=='blocked'
+    with on._db() as con:rt.put(con,{k:v for k,v in rt.get(con,'W1').items() if k not in ('unsaid','undeclared')})  # as that version kept it
+    on.update('W1',status='running');work.turn_started(WORKER);assert rt.ENDING in told(on,[dict(role='user',content=rt.BRIEF)])
+
+
+def test_one_blocked_for_another_reason_is_not(runtime,on,hermes,monkeypatch):
+    monkeypatch.setattr(work.work_broker.Broker,'wake',lambda *_:'queued')
+    assign(on,hermes);end(runtime,'It broke.',None,failed=True);assert rt.state(on,'W1')=='blocked'
+    on.update('W1',status='running',error='');work.turn_started(WORKER);assert rt.ENDING not in told(on,[dict(role='user',content=rt.BRIEF)])
+
+
+def test_a_reminded_one_can_be_looked_at_while_it_waits(runtime,on,hermes):
+    """The stall check keeps when a wait was said in the same record, and reads it back on every pass."""
+    from importlib import import_module
+    stall=import_module(work.__package__+'.work_stall')
+    assign(on,hermes);joins(on);launch(runtime,ONE,7);end(runtime,'[SILENT]',None)
+    w=on.get('W1');assert rt.state(on,'W1')=='waiting' and stall.on_job(on,w) and stall.unsaid(on,w) is None
+
+
+@pytest.mark.parametrize('pinned',[False,True])
+def test_its_bot_hears_how_to_put_it_away(runtime,on,hermes,monkeypatch,pinned):
+    monkeypatch.setattr(work.work_broker.Broker,'wake',lambda *_:'queued')
+    assign(on,hermes);on.update('W1',pinned_at=time.time() if pinned else 0);end(runtime,'Build 7 is out.',None)
     with on._db(write=False) as con:line,=[t for t, in con.execute("SELECT text FROM outbox WHERE kind='line'")]
-    assert 'needs judgment' in line and 'work_close W1' in line
+    assert 'needs judgment' in line and ('work_close W1' in line)!=pinned
     from test_work import BOT_CHAT
-    assert call('work_close',{'ref':'W1'},BOT_CHAT)['ok'] and on.get('W1').closed_at
+    assert call('work_close',{'ref':'W1'},BOT_CHAT)['ok']!=pinned and bool(on.get('W1').closed_at)!=pinned
