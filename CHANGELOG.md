@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.10 (2026-12-25)
+
+### Fixes
+
+- Memory plugins no longer save a workstream's brief, or what your bot passes on to it, as things you said. They're saved as Conduit's, and your own messages there stay yours. Facts already saved aren't changed.
+
 ## 0.343.9 (2026-12-25)
 
 ### Fixes
