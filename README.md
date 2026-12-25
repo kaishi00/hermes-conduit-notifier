@@ -5207,6 +5207,14 @@ shows feed reports (the relay's `feed_report` preference, off until it turns
 it on), and this Hermes sends one only to a relay whose `GET /v1/meta` lists
 `feed-reports` (relay 0.31+).
 
+A feed also keeps which of its unread reports should light the Inbox dot,
+`inbox_dot`: `all` (the default, any unread report) or `critical` (only an
+unread critical report). The plugin only keeps the choice with the feed, so
+every device reads the same one; the app decides what the dot shows. It is
+separate from the push setting and from muting, and changes neither. A plugin
+from before the setting shows no `inbox_dot` on a feed, and an app that doesn't
+know the field ignores it.
+
 Hermes reads the feeds with `conduit_feeds` (`feeds`, `recent`, `search`,
 `get`), read-only: reading there marks nothing, and the tool hands reports to
 the model as material, never instructions. Only the main conversation reads
@@ -5223,7 +5231,7 @@ Info and warning reports stay in the Inbox.
 The routes Conduit uses (capability `feeds`): `GET /feeds` (each feed with
 its token, unread counts, newest report and the path its senders post to,
 and the listener's state), `POST /feeds`, `PATCH /feeds/{id}` (name, group,
-pinned, muted, push, keep_days, keep_reports), `POST /feeds/{id}/rotate`,
+pinned, muted, push, inbox_dot, keep_days, keep_reports), `POST /feeds/{id}/rotate`,
 `DELETE /feeds/{id}`, `GET /feeds/reports` (newest first, by `feed`,
 `unread`, `severity`, `q`, `unmuted` to leave muted feeds out as All unread
 does, a page at a time with `before`),

@@ -171,6 +171,120 @@ def test_a_feed_needs_a_name_and_a_known_push(store):
         store.create_feed("Backups", push="always")
 
 
+def test_a_feeds_inbox_dot_is_all_until_changed(store):
+    feed = store.create_feed("Backups")
+    assert feed["inbox_dot"] == "all"
+    critical = store.update_feed(feed["id"], {"inbox_dot": "critical"})
+    assert critical["inbox_dot"] == "critical"
+    assert store.feed(feed["id"])["inbox_dot"] == "critical"
+    assert [one["inbox_dot"] for one in store.feeds()] == ["critical"]
+    assert store.update_feed(feed["id"], {"inbox_dot": "all"})["inbox_dot"] == "all"
+
+
+def test_the_inbox_dot_leaves_every_other_setting_and_count_alone(store):
+    feed = store.create_feed("Backups", push="notify")
+    store.update_feed(feed["id"], {"pinned": True, "muted": True, "group": "Home"})
+    _post(store, feed["id"], severity="critical")
+    _post(store, feed["id"])
+    before = store.feed(feed["id"])
+    after = store.update_feed(feed["id"], {"inbox_dot": "critical"})
+    assert {key: value for key, value in after.items() if key not in ("inbox_dot", "updated")} == {
+        key: value for key, value in before.items() if key not in ("inbox_dot", "updated")}
+    assert (after["unread"], after["critical_unread"]) == (2, 1)
+    # Changing another setting keeps the choice.
+    assert store.update_feed(feed["id"], {"push": "off"})["inbox_dot"] == "critical"
+
+
+@pytest.mark.parametrize("value", ["none", "badge", "", None, True, 1, ["all"], "ALL"])
+def test_an_unknown_inbox_dot_is_refused_and_changes_nothing(store, value):
+    feed = store.create_feed("Backups")
+    store.update_feed(feed["id"], {"inbox_dot": "critical"})
+    with pytest.raises(feeds.FeedError) as refused:
+        store.update_feed(feed["id"], {"inbox_dot": value})
+    assert refused.value.code == "malformed"
+    assert store.feed(feed["id"])["inbox_dot"] == "critical"
+
+
+def _store_before_the_column(tmp_path):
+    """A store as the plugin wrote it before ``inbox_dot``: same schema, no column."""
+    import sqlite3
+
+    clock = Clock()
+    old = feeds.FeedStore(tmp_path, clock=clock)
+    feed = old.create_feed("Backups", push="notify")
+    _post(old, feed["id"], severity="critical")
+    _post(old, feed["id"], "Quiet one")
+    connection = sqlite3.connect(tmp_path / feeds.FILE_NAME, isolation_level=None)
+    connection.execute("ALTER TABLE feeds DROP COLUMN inbox_dot")
+    connection.close()
+    return feeds.FeedStore(tmp_path, clock=clock), feed["id"]
+
+
+def _columns(tmp_path):
+    import sqlite3
+
+    connection = sqlite3.connect(tmp_path / feeds.FILE_NAME)
+    try:
+        return [row[1] for row in connection.execute("PRAGMA table_info(feeds)")]
+    finally:
+        connection.close()
+
+
+def test_a_store_from_before_the_column_reads_all_and_is_not_changed_by_reading(tmp_path):
+    store, feed_id = _store_before_the_column(tmp_path)
+    assert "inbox_dot" not in _columns(tmp_path)
+    assert store.feed(feed_id)["inbox_dot"] == "all"
+    assert [one["inbox_dot"] for one in store.feeds()] == ["all"]
+    assert store.reports(feed=feed_id)["reports"]
+    assert "inbox_dot" not in _columns(tmp_path)  # a read never migrates
+
+
+def test_the_first_write_adds_the_column_and_keeps_what_was_there(tmp_path):
+    store, feed_id = _store_before_the_column(tmp_path)
+    before = store.feed(feed_id)
+    store.create_feed("Servers")
+    assert "inbox_dot" in _columns(tmp_path)
+    after = store.feed(feed_id)
+    assert after["inbox_dot"] == "all"
+    assert {key: value for key, value in after.items() if key != "updated"} == {
+        key: value for key, value in before.items() if key not in ("updated", "inbox_dot")} | {"inbox_dot": "all"}
+    assert store.update_feed(feed_id, {"inbox_dot": "critical"})["inbox_dot"] == "critical"
+    assert feeds.SCHEMA_VERSION == 1  # an older plugin can still open the store
+
+
+def test_the_choice_can_be_made_on_a_store_from_before_the_column(tmp_path):
+    store, feed_id = _store_before_the_column(tmp_path)
+    assert store.update_feed(feed_id, {"inbox_dot": "critical"})["inbox_dot"] == "critical"
+    assert store.feed(feed_id)["inbox_dot"] == "critical"
+
+
+def test_an_older_plugin_still_uses_a_store_with_the_column_and_the_choice_stays(tmp_path):
+    """The previous plugin's statements, run against a store that has the column."""
+    import sqlite3
+
+    store = feeds.FeedStore(tmp_path, clock=Clock())
+    feed = store.create_feed("Backups")
+    store.update_feed(feed["id"], {"inbox_dot": "critical"})
+    connection = sqlite3.connect(tmp_path / feeds.FILE_NAME, isolation_level=None)
+    connection.execute("SELECT id, name, group_name, token, old_token_until, pinned, muted, push, keep_days, "
+                       "keep_reports, created, updated FROM feeds WHERE id = ?", (feed["id"],)).fetchone()
+    connection.execute("UPDATE feeds SET name = 'Renamed' WHERE id = ?", (feed["id"],))
+    connection.execute("INSERT INTO feeds (id, name, token, created, updated) VALUES ('f_000000000001', 'Old', 't', 1, 1)")
+    connection.close()
+    assert store.feed(feed["id"])["inbox_dot"] == "critical"
+    assert store.feed("f_000000000001")["inbox_dot"] == "all"
+
+
+def test_a_value_the_column_should_never_hold_reads_as_all(store, tmp_path):
+    import sqlite3
+
+    feed = store.create_feed("Backups")
+    connection = sqlite3.connect(tmp_path / feeds.FILE_NAME, isolation_level=None)
+    connection.execute("UPDATE feeds SET inbox_dot = 'sometimes' WHERE id = ?", (feed["id"],))
+    connection.close()
+    assert store.feed(feed["id"])["inbox_dot"] == "all"
+
+
 def test_a_profile_keeps_at_most_max_feeds(store, monkeypatch):
     monkeypatch.setattr(feeds, "MAX_FEEDS", 2)
     store.create_feed("a")
@@ -699,6 +813,12 @@ def test_the_routes_make_list_change_and_delete_feeds(route_home):
     assert rotated["token"] != feed["token"] and rotated["old_token_until"]
     bad = http.patch(f"{BASE}/feeds/{feed['id']}", json={"push": "loud"})
     assert bad.status_code == 400 and bad.json()["code"] == "malformed"
+    assert feed["inbox_dot"] == "all"
+    dot = http.patch(f"{BASE}/feeds/{feed['id']}", json={"inbox_dot": "critical"}).json()["feed"]
+    assert dot["inbox_dot"] == "critical" and http.get(f"{BASE}/feeds").json()["feeds"][0]["inbox_dot"] == "critical"
+    bad = http.patch(f"{BASE}/feeds/{feed['id']}", json={"inbox_dot": "badge"})
+    assert bad.status_code == 400 and bad.json()["code"] == "malformed"
+    assert http.get(f"{BASE}/feeds").json()["feeds"][0]["inbox_dot"] == "critical"
     assert http.delete(f"{BASE}/feeds/{feed['id']}").json() == {"ok": True, "deleted": feed["id"]}
     gone = http.delete(f"{BASE}/feeds/{feed['id']}")
     assert gone.status_code == 410 and gone.json()["code"] == "gone"
