@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import core
+from . import core, self_update
 
 logger = core.logger
 router = core.router
@@ -97,9 +97,10 @@ def _refusal(exc: _Refused) -> JSONResponse:
                         status_code=exc.status, headers=NO_STORE)
 
 
-async def _route(action: Callable[[Any], Any], route: str, *, mailbox: bool = False) -> Any:
+async def _route(request: Request, action: Callable[[Any], Any], route: str, *, mailbox: bool = False) -> Any:
     """Runs ``action(loop)`` off the event loop, behind the limit. A records
     refusal answers with its code; a mailbox that didn't answer, 502."""
+    self_update._owner_only(request, "Guest access")
     records = _module("guest_records")
     # Network failures are OSErrors too (URLError, timeouts, resets): the mailbox's, unlike a local file's.
     mailbox_errors = (_module("room_mailbox").MailboxError, _module("guest_lane").GuestLaneError,
@@ -223,23 +224,23 @@ async def post_guest_invite(request: Request, response: Response) -> Any:
         return checked
     name, mode, bots, revision, guest_id, owner = checked
     handlers = _module("guest_handlers")
-    return await _route(lambda loop: handlers.invite_link(loop.root, name, mode, bots, guest_id=guest_id,
+    return await _route(request, lambda loop: handlers.invite_link(loop.root, name, mode, bots, guest_id=guest_id,
                                                           owner=owner, grant_revision=revision, loop=loop), "invite", mailbox=True)
 
 
 @router.get("/guests")
-async def get_guests(response: Response) -> Any:
+async def get_guests(request: Request, response: Response) -> Any:
     """Every guest with their devices, usage today and this month (turns, and
     tokens where Hermes reported them), Always allows and whether they're
     revoked (a revoke still finishing), and ``private_sessions``: the
     Private guest chats the owner's chat lists leave out."""
     response.headers["Cache-Control"] = "no-store"
     handlers = _module("guest_handlers")
-    return await _route(lambda loop: handlers.owner_view(loop.records, loop.ledger), "list")
+    return await _route(request, lambda loop: handlers.owner_view(loop.records, loop.ledger), "list")
 
 
 @router.get("/guests/chat-authors")
-async def get_guest_chat_authors(response: Response, ids: str = "") -> Any:
+async def get_guest_chat_authors(request: Request, response: Response, ids: str = "") -> Any:
     """``{chat id: {guest, name}}`` for the Shared chats among ``ids`` (comma
     separated) that a guest started, so the owner's chat shows who."""
     response.headers["Cache-Control"] = "no-store"
@@ -254,7 +255,7 @@ async def get_guest_chat_authors(response: Response, ids: str = "") -> Any:
     if isinstance(checked, JSONResponse):
         return checked
     handlers = _module("guest_handlers")
-    return await _route(lambda loop: handlers.chat_authors(loop.records, loop.ledger, checked), "chat-authors")
+    return await _route(request, lambda loop: handlers.chat_authors(loop.records, loop.ledger, checked), "chat-authors")
 
 
 @router.patch("/guests/{guest_id}")
@@ -312,11 +313,12 @@ async def patch_guest(guest_id: str, request: Request, response: Response) -> An
         guest = loop.records.update(guest_id, **checked, vet_bots=vet_additions)
         return {"ok": True, "guest": handlers.guest_row(guest, loop.ledger)}
 
-    return await _route(change, "change")
+    return await _route(request, change, "change")
 
 
 @router.delete("/guests/{guest_id}/allowed")
-async def delete_guest_allowed(guest_id: str, response: Response, bot: str = "", pattern: str = "") -> Any:
+async def delete_guest_allowed(guest_id: str, request: Request, response: Response, bot: str = "",
+                               pattern: str = "") -> Any:
     """Clears one of a guest's Always allows on one bot: the next such
     approval asks them again."""
     response.headers["Cache-Control"] = "no-store"
@@ -336,11 +338,11 @@ async def delete_guest_allowed(guest_id: str, response: Response, bot: str = "",
         loop.ledger.disallow(guest_id, bot, pattern)
         return {"ok": True, "guest": handlers.guest_row(_guest(loop, guest_id), loop.ledger)}
 
-    return await _route(clear, "allowed")
+    return await _route(request, clear, "allowed")
 
 
 @router.delete("/guests/{guest_id}")
-async def delete_guest(guest_id: str, response: Response, delete_chats: str = "0") -> Any:
+async def delete_guest(guest_id: str, request: Request, response: Response, delete_chats: str = "0") -> Any:
     """Revokes a guest on every device at once: their running turns stop,
     each device is told, and they're forgotten. ``delete_chats=1`` also
     deletes their Private chats; otherwise those stay, still Private. A
@@ -364,11 +366,11 @@ async def delete_guest(guest_id: str, response: Response, delete_chats: str = "0
         handlers.revoke(loop.root, guest_id, delete_chats=checked, loop=loop)
         return {"ok": True}
 
-    return await _route(revoke, "revoke", mailbox=True)
+    return await _route(request, revoke, "revoke", mailbox=True)
 
 
 @router.delete("/guests/{guest_id}/devices/{device_id}")
-async def delete_guest_device(guest_id: str, device_id: str, response: Response) -> Any:
+async def delete_guest_device(guest_id: str, device_id: str, request: Request, response: Response) -> Any:
     """Ends one of a guest's devices; the guest and their other devices
     stay. The ledger doesn't say which device a turn streams to, so every
     running turn of the guest's stops, on their other devices too."""
@@ -388,7 +390,7 @@ async def delete_guest_device(guest_id: str, device_id: str, response: Response)
         handlers.remove_device(loop.root, guest_id, device_id, loop=loop)
         return {"ok": True}
 
-    return await _route(remove, "device", mailbox=True)
+    return await _route(request, remove, "device", mailbox=True)
 
 
 _start_guest_loop()

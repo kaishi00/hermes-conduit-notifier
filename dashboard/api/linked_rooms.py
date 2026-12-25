@@ -280,10 +280,12 @@ def room_links(action: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
     return answer
 
 
-async def _room_links_route(action: Callable[[Any], Dict[str, Any]], route: str, *, mailbox: bool = False) -> Any:
+async def _room_links_route(request: Request, action: Callable[[Any], Dict[str, Any]], route: str, *,
+                            mailbox: bool = False) -> Any:
     """``mailbox``: the action waits on the rooms mailbox, so it runs in the
     links pool, for up to ROOM_LINKS_TIMEOUT_S. Its slot of the limit is
     taken first, so one waiting there for a thread counts too."""
+    self_update._owner_only(request, "Linked Rooms")
     try:
         if mailbox:
             await core._run_scoped(None, lambda: _room_links_limiter.acquire(core._limiter_key(None)))
@@ -314,12 +316,12 @@ def _room_links_body(body: Any, expected: str) -> Dict[str, Any]:
 
 
 @router.get("/rooms/identity")
-async def get_room_identity(response: Response) -> Any:
+async def get_room_identity(request: Request, response: Response) -> Any:
     """This installation's four fingerprint words, for two people to compare
     in person: ``words`` is null until its first invite or accept makes its
     keys, and ``crypto`` false on a Hermes without the cryptography package."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_links_route(lambda links: links.words(), "identity")
+    return await _room_links_route(request, lambda links: links.words(), "identity")
 
 
 @router.post("/rooms/links/invites")
@@ -329,7 +331,7 @@ async def post_room_link_invite(request: Request, response: Response) -> Any:
     24 hours."""
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES), '{"name": ...}')
-    return await _room_links_route(lambda links: links.invite(body.get("name")), "invite", mailbox=True)
+    return await _room_links_route(request, lambda links: links.invite(body.get("name")), "invite", mailbox=True)
 
 
 @router.post("/rooms/links/preview")
@@ -338,7 +340,7 @@ async def post_room_link_preview(request: Request, response: Response) -> Any:
     it's this Hermes' own, and the Link this Hermes already has with them."""
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES), '{"url": ...}')
-    return await _room_links_route(lambda links: links.preview(body.get("url")), "preview")
+    return await _room_links_route(request, lambda links: links.preview(body.get("url")), "preview")
 
 
 @router.post("/rooms/links")
@@ -348,23 +350,23 @@ async def post_room_link(request: Request, response: Response) -> Any:
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES),
                             '{"url": ..., "name": ...}')
-    return await _room_links_route(lambda links: links.accept(body.get("url"), body.get("name")), "accept",
+    return await _room_links_route(request, lambda links: links.accept(body.get("url"), body.get("name")), "accept",
                                    mailbox=True)
 
 
 @router.get("/rooms/links")
-async def get_room_links(response: Response) -> Any:
+async def get_room_links(request: Request, response: Response) -> Any:
     """The Links, the invites still waiting, and the mailbox: ``reading`` is
     false while nothing on this Hermes reads it."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_links_route(lambda links: links.view(), "list")
+    return await _room_links_route(request, lambda links: links.view(), "list")
 
 
 @router.delete("/rooms/links")
-async def delete_room_link(response: Response, link_id: Optional[str] = None) -> Any:
+async def delete_room_link(request: Request, response: Response, link_id: Optional[str] = None) -> Any:
     """Unlinks; the other side's Hermes drops the Link when it reads why."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_links_route(lambda links: links.remove(link_id), "unlink", mailbox=True)
+    return await _room_links_route(request, lambda links: links.remove(link_id), "unlink", mailbox=True)
 
 
 @router.put("/rooms/links/own")
@@ -387,7 +389,7 @@ async def put_room_link_own(request: Request, response: Response) -> Any:
                 "not_found", "This Hermes has no such Link", 404)
         return {"link": shown}
 
-    return await _room_links_route(mark, "own", mailbox=True)
+    return await _room_links_route(request, mark, "own", mailbox=True)
 
 
 # Your own Hermes among a room's Hermes peers (room_own_peers.py, notifier#1644): marked
@@ -403,7 +405,8 @@ def _own_peers(action: Callable[[Any, Path], Dict[str, Any]]) -> Dict[str, Any]:
         raise core.TokenError(exc.status, exc.message, exc.code)
 
 
-async def _own_peers_route(action: Callable[[Any, Path], Dict[str, Any]], route: str) -> Any:
+async def _own_peers_route(request: Request, action: Callable[[Any, Path], Dict[str, Any]], route: str) -> Any:
+    self_update._owner_only(request, "Linked Rooms")
     try:
         answer = await core._run_scoped(None, core._limited(_room_links_limiter, None, lambda: _own_peers(action)))
         return {"ok": True, **answer}
@@ -417,12 +420,12 @@ async def _own_peers_route(action: Callable[[Any, Path], Dict[str, Any]], route:
 
 
 @router.get("/rooms/own-peers")
-async def get_room_own_peers(response: Response) -> Any:
+async def get_room_own_peers(request: Request, response: Response) -> Any:
     """The Hermes peers in the rooms this Hermes hosts (``peers``: each
     ``{peer_id, handles, rooms: [{room_id, name}], own}``), and the ones
     marked as yours that no room names now."""
     response.headers["Cache-Control"] = "no-store"
-    return await _own_peers_route(lambda module, home: module.listed(home), "own_peers")
+    return await _own_peers_route(request, lambda module, home: module.listed(home), "own_peers")
 
 
 @router.put("/rooms/own-peers")
@@ -435,15 +438,15 @@ async def put_room_own_peer(request: Request, response: Response) -> Any:
                             '{"peer_id": ..., "own": true|false}')
     root_of = core._plugin_package_module("room_identity").root_home
     return await _own_peers_route(
-        lambda module, home: {"peer": module.set_own(root_of(home), body.get("peer_id"), body.get("own"))},
+        request, lambda module, home: {"peer": module.set_own(root_of(home), body.get("peer_id"), body.get("own"))},
         "own_peer")
 
 
 @router.delete("/rooms/links/invites")
-async def delete_room_link_invite(response: Response, invite_id: Optional[str] = None) -> Any:
+async def delete_room_link_invite(request: Request, response: Response, invite_id: Optional[str] = None) -> Any:
     """Takes an invite back before it's used."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_links_route(lambda links: links.cancel(invite_id), "cancel", mailbox=True)
+    return await _room_links_route(request, lambda links: links.cancel(invite_id), "cancel", mailbox=True)
 
 
 # Rooms with people you've linked (room_invites.py): the home's drafts,
@@ -485,10 +488,11 @@ def room_invites(action: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
     return answer
 
 
-async def _room_invites_route(profile: Optional[str], action: Callable[[Any], Dict[str, Any]], route: str, *,
-                              mailbox: bool = False) -> Any:
+async def _room_invites_route(request: Request, profile: Optional[str], action: Callable[[Any], Dict[str, Any]],
+                              route: str, *, mailbox: bool = False) -> Any:
     """``mailbox``: the action sends over the Links, so it runs in the links
     pool, for up to ROOM_LINKS_TIMEOUT_S, as the links routes that do."""
+    self_update._owner_only(request, "Linked Rooms")
     try:
         if mailbox:
             await core._run_scoped(profile, lambda: _room_invites_limiter.acquire(core._limiter_key(None)))
@@ -547,28 +551,28 @@ async def post_room_draft(request: Request, response: Response, profile: Optiona
     except HTTPException as exc:
         exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
         raise
-    return await _room_invites_route(profile, lambda rooms: {"draft": rooms.draft(
+    return await _room_invites_route(request, profile, lambda rooms: {"draft": rooms.draft(
         body.get("name"), body.get("agents"), body.get("links"), where=where, bring=body.get("bring"))},
         "draft", mailbox=True)
 
 
 @router.get("/rooms/own-bots")
-async def get_room_own_bots(response: Response) -> Any:
+async def get_room_own_bots(request: Request, response: Response) -> Any:
     """The bots of your own other Hermes, by Link (room_own_bots): each own
     Link's name, the bots its Hermes last said it has (each ``{profile,
     handle, display_name, ready}``) and whether a draft may bring them
     (``brings``), so New Group Chat lists them beside yours."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_invites_route(None, lambda rooms: rooms.own_bots.theirs(), "own_bots")
+    return await _room_invites_route(request, None, lambda rooms: rooms.own_bots.theirs(), "own_bots")
 
 
 @router.get("/rooms/drafts")
-async def get_room_drafts(response: Response) -> Any:
+async def get_room_drafts(request: Request, response: Response) -> Any:
     """The rooms this Hermes hosts with people you've linked, newest first:
     waiting for answers, started or ended, each with who's invited and how
     they answered; ``starts`` says whether this Hermes can start them."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_invites_route(None, lambda rooms: rooms.drafts(), "drafts")
+    return await _room_invites_route(request, None, lambda rooms: rooms.drafts(), "drafts")
 
 
 @router.post("/rooms/drafts/start")
@@ -577,26 +581,26 @@ async def post_room_draft_start(request: Request, response: Response) -> Any:
     told it started without them."""
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES), '{"room_id": ...}')
-    return await _room_invites_route(None, lambda rooms: {"draft": rooms.start(body.get("room_id"))}, "start")
+    return await _room_invites_route(request, None, lambda rooms: {"draft": rooms.start(body.get("room_id"))}, "start")
 
 
 @router.delete("/rooms/drafts")
-async def delete_room_draft(response: Response, room_id: Optional[str] = None) -> Any:
+async def delete_room_draft(request: Request, response: Response, room_id: Optional[str] = None) -> Any:
     """Takes back a room still waiting for answers: everyone invited who
     hasn't declined is told, and their Hermes undoes their joins."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_invites_route(None, lambda rooms: {"draft": rooms.withdraw(room_id)}, "withdraw",
+    return await _room_invites_route(request, None, lambda rooms: {"draft": rooms.withdraw(room_id)}, "withdraw",
                                      mailbox=True)
 
 
 @router.get("/rooms/invites")
-async def get_room_invites(response: Response) -> Any:
+async def get_room_invites(request: Request, response: Response) -> Any:
     """The join card: each room this Hermes was invited to over a Link,
     newest first, with who it's from, the other people and agents in it,
     and each of your profiles' choices for it, from your last room with the
     same people or the defaults."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_invites_route(None, lambda rooms: {"invites": rooms.invites()}, "invites")
+    return await _room_invites_route(request, None, lambda rooms: {"invites": rooms.invites()}, "invites")
 
 
 @router.post("/rooms/invites/answer")
@@ -608,7 +612,7 @@ async def post_room_invite_answer(request: Request, response: Response) -> Any:
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_INVITES_MAX_BODY_BYTES),
                             '{"link": ..., "room_id": ..., "agents": [...]}')
-    return await _room_invites_route(None, lambda rooms: {"invite": rooms.answer(
+    return await _room_invites_route(request, None, lambda rooms: {"invite": rooms.answer(
         body.get("link"), body.get("room_id"), body.get("agents"), body.get("just_me", False))}, "answer",
         mailbox=True)
 
@@ -622,7 +626,7 @@ async def post_room_invite_remove(request: Request, response: Response) -> Any:
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES),
                             '{"link": ..., "room_id": ...}')
-    return await _room_invites_route(None, lambda rooms: {"invite": rooms.remove_invite(
+    return await _room_invites_route(request, None, lambda rooms: {"invite": rooms.remove_invite(
         body.get("link"), body.get("room_id"))}, "remove")
 
 
@@ -636,7 +640,7 @@ async def post_room_leave(request: Request, response: Response) -> Any:
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES),
                             '{"link": ..., "room_id": ..., "agents": [...] | null}')
-    return await _room_invites_route(None, lambda rooms: {"invite": rooms.leave(
+    return await _room_invites_route(request, None, lambda rooms: {"invite": rooms.leave(
         body.get("link"), body.get("room_id"), body.get("agents"))}, "leave", mailbox=True)
 
 
@@ -648,17 +652,17 @@ async def post_room_draft_remove(request: Request, response: Response) -> Any:
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES),
                             '{"room_id": ..., "member": ...}')
-    return await _room_invites_route(None, lambda rooms: {"draft": rooms.remove(
+    return await _room_invites_route(request, None, lambda rooms: {"draft": rooms.remove(
         body.get("room_id"), body.get("member"))}, "remove", mailbox=True)
 
 
 @router.get("/rooms/people")
-async def get_room_people(response: Response, room_id: Optional[str] = None) -> Any:
+async def get_room_people(request: Request, response: Response, room_id: Optional[str] = None) -> Any:
     """Who's who in a started room over Links that this Hermes hosts or has
     agents in: ``home``, the host's owner as your Link names them (null when
     it's yours), and each member with its owner's name (null for yours)."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_invites_route(None, lambda rooms: _room_people(rooms, room_id), "people")
+    return await _room_invites_route(request, None, lambda rooms: _room_people(rooms, room_id), "people")
 
 
 # How your bots and you look in rooms over Links (room_looks.py): Conduit
@@ -678,11 +682,11 @@ async def put_room_looks(request: Request, response: Response) -> Any:
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, ROOM_LOOKS_MAX_BODY_BYTES)
     looks = core._plugin_package_module("room_looks")
-    return await _room_invites_route(None, lambda rooms: {"looks": looks.put_own(rooms.root, body)}, "looks")
+    return await _room_invites_route(request, None, lambda rooms: {"looks": looks.put_own(rooms.root, body)}, "looks")
 
 
 @router.get("/rooms/looks")
-async def get_room_looks(response: Response, room_id: Optional[str] = None) -> Any:
+async def get_room_looks(request: Request, response: Response, room_id: Optional[str] = None) -> Any:
     """How a room over Links looks: ``members``, member id to ``{picture,
     color}`` for other people's agents; ``people``, each other person but
     the host as ``{name, poster, look}``; and ``home``, the host's look
@@ -692,8 +696,8 @@ async def get_room_looks(response: Response, room_id: Optional[str] = None) -> A
     response.headers["Cache-Control"] = "no-store"
     looks = core._plugin_package_module("room_looks")
     if room_id is None:
-        return await _room_invites_route(None, lambda rooms: looks.you(rooms.root), "your look")
-    return await _room_invites_route(None, lambda rooms: looks.shown(rooms.root, room_id), "room looks")
+        return await _room_invites_route(request, None, lambda rooms: looks.you(rooms.root), "your look")
+    return await _room_invites_route(request, None, lambda rooms: looks.shown(rooms.root, room_id), "room looks")
 
 
 # Which replies in a room push (room_pushes.py): every agent's, or only its
@@ -711,10 +715,12 @@ def room_pushes(room_id: Any, lead_only: Any = None) -> Dict[str, Any]:
 
 
 @router.get("/rooms/pushes")
-async def get_room_pushes(response: Response, room_id: Optional[str] = None) -> Dict[str, Any]:
+async def get_room_pushes(request: Request, response: Response,
+                          room_id: Optional[str] = None) -> Dict[str, Any]:
     """``lead_only``: whether only the lead's replies in the room push, while a
     lead picks who answers there (capability room-lead-pushes)."""
     response.headers["Cache-Control"] = "no-store"
+    self_update._owner_only(request, "Linked Rooms")
     return await _room_choices_route(None, lambda: room_pushes(room_id), route="room pushes")
 
 
@@ -722,6 +728,7 @@ async def get_room_pushes(response: Response, room_id: Optional[str] = None) -> 
 async def put_room_pushes(request: Request, response: Response) -> Dict[str, Any]:
     """Sets ``lead_only`` for one room: ``{"room_id": ..., "lead_only": true}``."""
     response.headers["Cache-Control"] = "no-store"
+    self_update._owner_only(request, "Linked Rooms")
     body = await core._read_json_body(request, ROOM_CHOICES_MAX_BODY_BYTES)
     if not isinstance(body, dict) or not isinstance(body.get("lead_only"), bool):
         raise HTTPException(status_code=400, headers={"Cache-Control": "no-store"},
@@ -758,7 +765,8 @@ def room_approvals(action: Callable[[Any], Dict[str, Any]]) -> Dict[str, Any]:
         raise core.TokenError(exc.status, str(exc), exc.code)
 
 
-async def _room_approvals_route(action: Callable[[Any], Dict[str, Any]], route: str) -> Any:
+async def _room_approvals_route(request: Request, action: Callable[[Any], Dict[str, Any]], route: str) -> Any:
+    self_update._owner_only(request, "Linked Rooms")
     try:
         answer = await asyncio.wait_for(
             core._run_scoped(None, core._limited(_room_approvals_limiter, None, lambda: room_approvals(action)),
@@ -781,13 +789,13 @@ async def _room_approvals_route(action: Callable[[Any], Dict[str, Any]], route: 
 
 
 @router.get("/rooms/approvals")
-async def get_room_approvals(response: Response) -> Any:
+async def get_room_approvals(request: Request, response: Response) -> Any:
     """Each approval your agents' turns wait for in rooms other people
     host, the oldest turn's first: its ``run_id`` and ``request_id``, the
     room, who hosts it, the agent by its handle there, what it asks
     (``description``, ``command``) and the ``choices``, once or deny."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_approvals_route(lambda approvals: {"approvals": approvals.waiting()}, "approvals")
+    return await _room_approvals_route(request, lambda approvals: {"approvals": approvals.waiting()}, "approvals")
 
 
 @router.post("/rooms/approvals/answer")
@@ -797,7 +805,7 @@ async def post_room_approval_answer(request: Request, response: Response) -> Any
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_LINKS_MAX_BODY_BYTES),
                             '{"run_id": ..., "request_id": ..., "choice": "once" | "deny"}')
-    return await _room_approvals_route(lambda approvals: {"approval": approvals.answer(
+    return await _room_approvals_route(request, lambda approvals: {"approval": approvals.answer(
         body.get("run_id"), body.get("request_id"), body.get("choice"))}, "approval answer")
 
 
@@ -818,7 +826,8 @@ def room_copies(action: Callable[[Any, Path], Dict[str, Any]]) -> Dict[str, Any]
         raise core.TokenError(exc.status, str(exc), exc.code)
 
 
-async def _room_copies_route(action: Callable[[Any, Path], Dict[str, Any]], route: str) -> Any:
+async def _room_copies_route(request: Request, action: Callable[[Any, Path], Dict[str, Any]], route: str) -> Any:
+    self_update._owner_only(request, "Linked Rooms")
     try:
         answer = await core._run_scoped(None, core._limited(_room_invites_limiter, None, lambda: room_copies(action)))
         return {"ok": True, **answer}
@@ -834,36 +843,37 @@ async def _room_copies_route(action: Callable[[Any, Path], Dict[str, Any]], rout
 
 
 @router.get("/rooms/copies")
-async def get_room_copies(response: Response) -> Any:
+async def get_room_copies(request: Request, response: Response) -> Any:
     """Each room hosted elsewhere this Hermes keeps a copy of, the one that
     changed last first: its name, who hosts it and over which ``link``, the
     members with their owners, your agents in it (``yours``), whether it goes
     on (``status``, ``reason``), what it's doing (``state``: ``ended``,
     ``working``, ``activity``, ``routes``) and the seqs the copy holds."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_copies_route(lambda module, root: {"copies": module.copies(root)}, "copies")
+    return await _room_copies_route(request, lambda module, root: {"copies": module.copies(root)}, "copies")
 
 
 @router.get("/rooms/copies/log")
-async def get_room_copy_log(response: Response, room_id: Optional[str] = None, since_seq: int = 0,
+async def get_room_copy_log(request: Request, response: Response, room_id: Optional[str] = None, since_seq: int = 0,
                             limit: int = 100) -> Any:
     """A copy's events after ``since_seq``, as groups.log pages a room this
     Hermes hosts: ``events``, ``cursor``, ``latest_seq`` (what the copy
     holds), ``has_more`` and the room's ``authority``."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_copies_route(lambda module, root: module.log(root, room_id, since_seq=since_seq, limit=limit),
+    return await _room_copies_route(request,
+                                    lambda module, root: module.log(root, room_id, since_seq=since_seq, limit=limit),
                                     "copy log")
 
 
 @router.delete("/rooms/copies")
-async def delete_room_copy(response: Response, room_id: Optional[str] = None) -> Any:
+async def delete_room_copy(request: Request, response: Response, room_id: Optional[str] = None) -> Any:
     """Forgets this Hermes' copy of a room other people host, once your agents
     are out of it; a page its home sends later starts it again. Refused while
     an agent of yours is still in it (``still_in``, 409), for a room this
     Hermes hosts (``hosted``, 409) and when the copies can't be read
     (``unreadable``, 503)."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_copies_route(lambda module, root: module.forget(root, room_id), "forget copy")
+    return await _room_copies_route(request, lambda module, root: module.forget(root, room_id), "forget copy")
 
 
 # Posts in rooms other people host (room_posts.py): Conduit posts to its own
@@ -884,18 +894,18 @@ async def post_room_copy_message(request: Request, response: Response) -> Any:
     response.headers["Cache-Control"] = "no-store"
     body = _room_links_body(await core._read_json_body(request, ROOM_POSTS_MAX_BODY_BYTES),
                             '{"room_id": ..., "event_id": ..., "text": ...}')
-    return await _room_invites_route(None, lambda rooms: {"message": rooms.posts.post(
+    return await _room_invites_route(request, None, lambda rooms: {"message": rooms.posts.post(
         body.get("room_id"), body.get("event_id"), body.get("text"))}, "post", mailbox=True)
 
 
 @router.get("/rooms/copies/messages")
-async def get_room_copy_messages(response: Response, room_id: Optional[str] = None) -> Any:
+async def get_room_copy_messages(request: Request, response: Response, room_id: Optional[str] = None) -> Any:
     """What you posted in the room ``room_id`` someone else hosts, oldest
     first: each ``event_id``, ``text`` and ``status`` (sending, posted with
     the room's ``seq``, or refused with its ``error``: ended, not_in,
     too_long, too_many, unavailable, bad_post)."""
     response.headers["Cache-Control"] = "no-store"
-    return await _room_invites_route(None, lambda rooms: {"messages": rooms.posts.listed(room_id)}, "posts")
+    return await _room_invites_route(request, None, lambda rooms: {"messages": rooms.posts.listed(room_id)}, "posts")
 
 
 # Setting this Hermes up for rooms (room_setup.py): the API server, which is
@@ -1020,8 +1030,9 @@ def room_setup(profile: Optional[str], body: Any = _ROOM_SETUP_READ) -> Dict[str
     return answer
 
 
-async def _room_setup_route(profile: Optional[str], run: Callable[[], Dict[str, Any]],
+async def _room_setup_route(request: Request, profile: Optional[str], run: Callable[[], Dict[str, Any]],
                             limiter: "core._MintLimiter") -> Any:
+    self_update._owner_only(request, "Linked Rooms")
     try:
         return {"ok": True, **(await core._run_scoped(profile, core._limited(limiter, None, run)))}
     except core.TokenError as exc:
@@ -1042,7 +1053,7 @@ async def get_room_setup(request: Request, response: Response, profile: Optional
     choices, approvals and the profile's room policy."""
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)
-    return await _room_setup_route(profile, lambda: room_setup(profile), _room_setup_read_limiter)
+    return await _room_setup_route(request, profile, lambda: room_setup(profile), _room_setup_read_limiter)
 
 
 @router.post("/rooms/setup")
@@ -1055,4 +1066,4 @@ async def post_room_setup(request: Request, response: Response, profile: Optiona
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)
     body = await core._read_json_body(request, ROOM_SETUP_MAX_BODY_BYTES)
-    return await _room_setup_route(profile, lambda: room_setup(profile, body), _room_setup_limiter)
+    return await _room_setup_route(request, profile, lambda: room_setup(profile, body), _room_setup_limiter)

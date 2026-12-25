@@ -109,3 +109,25 @@ def test_the_plugin_keeps_a_board_only_for_a_room_it_runs(tmp_path, monkeypatch)
     assert plugin._save_room_board("away", BOARD) is False, "a room another host runs"
     assert plugin._save_room_board("chat", BOARD) is False
     assert [entry["profile"] for entry in kept_boards.RoomBoards(tmp_path).room("room-1")] == ["researcher"]
+
+
+def test_room_boards_and_reviews_answer_the_owner_and_kept_diffs_the_desktop_half_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(api.core, "_calls_home", lambda: tmp_path)
+    monkeypatch.setattr(api.core, "_profile_scope", lambda profile: contextlib.nullcontext())
+    identity = api.core._plugin_package_module("room_identity")
+    monkeypatch.setattr(identity, "root_home", lambda home=None: tmp_path)
+    diff_id = api.core._plugin_package_module("room_boards").KeptDiffs(tmp_path).add({"files": []})
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    http = TestClient(app)
+    owners = (("/boards/rooms", {"room_id": "room-1"}, 200), ("/boards/reviews", {"id": "rv-" + "0" * 16}, 404))
+    for path, params, status in owners:
+        assert http.get(f"{BASE}{path}", params=params).status_code == status, path
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: str(tmp_path / "profiles" / "work"))
+    for path, params, _ in owners:
+        answer = http.get(f"{BASE}{path}", params=params)
+        assert answer.status_code == 403, path
+        assert answer.headers["cache-control"] == "no-store"
+        assert "answers the dashboard's owner only" in answer.json()["detail"]
+    # Hermes Desktop's half (desktop/plugin.js) opens a long diff's files with its own ticket.
+    assert http.get(f"{BASE}/boards/diffs", params={"id": diff_id}).json() == {"diff": {"files": []}}

@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Query, Request, Response
 
-from . import core
+from . import core, self_update
 
 router = core.router
 
@@ -345,6 +345,7 @@ def read_room_boards(room_id: Optional[str]) -> Dict[str, Any]:
 async def get_room_boards(request: Request, response: Response, profile: Optional[str] = None,
                           room_id: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
+    self_update._owner_only(request, "Reading a room's boards")
     profile = await core._conduit_route_profile_no_store(request, profile)
     try:
         return await core._run_scoped(profile, core._limited(_room_boards_limiter, profile,
@@ -432,7 +433,9 @@ async def post_desktop_half_seen(request: Request, response: Response,
 #
 # A diff card too long for conduit_show's answer to carry whole lists its
 # files and names an id (room_boards.KeptDiffs, in the root home); Conduit and
-# the Desktop half read the whole diff here when the user opens a file.
+# the Desktop half read the whole diff here when the user opens a file. The half
+# asks with Hermes Desktop's ticket for one profile, so this isn't the owner's
+# alone: the id is all a reader needs.
 
 _kept_diffs_limiter = core._MintLimiter(240, 60.0, message="Too many diff reads; try again shortly")
 
@@ -493,6 +496,7 @@ async def get_kept_review(request: Request, response: Response, profile: Optiona
                           id: Optional[str] = None,  # noqa: A002 — the query's name
                           round: Optional[str] = None) -> Dict[str, Any]:  # noqa: A002 — the query's name
     response.headers["Cache-Control"] = "no-store"
+    self_update._owner_only(request, "Reading a kept review")
     profile = await core._conduit_route_profile_no_store(request, profile)
     try:
         return await core._run_scoped(profile, core._limited(_kept_reviews_limiter, profile,

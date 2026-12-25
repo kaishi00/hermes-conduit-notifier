@@ -2752,3 +2752,32 @@ def test_routes_mark_a_hermes_peer_as_your_own_on_this_hermes(routes):
     assert refused.status_code == 400 and refused.json()["code"] == "bad_own"
     eric.call("PUT", "/rooms/own-peers", json={"peer_id": "install:mona", "own": False})
     assert eric.call("GET", "/rooms/own-peers").json()["peers"][0]["own"] is False
+
+
+def test_host_wide_links_and_rooms_routes_answer_the_dashboard_owner_only(routes, monkeypatch):
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/work")
+    eric = routes("eric")
+    calls = (
+        ("GET", "/rooms/identity", {}),
+        ("GET", "/rooms/links", {}),
+        ("POST", "/rooms/links/invites", {"json": {"name": "Mona"}}),
+        ("GET", "/rooms/own-peers", {}),
+        ("GET", "/rooms/drafts", {}),
+        ("GET", "/rooms/approvals", {}),
+        ("GET", "/rooms/copies", {}),
+        ("GET", "/rooms/pushes", {}),
+        ("PUT", "/rooms/pushes", {"json": {"room_id": "r1", "lead_only": True}}),
+        ("GET", "/rooms/setup", {}),
+        ("GET", "/links/rules", {}),
+        ("PUT", "/links/rules", {"json": {"link_id": "lnk_1"}}),
+        ("GET", "/links/asks", {}),
+    )
+    for method, path, kwargs in calls:
+        answer = eric.call(method, path, **kwargs)
+        assert answer.status_code == 403, f"{method} {path} returned {answer.status_code}"
+        assert answer.headers["cache-control"] == "no-store"
+        assert "answers the dashboard's owner only" in answer.json()["detail"]
+    # Profile-scoped room choices stay bound to the ticket's own profile.
+    assert eric.call("GET", "/rooms/choices").status_code == 200
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: None)
+    assert eric.call("GET", "/rooms/identity").status_code == 200

@@ -296,8 +296,9 @@ def self_restart(schedule: Callable[[float, Callable[[], None]], Any],
 
 
 @router.post("/self/restart")
-async def post_self_restart(response: Response) -> Dict[str, Any]:
+async def post_self_restart(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
+    _owner_only(request, "Restarting the dashboard")
     loop = asyncio.get_running_loop()
     try:
         # The answer goes out first; the exec follows a moment later.

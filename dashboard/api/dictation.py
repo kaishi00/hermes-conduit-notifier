@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import capabilities, core
+from . import capabilities, core, self_update
 
 router = core.router
 
@@ -69,6 +69,7 @@ def edit_vocabulary(body: Any) -> Dict[str, Any]:
 
 
 async def _route(request: Request, profile: Optional[str], run: Any, limiter: Any = None) -> Dict[str, Any]:
+    self_update._owner_only(request, "The dictation list")
     profile = await core._conduit_route_profile_no_store(request, profile)
     try:
         return {"ok": True, **(await core._run_scoped(profile, core._limited(limiter or _dictation_limiter, profile, run)))}

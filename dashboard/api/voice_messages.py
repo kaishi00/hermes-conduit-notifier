@@ -16,11 +16,12 @@ import stat
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request, Response
 
-from . import chats, core, watch_jobs
+from . import chats, core, watch_jobs, workspace
 
 logger = logging.getLogger(__name__)
 router = core.router
@@ -91,6 +92,32 @@ def _report_surface(message: Dict[str, Any], runtime_id: str, text: str) -> Opti
         logger.debug("Conduit: a voice message's surface wasn't kept (%s)", type(exc).__name__)
         return None
     return named
+
+
+def may_read(path: str) -> bool:
+    """Whether the recording is one Conduit may read on this host: not in a
+    folder of keys, and on an install whose files are kept to one folder, in
+    that folder or among this profile's attachments, where Hermes puts what a
+    chat is sent. Asks nothing of a profile's SSH machine: the recording is
+    read here."""
+    real = os.path.realpath(path)
+    checks = [workspace._workspace_files().default_sensitive]
+    try:
+        from hermes_cli.web_routers.files import _is_sensitive_path
+        checks.append(lambda name: _is_sensitive_path(Path(name)))
+    except ImportError:
+        pass  # an older Hermes: the plugin's own list
+    if any(check(name) for check in checks for name in (path, real)):
+        return False
+    try:
+        kept_to = workspace._managed_boundary()
+        if kept_to is None:
+            return True
+        folders = [kept_to]
+    except workspace._BoundaryUnknown:
+        folders = []  # the limit can't be read: the profile's attachments alone
+    folders.append(os.path.realpath(os.path.join(str(core._calls_home()), "attachments")))
+    return any(real.startswith(folder.rstrip(os.sep) + os.sep) for folder in folders)
 
 
 def duration_label(seconds: float) -> str:
@@ -241,6 +268,8 @@ def accept(body: Any, profile: Optional[str]) -> Dict[str, Any]:
                 raise _bad("path must be the voice message's file on this host")
         except OSError:
             raise core.TokenError(404, "The voice message's file isn't on this host")
+        if not may_read(message["path"]):
+            raise _bad("path must be a voice message this host's files settings let Conduit read")
         if sum(1 for kept in _messages.values() if not kept["outcome"]) >= MAX_WRITING:
             raise core.TokenError(503, "Hermes is still writing out other voice messages; try again shortly")
         _limiter.acquire(core._limiter_key(profile))

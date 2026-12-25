@@ -504,3 +504,21 @@ def test_edits_are_serialized_with_conflicting_per_key_changes(tmp_path):
     assert len(final["corrections"]) == 1
     assert final["corrections"][0]["heard"].casefold() == "term"
     assert final["corrections"][0]["written"] == final["words"][0]
+
+
+def test_dictation_routes_answer_the_dashboard_owner_only(route_home, monkeypatch):
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: "/home/x/.hermes/profiles/work")
+    http = _http()
+    calls = (
+        ("get", f"{BASE}/dictation/vocabulary", {}),
+        ("put", f"{BASE}/dictation/vocabulary", {"json": {"words": ["Kaishi"]}}),
+        ("post", f"{BASE}/dictation/vocabulary/edits", {"json": _edit_body(add_words=["Kaishi"])}),
+        ("post", f"{BASE}/dictation/corrections", {"json": {"heard": "zt", "written": "ZD"}}),
+    )
+    for method, path, kwargs in calls:
+        answer = getattr(http, method)(path, **kwargs)
+        assert answer.status_code == 403, f"{method} {path} returned {answer.status_code}"
+        assert answer.headers["cache-control"] == "no-store"
+        assert answer.json()["detail"] == "The dictation list answers the dashboard's owner only"
+    monkeypatch.setattr(api.core, "_native_ticket_home", lambda request: None)
+    assert http.get(f"{BASE}/dictation/vocabulary").status_code == 200

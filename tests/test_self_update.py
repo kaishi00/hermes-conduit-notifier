@@ -1273,6 +1273,7 @@ def test_the_gateway_work_route_answers_and_restart_now_sets_the_flag(monkeypatc
     monkeypatch.setattr(api.self_update, "_restart_now", api.self_update.threading.Event())
     monkeypatch.setattr(api.self_update, "gateway_work_report",
                         lambda: {"units": [], "count": 0, "draining": False, "restart_timeout_s": None})
+    monkeypatch.setattr(api.self_update, "self_restart", lambda schedule: {"restarting": True})
     app = FastAPI()
     app.include_router(api.router)
     client = TestClient(app)
@@ -1283,6 +1284,7 @@ def test_the_gateway_work_route_answers_and_restart_now_sets_the_flag(monkeypatc
     assert client.post("/self/gateway-work/restart-now").json() == {"ok": True, "forced": False}
     assert api.self_update._restart_now.is_set()
     assert noted == [False]  # before anything is stopped
+    assert client.post("/self/restart").json() == {"ok": True, "restarting": True}
     assert "gateway-work" in api.capabilities.ROUTE_CAPABILITIES
 
 
@@ -1295,6 +1297,7 @@ def test_self_update_and_gateway_work_routes_refuse_a_native_ticket(monkeypatch)
     monkeypatch.setattr(api.self_update, "start_self_update", lambda *a, **k: pytest.fail("should not start update"))
     monkeypatch.setattr(api.self_update, "self_update_status", lambda *a, **k: pytest.fail("should not read update status"))
     monkeypatch.setattr(api.self_update, "force_gateway_restart", lambda: pytest.fail("should not restart gateway"))
+    monkeypatch.setattr(api.self_update, "self_restart", lambda *a, **k: pytest.fail("should not restart dashboard"))
     app = FastAPI()
     app.include_router(api.router)
     client = TestClient(app)
@@ -1302,12 +1305,14 @@ def test_self_update_and_gateway_work_routes_refuse_a_native_ticket(monkeypatch)
         ("get", "/self/gateway-work"),
         ("post", "/self/gateway-work/restart-now"),
         ("post", "/self/gateway-work/restart-now?force=true"),
+        ("post", "/self/restart"),
         ("post", "/self/update"),
         ("get", "/self/update"),
     ):
         answer = getattr(client, method)(path)
         assert answer.status_code == 403, f"{method} {path} returned {answer.status_code}"
         assert answer.headers["cache-control"] == "no-store"
+    assert "Restarting the dashboard answers the dashboard's owner only" in client.post("/self/restart").json()["detail"]
     assert not api.self_update._restart_now.is_set()
 
 
