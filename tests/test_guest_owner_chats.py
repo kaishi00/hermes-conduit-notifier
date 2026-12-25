@@ -162,6 +162,14 @@ def test_an_older_hermes_that_cant_say_holds_every_job_where_a_guest_has_written
     assert _finished(home, "proc_mei1") == _finished(home, "proc_own1") == ("after", "turn-job")
 
 
+def test_a_job_that_cant_be_traced_is_held_however_long_ago_the_guest_wrote(home, asked, marks, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(admissions, "_SENDERS_BACK", 3)
+    _asks(home, "turn-job")
+    for _ in range(5):
+        _asks(home)
+    assert _finished(home, "proc_lost") == ("after", "turn-job")
+
+
 def test_a_message_that_never_ran_changes_nothing_for_what_follows(home, asked):  # noqa: F811
     _asks(home, "turn-said")
     _asks(home, claimed=False)
@@ -495,6 +503,29 @@ def test_a_quiet_run_hears_that_its_reader_has_gone():
         raise turns.GuestTurnError("lost")
     with pytest.raises(turns.GuestTurnError):
         desk._Relay(desk.Desk(TURN, sink), time.monotonic).keepalive()
+
+
+def test_a_quiet_api_run_ends_when_its_reader_has_gone(monkeypatch):
+    def sink(name, data):
+        raise turns.GuestTurnError("lost")
+
+    class Conn:
+        status, lines = 200, [b": keepalive\n", b"\n", b"event: done\n", b"data: {}\n", b"\n"]
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return self
+
+        def readline(self):
+            return self.lines.pop(0)
+
+        def close(self):
+            pass
+    monkeypatch.setattr(turns, "_connection", lambda *args: Conn())
+    relay = desk._Relay(desk.Desk(TURN, sink), time.monotonic)
+    assert turns._stream(relay, "http://x", "k", "/p", {}, time.monotonic() + 5) == "lost"
 
 
 def test_the_rows_of_a_turn_a_compaction_moved_are_read_where_it_went(home, ledger, gateway, monkeypatch):  # noqa: F811
