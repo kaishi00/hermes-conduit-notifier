@@ -371,3 +371,55 @@ def test_a_chat_the_store_doesnt_have_compacts_as_before(carried, chat, session_
 def test_a_store_that_cant_be_read_leaves_the_compaction_as_it_is(carried, chat, tmp_path):
     (tmp_path / "state.db").write_text("not a database")
     assert [row.get("message_uid") for row in _compress(carried, chat, "bot-chat")] == [None, *(f"u{n}" for n in range(1, 8))]
+
+
+# Words added to a running turn. Without its kind Hermes draws the wrapper itself, the user's own words inside it.
+def _steered(words):
+    return ("[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output]\n"
+            f"{words}\n[/OUT-OF-BAND USER MESSAGE]")
+
+
+STEERS = {
+    "the user's": (_steered("go left"), True),
+    "the user's, quoting a wrapper": (_steered("why does it say this?\n> " + _steered("go left")), True),
+    "a bot's": (_steered("Nahida answered A1, the ask Furina sent Nahida for this work.\n«Done.»"), True),
+    "the turn's prompt": ("build it", False),
+    "the prompt and a steer": ("build it\n\n" + _steered("go left"), False),
+    "words after it": (_steered("go left") + "\nand then right", False),
+}
+
+
+@pytest.mark.parametrize("case", STEERS)
+@pytest.mark.parametrize("how", ["engine", "store", "repair"])
+def test_a_steer_row_keeps_its_kind_only_when_it_is_all_wrapper(carried, tmp_path, monkeypatch, case, how):
+    text, kept = STEERS[case]
+    was = {"role": "user", "content": text, "message_uid": "u1", "display_kind": "steer"}
+    copy = {"role": "user", "content": text, "message_uid": "u1"}
+    typed = {"role": "user", "content": text, "message_uid": "u2"}  # the same words pasted: another message
+    if how == "engine":
+        assert carried.restore([was], [copy, typed]) == int(kept)
+        got = [copy.get("display_kind"), typed.get("display_kind")]
+    else:
+        db = tmp_path / "state.db"
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, active INTEGER, "
+                         "display_kind TEXT, display_metadata TEXT, message_uid TEXT)")
+            conn.executemany("INSERT INTO messages VALUES (?, 'child', 'user', ?, ?, ?, NULL, ?)",
+                             [(1, text, 0, "steer", "u1"), (2, text, 1, None, "u1"), (3, text, 1, None, "u2")])
+        if how == "store":
+            assert carried.restore(carried.stored(db, "child", [copy, typed]), [copy, typed]) == int(kept)
+            got = [copy.get("display_kind"), typed.get("display_kind")]
+        else:
+            assert carried.repair(db) == int(kept) and carried.repair(db) == 0
+            got = [_kinds(db)[2][0], _kinds(db)[3][0]]
+            with sqlite3.connect(db) as conn:
+                assert [row[0] for row in conn.execute("SELECT content FROM messages")] == [text] * 3
+    assert got == ["steer" if kept else None, None]
+
+
+def test_the_repair_runs_again_after_the_one_that_left_steers(carried, tmp_path):
+    home = tmp_path / "raiden"
+    (home / "conduit").mkdir(parents=True)
+    (home / "conduit" / "carried-display-repaired-2").write_text("{}")
+    _store(home / "state.db")
+    assert carried.repair_once(home) == 1 and carried.repair_once(home) is None

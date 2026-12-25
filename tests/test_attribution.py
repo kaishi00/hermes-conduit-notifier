@@ -57,3 +57,41 @@ def test_words_added_to_a_running_turn(runtime,home,on,hermes,case):
     row=work._app_row(on,on.get('W1'));mine,other=row.get('coordinator_rows',[]),row.get('note_rows',[])
     assert not (other if kind=='send' else mine)  # a client of before keeps its cards
     assert mine+other==([dict(row_id=1,kind=kind,bytes=len(text.encode()))] if case in ('send','answer','peer') else [])
+
+
+COLUMNS='id INTEGER PRIMARY KEY,session_id,role,content,display_kind,display_metadata,timestamp,message_uid,active,compacted'
+
+
+@pytest.mark.parametrize('steer',[True,False])
+@pytest.mark.parametrize('case',['condensed','condensed twice','pasted later','pasted before','reworded copy','taken back','other chat'])
+def test_a_condensed_chats_copies_are_one_message(runtime,home,on,hermes,steer,case):
+    """Condensing stores a row again under its uid, without its submission id: once it did, another bot's answer showed as the user's own."""
+    assign(on,hermes);on.outbox_done(on.outbox_add('W1','answer',WORKER,ANSWER),'accepted')
+    req='conduit-plugin-'+'a'*32;text=WRAP%ANSWER if steer else ANSWER;at=time.time()+1
+    kind='steer' if steer else None;md=None if steer else json.dumps(dict(submission_id=req,gateway_input_owner='x'))
+    with sqlite3.connect(runtime.db) as db:
+        db.execute(f'CREATE TABLE messages({COLUMNS})')
+        put=lambda n,uid='u1',body=text,md=None,active=0,compacted=1,chat=WORKER,when=at:db.execute('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?)',(n,chat,'user',body,kind,md,when,uid,active,compacted))
+        db.execute('INSERT INTO session_admissions VALUES(NULL,?,?,?,?,?,?)',(WORKER,'uid:0',req,'terminal','completed',json.dumps(dict(text=ANSWER))))
+        if case=='taken back':put(1,md=md,compacted=0)
+        else:put(1,md=md)
+        if case=='condensed twice':put(2)
+        if case=='reworded copy':put(3,body=text+' And ship it.',active=1,compacted=0)
+        elif case=='other chat':put(3,chat='another',active=1,compacted=0)
+        elif case!='taken back':put(3,active=1,compacted=0)
+        # Their own paste of the same words is another message, whichever came first.
+        if case.startswith('pasted'):
+            put(9 if case=='pasted later' else 0,uid='u2',md=None if steer else json.dumps(dict(submission_id=req[:-1]+'b',gateway_input_owner='x')),active=1,compacted=0,when=at+5)
+    got=[r['row_id'] for r in work._app_row(on,on.get('W1')).get('note_rows',[])]
+    assert got=={'condensed':[3,1],'condensed twice':[3,2,1],'reworded copy':[1],'other chat':[1]}.get(case,[])
+
+
+def test_the_copy_on_screen_comes_before_older_copies(runtime,home,on,hermes,monkeypatch):
+    monkeypatch.setattr(cards,'KEEP',3);assign(on,hermes)
+    at=time.time()+1
+    with sqlite3.connect(runtime.db) as db:
+        db.execute(f'CREATE TABLE messages({COLUMNS})')
+        for n in range(3):
+            text=ANSWER.replace('A7',f'A{n}');on.outbox_done(on.outbox_add('W1','answer',WORKER,text),'accepted')
+            for copy in range(4):db.execute('INSERT INTO messages VALUES(?,?,?,?,?,NULL,?,?,?,?)',(copy*10+n+1,WORKER,'user',WRAP%text,'steer',at,f'u{n}',copy==3,copy!=3))
+    assert [r['row_id'] for r in work._app_row(on,on.get('W1'))['note_rows']]==[33,32,31]

@@ -37,10 +37,14 @@ def rows(store, work):
                and _shape(row['kind'],row['text'])}
         if not kinds:return []
         with closing(sqlite3.connect((store.home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=.2)) as db:
+            has={column[1] for column in db.execute('PRAGMA table_info(messages)')}
+            # Condensing a chat stores its rows again under the same uid, and a copy can come without its metadata. One uid
+            # is one message, however often it's stored; words that were sent or typed again have a uid of their own.
+            uid="NULLIF(message_uid,'')" if 'message_uid' in has else 'NULL'
             hits={}
-            for rowid,text,shown,raw,at in db.execute("""SELECT id,content,display_kind,display_metadata,timestamp FROM messages
+            for rowid,text,shown,raw,at,one in db.execute(f"""SELECT MIN(id),content,display_kind,display_metadata,timestamp,{uid} FROM messages
                     WHERE session_id=? AND role='user' AND (display_kind='steer' OR display_metadata LIKE '%conduit-plugin-%')
-                    ORDER BY id DESC LIMIT 512""",(work.session_id,)):
+                    GROUP BY COALESCE({uid},id) ORDER BY 1 DESC LIMIT 512""",(work.session_id,)):
                 wrapped=_STEER.match(text) if shown=='steer' else None
                 body=(wrapped[1] if wrapped else text).strip()
                 if body not in kinds:continue
@@ -49,15 +53,24 @@ def rows(store, work):
                     meta=json.loads(raw);req=meta.get('submission_id')
                     if not re.fullmatch(r'conduit-plugin-[a-f0-9]{32}',req or '') or not meta.get('gateway_input_owner'):continue
                 # The same words twice: one could be the user's own paste, so neither is claimed.
-                hits[body]=None if body in hits else (rowid,req,at,text if not wrapped else body)
-            result=[]
+                hits[body]=None if body in hits else (rowid,req,at,text if not wrapped else body,one,text)
+            result=[];older=[]
             for body,hit in hits.items():
                 if not hit:continue
-                rowid,req,at,text=hit;row=kinds[body]
+                rowid,req,at,text,one,stored=hit;row=kinds[body]
                 if at<row['created_at']:continue
                 if req:
                     payloads=db.execute("SELECT payload_json FROM session_admissions WHERE target_session_id=? AND request_id=? AND status IN ('started','terminal')",(work.session_id,req)).fetchall()
                     if len(payloads)!=1 or json.loads(payloads[0][0]).get('text')!=text:continue
-                result.append(dict(row_id=rowid,kind=row['kind'],bytes=len(text.encode('utf8'))))
-        return sorted(result,key=lambda x:-x['row_id'])[:KEEP]
+                ids=[rowid]
+                if one:
+                    # The copy Hermes shows first (its live one, else the newest); an app that read the chat before still has another.
+                    ids=[r[0] for r in db.execute("""SELECT id FROM messages WHERE session_id=? AND message_uid=? AND role='user' AND content=?
+                         AND timestamp=? AND (active=1 OR compacted=1) ORDER BY active DESC,id DESC""",(work.session_id,one,stored,at))]
+                    if not ids:continue  # taken back
+                proof=[dict(row_id=n,kind=row['kind'],bytes=len(text.encode('utf8'))) for n in ids]
+                result+=proof[:1];older+=proof[1:]
+        newest=lambda x:-x['row_id']
+        result=sorted(result,key=newest)[:KEEP]
+        return sorted(result+sorted(older,key=newest)[:KEEP-len(result)],key=newest)
     except (ValueError,TypeError,AttributeError,sqlite3.Error,OSError):return []
