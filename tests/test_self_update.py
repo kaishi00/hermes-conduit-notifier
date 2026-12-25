@@ -792,10 +792,11 @@ def test_a_stalled_pull_lets_a_new_update_start(monkeypatch, tmp_path):
     failed job. Once the job reads as stalled, a new one starts, and the old
     thread, should Hermes ever answer it, leaves the new job alone."""
     import threading
-    release, pulls, notified = threading.Event(), [], []
+    release, pulling, pulls, notified = threading.Event(), threading.Event(), [], []
 
     def stuck():
         pulls.append("stuck")
+        pulling.set()
         release.wait(5)
         return {"ok": True}
 
@@ -807,6 +808,7 @@ def test_a_stalled_pull_lets_a_new_update_start(monkeypatch, tmp_path):
     first = api.self_update.start_self_update("coder", lambda *a: None, path=path, steps=(stuck, _restarted),
                                               homes=lambda: [tmp_path], notify=notified.append)
     stalled = api.self_update._self_update_thread
+    assert pulling.wait(5), "a pull can only stall once it began"  # a busy machine can start its thread late
     # Not yet stalled: the same job.
     again = api.self_update.start_self_update("coder", lambda *a: None, path=path, steps=(fresh, _restarted),
                                               homes=lambda: [tmp_path], notify=notified.append)

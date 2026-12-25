@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.343.17 (2026-12-25)
+
+### Fixes
+
+- A finished workstream's card no longer says its bot still has to check it because several background jobs ended close
+  together, or because Hermes restarted while one of its steps ran. A card already stuck on such a step is put right when
+  Hermes starts.
+- A workstream from before the new way of working no longer keeps saying its bot still has to check it after its report. It's
+  reminded to say when it's done, and its bot to put finished work away.
+
 ## 0.343.16 (2026-12-25)
 
 ### Security
