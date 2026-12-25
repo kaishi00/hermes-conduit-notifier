@@ -2191,6 +2191,12 @@ and every bot's own setting too:
   last day. If a message arrives mid-turn, the user's correction stays theirs.
   This applies to `sync_turn`, not to plugins saving the prompt at turn start
   or reading the whole session separately.
+- What Conduit puts in a workstream's own chat (its brief, what the bot passes
+  on, another bot's answer) reaches memory providers with Conduit as the author
+  too, and is left out of the user's messages in the history they're handed.
+  What you write there stays yours, also beside such a note, when you paste one
+  whole, or when you reply from the app. Your words quoted inside a brief stay
+  in it, introduced as yours. Facts a provider already saved aren't changed.
 - A work update stays hidden through the Bot Chat's compactions. A context
   engine that hands back the rows it keeps without their display kind
   (LCM-X 0.30.4) turned every work update it carried into what looked like

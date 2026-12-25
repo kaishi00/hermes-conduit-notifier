@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_work import BOT_CHAT, OTHER_CHAT, hermes, home, on, plugin, work  # noqa: F401
+from test_work import BOT_CHAT, OTHER_CHAT, WORKER, call, hermes, home, on, plugin, start, work  # noqa: F401
 
 memory = plugin.room_memory
 
@@ -185,3 +185,145 @@ def test_a_report_sent_to_the_id_a_compaction_left_is_still_conduits(wake, home,
     monkeypatch.setattr(memory, "compaction_ancestors",
                         lambda session_id, home=None: [BOT_CHAT] if session_id == OTHER_CHAT else [])
     assert sync(home, text, session=OTHER_CHAT)[2]["is_bot"]
+
+
+# What Conduit puts in a workstream's own chat (#1957) ------------------------------
+
+STEER = ("[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once]\n", "\n[/OUT-OF-BAND USER MESSAGE]")
+CONDUIT = {"id": "conduit:work", "name": "Conduit", "is_bot": True}
+OURS = {"submission_id": "conduit-plugin-" + "a" * 32}
+THEIRS = {"submission_id": "app-1"}
+
+
+@pytest.fixture
+def worker(on, hermes):
+    """A workstream started and sent on by the bot, the way both really go out."""
+    assert start()["ok"]
+    brief = hermes.named("prompt.submit")[-1][1]["text"]
+    assert call("work_send", {"ref": "W1", "text": "Check the cache too."})["ok"]
+    note, = [params["text"] for _, params, _ in hermes.calls if "Check the cache too." in str(params.get("text"))]
+    assert note.startswith("Furina, who coordinates this work, passes on:")
+    return SimpleNamespace(brief=brief, note=note)
+
+
+def row(text, kind=None, meta=None, role="user"):
+    return {"role": role, "content": text, **({"display_kind": kind} if kind else {}), **({"display_metadata": meta} if meta else {})}
+
+
+def steer(text):
+    return row(text.join(STEER), "steer")
+
+
+def turn(home, text, *, meta=OURS, before=(), after=(), author=None, session=WORKER, rows=None):
+    rows = [*before, row(text, meta=meta), *after] if rows is None else rows
+    kept = [dict(r) for r in rows]
+    saved = handed(home, "sync_all", rows, session=session, text=text)
+    assert rows == kept  # the chat's own rows stay as they are
+    return saved
+
+
+@pytest.mark.parametrize("text", ["brief", "note"])
+@pytest.mark.parametrize("meta", [OURS, None, {"submission_ids": [OURS["submission_id"]]}])
+def test_a_workstreams_brief_and_follow_up_are_conduits(worker, home, text, meta):
+    text = getattr(worker, text)
+    saved, rows, author = turn(home, text, meta=meta)
+    assert (saved, author) == (text, CONDUIT) and rows[0]["content"] == text
+
+
+def test_every_kind_conduit_sends_a_workstream_is_known(on, home, worker):
+    from test_work_coord import coord
+    ask = dict(ref="A1", asker="Furina", bot="Nahida", text="Both pass.", answer="Both pass.")
+    texts = {"answer": work.ANSWER_INTO_WORK.format(**ask), "screen": work.SCREEN_FREE, "send": work.FOLLOW_UP.format(bot="Furina", text="Go on.")}
+    notes = [("answer", work.NOTE_INTO_WORK.format(**ask)), *texts.items(),
+             *(("continue", text.format(done="")) for text in (work.CONTINUE, work.WAITED))]
+    for kind, text in notes:
+        on.outbox_add("W1", kind, WORKER, text)
+        assert turn(home, text)[2] == CONDUIT, text[:40]
+    on.event_add("W1", "inform", "worker", "The build moved.")
+    assert turn(home, coord.PEER_FACT + "The build moved.")[2] == CONDUIT
+    assert memory.PEER_FACT == coord.PEER_FACT and memory._NOTED.pattern == coord._NOTED.pattern and memory._ATTACHED == coord._ATTACHED
+    assert set(memory.WORKER_KINDS) == set(coord._OURS)
+
+
+def test_what_the_user_writes_in_a_workstream_stays_theirs(on, worker, home):
+    assert turn(home, "Ship it today", meta=THEIRS)[::2] == ("Ship it today", None)
+    # A note of the bot's they pasted, alone or with a question: Hermes kept who sent it.
+    for text in (worker.note, f"{worker.note}\n\nWhy the cache?"):
+        assert turn(home, text, meta=THEIRS)[::2] == (text, None)
+    # Quoted inside a line, changed, or from another chat.
+    for text in (f'Why "{worker.note}"?', worker.note + " And more"):
+        assert turn(home, text, meta=None)[::2] == (text, None)
+    assert turn(home, worker.note, session=OTHER_CHAT)[2] is None
+    # What they typed in the app goes in through the plugin, and is theirs.
+    on.outbox_add("W1", "user_send", WORKER, "Use the blue one")
+    assert turn(home, "Use the blue one")[::2] == ("Use the blue one", None)
+    on.outbox_add("W1", "user_send", WORKER, worker.note)
+    assert turn(home, worker.note)[2] is None
+
+
+def test_a_reply_sent_with_the_brief_it_never_had_keeps_the_reply(worker, home):
+    saved, rows, author = turn(home, f"{worker.brief}\n\nThe user adds, from Conduit:\nStart with Safari")
+    assert saved == rows[0]["content"] == "The user adds, from Conduit:\nStart with Safari" and author is None
+
+
+def test_messages_hermes_ran_as_one_keep_only_the_users(worker, home):
+    ids = {"submission_ids": [OURS["submission_id"], "app-1"]}
+    for text in (f"{worker.note}\n\nSafari first", f"Safari first\n\n{worker.note}"):
+        saved, rows, author = turn(home, text, meta=ids)
+        assert saved == "Safari first" and author is None and [r["content"] for r in rows] == [saved]
+
+
+@pytest.mark.parametrize("added", ["\n\n--- Attached Context ---\n\nfile a.md", "\n\n--- Context Warnings ---\n- a.md not found"])
+def test_what_hermes_adds_to_a_follow_up_is_not_the_users(worker, home, added):
+    assert turn(home, worker.note + added)[2] == CONDUIT
+    assert turn(home, "[System note: Your previous turn was interrupted.]\n\n" + worker.note)[2] == CONDUIT
+
+
+def test_a_follow_up_added_to_a_running_turn(worker, home):
+    # To the user's turn: their words stay theirs, and the note is left out of the transcript.
+    saved, rows, author = turn(home, "Look at Safari", meta=THEIRS, after=[row("On it", role="assistant"), steer(worker.note)])
+    assert (saved, author) == ("Look at Safari", None) and [r["content"] for r in rows] == ["Look at Safari", "On it"]
+    # To the bot's: all Conduit's.
+    assert turn(home, worker.brief, after=[steer(worker.note)])[::2] == (worker.brief, CONDUIT)
+    # To the bot's, with the user's own beside it, in one row or two: only theirs.
+    for after in ([steer(f"{worker.note}\nNo, Firefox")], [steer(f"No, Firefox\n{worker.note}")],
+                  [steer(worker.note), steer("No, Firefox")]):
+        saved, rows, author = turn(home, worker.brief, after=after)
+        assert saved == "No, Firefox".join(STEER) and author is None
+        assert [r["content"] for r in rows] == [saved]
+
+
+def test_a_turn_condensed_on_the_way_is_still_known(worker, home):
+    summary = row("[CONTEXT COMPACTION] What was done so far.")
+    assert turn(home, worker.brief, rows=[summary])[::2] == (worker.brief, CONDUIT)
+    assert turn(home, worker.brief, rows=[])[2] == CONDUIT
+    assert turn(home, worker.brief, rows=[summary, steer("No, Firefox")])[::2] == ("No, Firefox".join(STEER), None)
+    # The user's own pasted note, its row kept in another form.
+    assert turn(home, worker.note, rows=[row(worker.note + " ", meta=THEIRS)])[2] is None
+
+
+@pytest.mark.parametrize("method", ["sync_all", "on_session_end", "on_pre_compress"])
+def test_earlier_briefs_and_follow_ups_stay_out_of_the_history(worker, home, method):
+    rows = [row(worker.brief), row("Found it", role="assistant"), steer(worker.note), row("Cache too", role="assistant"),
+            row(f"{worker.note}\n\nWhy?", meta=THEIRS), row("And Monday?", meta=THEIRS)]
+    found = handed(home, method, rows, session=WORKER)
+    found = found[1] if method == "sync_all" else found
+    assert [r["content"] for r in found] == ["Found it", "Cache too", f"{worker.note}\n\nWhy?", "And Monday?"]
+
+
+def test_a_workstreams_brief_follows_its_chat_through_compactions(worker, home, monkeypatch):
+    monkeypatch.setattr(memory, "compaction_ancestors", lambda session_id, home=None: [WORKER] if session_id == OTHER_CHAT else [])
+    assert turn(home, worker.brief, session=OTHER_CHAT)[2] == CONDUIT
+
+
+def test_an_author_hermes_names_and_an_older_store_are_left_alone(wake, on, worker, home):
+    bot = {"is_bot": True, "name": "Other"}
+    manager = SimpleNamespace()
+    memory._initialize_all(lambda *a, **kw: None)(manager, session_id=WORKER, hermes_home=home)
+    assert memory._sync_all(lambda self, text, reply, *, session_id, messages, turn_author=None: turn_author)(
+        manager, worker.brief, "Noted", session_id=WORKER, messages=[row(worker.brief)], turn_author=bot) == bot
+    report = wake(("work", "- Try Sunday"))
+    with on._db() as con:
+        con.execute("DROP TABLE events")
+    assert turn(home, worker.brief)[2] is None
+    assert sync(home, report)[2] == CONDUIT  # the Bot Chat's own updates don't need it
