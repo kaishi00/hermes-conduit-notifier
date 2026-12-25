@@ -208,6 +208,7 @@ def test_every_capability_names_a_served_route_family():
         "local-live-agent": "/local-live/v1/tools",
         "artifacts": "/artifacts",
         "artifact-video-audio": "/artifacts",
+        "artifact-delete": "/artifacts",
         "artifact-pins": "/artifacts/pins",
         "pages": "/pages",
         "card-pages": "/pages",
