@@ -164,3 +164,55 @@ def test_an_old_message_condensed_again_is_still_seen_beside_a_new_paste(runtime
         for n in range(2,602):put(n,WRAP%f'go on {n}',uid=f'v{n}',at=at)
         put(700,WRAP%ANSWER,at=at);put(701,WRAP%ANSWER,uid='u2',at=at+5)
     assert claimed(on)=={}
+
+
+NOTE2='Herta, who coordinates this work, passes on:\nThen ship it — “today”.'
+
+
+def joined(on):
+    return work._app_row(on,on.get('W1')).get('joined_rows',[])
+
+
+def sent_notes(on,hermes,**texts):
+    assign(on,hermes)
+    for kind,text in texts.values():on.outbox_done(on.outbox_add('W1',kind,WORKER,text),'accepted')
+    return time.time()+1
+
+
+@pytest.mark.parametrize('case',['two notes','three','with their words after','before','between','a plain copy elsewhere','sent alone too','one unknown','quoted inline','twice in it','their words only','taken back','too early'])
+def test_a_row_joined_from_several_says_whose_each_part_is(runtime,home,on,hermes,case):
+    """Hermes joins what's added to a turn at once into one row: two notes showed as one message of the user's."""
+    at=sent_notes(on,hermes,a=('send',NOTE),b=('answer',ANSWER),c=('send',NOTE2))
+    mine='and use the blue one — please';bodies={'two notes':[NOTE,ANSWER],'three':[NOTE,ANSWER,NOTE2],'with their words after':[NOTE,ANSWER,mine],'before':[mine,NOTE],
+        'between':[NOTE,mine,ANSWER],'one unknown':[NOTE,'Herta, who coordinates this work, passes on:\nNever sent.'],'quoted inline':['why "'+NOTE+'"?',mine],
+        'twice in it':[NOTE,NOTE],'their words only':[mine,'thanks']}
+    parts=bodies.get(case,[NOTE,ANSWER]);body='\n'.join(parts)
+    with sqlite3.connect(runtime.db) as db:
+        put=rows_table(db);early=at-3600 if case=='too early' else at
+        put(1,WRAP%body,active=0,compacted=0 if case=='taken back' else 1,at=early)
+        if case!='taken back':put(5,WRAP%body,at=early)
+        if case=='a plain copy elsewhere':put(6,NOTE,None,uid='u2',at=at+5)
+        if case=='sent alone too':put(6,WRAP%ANSWER,uid='u2',at=at+5)
+    kinds={NOTE:'send',NOTE2:'send',ANSWER:'answer'}
+    want=[dict(kind=kinds.get(p,'user'),bytes=len(p.encode())) for p in parts]
+    if case in ('quoted inline','twice in it','their words only','taken back','too early','a plain copy elsewhere','sent alone too'):assert joined(on)==[]
+    else:assert joined(on)==[dict(row_id=n,kind='joined',bytes=len(body.encode()),parts=want) for n in (5,1)]
+    row=work._app_row(on,on.get('W1'))
+    assert not any(r['kind']=='joined' for key in ('coordinator_rows','note_rows') for r in row.get(key,[]))  # an app of before reads only those
+
+
+def test_parts_and_breaks_add_up_to_the_row(runtime,home,on,hermes):
+    at=sent_notes(on,hermes,a=('send',NOTE),b=('answer',ANSWER))
+    with sqlite3.connect(runtime.db) as db:rows_table(db)(1,WRAP%f'first\n\n{NOTE}\n\nlast — ü\n{ANSWER}',at=at)
+    row,=joined(on);assert [p['kind'] for p in row['parts']]==['user','send','user','answer']
+    assert sum(p['bytes'] for p in row['parts'])+len(row['parts'])-1==row['bytes']
+
+
+def test_a_proven_messages_newest_copy_counts_without_its_metadata(runtime,home,on,hermes):
+    """Condensing can store the newest copy bare: by its marked first row alone it fell out of a long chat's scan."""
+    at=answered(on,hermes)
+    with sqlite3.connect(runtime.db) as db:
+        put=rows_table(db);put(1,ANSWER,None,submitted(db),active=0,compacted=1,at=at)
+        for n in range(2,602):put(n,WRAP%f'go on {n}',uid=f'v{n}',at=at)
+        put(700,ANSWER,None,at=at)
+    assert set(claimed(on))=={1,700}

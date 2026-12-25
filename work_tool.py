@@ -9075,7 +9075,9 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
         receipts=work_attribution.rows(store,work)
         # A client that knows only the coordinator's own kinds drops the whole list for another, so those go apart.
         ours=[r for r in receipts if r['kind'] in ('start','send')]
-        others=[r for r in receipts if r['kind'] not in ('start','send')]
+        others=[r for r in receipts if r['kind'] not in ('start','send','joined')]
+        joined=[r for r in receipts if r['kind']=='joined']
+        if joined:row['joined_rows']=joined
         if ours:row['coordinator_rows']=ours
         if others:row['note_rows']=others
     phase=work_prereqs.phase(store,work)
