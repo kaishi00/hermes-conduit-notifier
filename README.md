@@ -1208,6 +1208,26 @@ the top-level fields the subscription's:
 
 The Apple Watch's GPT-Live bridge always uses the subscription.
 
+### GPT-Live on Nous credits (`voice.gpt_live.auth: nous`)
+
+A profile whose `voice.gpt_live.auth` is `nous` — the setting Hermes' own voice
+layer reads for GPT-Live on Nous credits (Hermes Mobile, CLI) — runs every
+Conduit GPT-Live call through Hermes' Nous login instead of a ChatGPT plan or an
+OpenAI API key. The plugin resolves the login with Hermes'
+`speech.voice.live._nous_login` (paid Nous plan: the same entitlement check and
+token refresh Hermes uses) and opens the session on the Nous gateway's
+`POST {origin}/v1/live/sessions`, with the profile's own `model` and `voice`
+(`gpt-live-1.2`, `gleam` unless set). The bearer never leaves the host.
+
+Conduit knows only two billings and drops a call whose answer names another
+`auth`, so the answer echoes the billing Conduit asked for — its ChatGPT-plan
+pick and its API-key pick both run the same Nous route — while the call is
+billed to Nous credits. Both status blocks report the route's readiness and
+`credits: "nous"` says which route it is. Calls share the same per-day cap as
+the API path (`voice.gpt_live.conduit_api_daily_calls`, default 20; `0` turns
+them off). The Apple Watch's GPT-Live bridge asks for the subscription and is
+routed the same way.
+
 ## Grok Live on a SuperGrok subscription
 
 Grok Live is xAI's realtime voice model. Conduit reaches it through a socket on

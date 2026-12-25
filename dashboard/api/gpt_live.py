@@ -131,6 +131,18 @@ GPT_LIVE_API_DAILY_FILE = "gpt-live-api-daily.json"
 GPT_LIVE_API_HOST = "api.openai.com"
 GPT_LIVE_DAY_S = 24 * 60 * 60
 GPT_LIVE_NO_SUBSCRIPTION = "The ChatGPT subscription was not used."
+
+# --- GPT-Live on Nous credits ------------------------------------------------
+# A profile whose voice.gpt_live.auth is "nous" runs GPT-Live on its Nous plan
+# through Hermes' own voice-live login (speech.voice.live._nous_login) and the
+# Nous gateway's POST /v1/live/sessions, the route Hermes Mobile and the CLI
+# use. The bearer never leaves the host. Conduit knows only two billings
+# (subscription, api) and drops a call whose answer names another `auth`, so
+# the answer echoes the billing that was asked for while the call runs on Nous.
+# The switch is the profile's own `auth: nous`: no other profile reaches this.
+GPT_LIVE_NOUS_AUTH = "nous"
+GPT_LIVE_NOUS_NO_CALLS = ("GPT-Live on Nous credits allows no calls for this profile "
+                          "(voice.gpt_live.conduit_api_daily_calls is 0).")
 # Loose on purpose: the public API's id format is unverified and the id is only
 # echoed back to Conduit, never put in a URL or header.
 GPT_LIVE_API_SESSION_ID_MAX = 256
@@ -409,6 +421,39 @@ def _hermes_voice_live() -> Any:
     return voice_live
 
 
+def _gpt_live_uses_nous(live: Dict[str, Any]) -> bool:
+    """True when the profile's ``voice.gpt_live.auth`` is nous (GPT-Live on Nous credits)."""
+    return str(live.get("auth") or "").strip().lower() == GPT_LIVE_NOUS_AUTH
+
+
+def _nous_credentials(read_only: bool = False) -> tuple:
+    """(bearer token, base URL) for GPT-Live on Nous credits, through Hermes'
+    voice-live Nous login; TokenError(503) when this profile cannot use it.
+
+    The login is Hermes' own (``speech.voice.live._nous_login``): the profile's
+    paid Nous account on the ``openai-live`` gateway route, with its entitlement
+    check and token refresh. ``read_only`` (status) never refreshes or fetches.
+    The token is never returned to Conduit or logged."""
+    voice_live = _hermes_voice_live()
+    login = getattr(voice_live, "_nous_login", None) if voice_live is not None else None
+    if not callable(login):
+        raise core.TokenError(503, "This Hermes version has no GPT-Live on Nous credits. " + GPT_LIVE_NO_SUBSCRIPTION)
+    try:
+        logged_in = login(read_only=read_only)
+    except Exception as exc:
+        logger.warning("GPT-Live could not read the Nous login: %s", type(exc).__name__)
+        raise core.TokenError(503, "GPT-Live could not read the Nous login on the Hermes host. "
+                              + GPT_LIVE_NO_SUBSCRIPTION)
+    credential = getattr(logged_in, "credential", None)
+    bearer = str(getattr(credential, "bearer", "") or "").strip()
+    base_url = str(getattr(credential, "base_url", "") or "").strip().rstrip("/")
+    if not bearer or not base_url or any(c in bearer for c in "\r\n"):
+        refusal = str(getattr(logged_in, "refusal", "") or "").strip()
+        raise core.TokenError(503, (refusal or "GPT-Live on Nous credits needs a paid Nous login on the Hermes "
+                                              "host (hermes auth add nous).") + " " + GPT_LIVE_NO_SUBSCRIPTION)
+    return bearer, base_url
+
+
 def _upstream_voice_live() -> Any:
     """Hermes' voice-live module when it carries the subscription exchange, else None."""
     voice_live = _hermes_voice_live()
@@ -541,9 +586,34 @@ def _codex_credentials(refresh_if_expiring: bool = True, read_only: bool = False
     return token, account.strip()
 
 
+def _nous_gpt_live_status(live: Dict[str, Any]) -> Dict[str, Any]:
+    """Status when the profile runs GPT-Live on Nous credits (``voice.gpt_live.auth: nous``).
+
+    Conduit reads the ChatGPT-plan block under ``auth: subscription`` and the
+    API-key path under ``api``; on this profile both run the same Nous route,
+    so both report its readiness and the profile's own model and voice."""
+    model, voice = _gpt_live_api_model_voice(live)
+    status: Dict[str, Any] = {"auth": "subscription", "model": model, "voice": voice, "source": "plugin",
+                              "credits": GPT_LIVE_NOUS_AUTH}
+    api: Dict[str, Any] = {"auth": "api", "model": model, "voice": voice, "enabled": True,
+                           "daily_limit": _gpt_live_api_daily_calls(live)}
+    try:
+        _bearer, base_url = _nous_credentials(read_only=True)
+    except core.TokenError as exc:
+        # A readiness reason, not a call failure: without the "not used" sentence.
+        reason = str(exc).replace(" " + GPT_LIVE_NO_SUBSCRIPTION, "")
+        status["api"] = {**api, "available": False, "reason": reason}
+        return {**status, "available": False, "reason": reason}
+    host = urllib.parse.urlparse(base_url).hostname or ""
+    status["api"] = {**api, "available": True, "reason": None, "host": host}
+    return {**status, "available": True, "reason": None}
+
+
 def gpt_live_status() -> Dict[str, Any]:
     """Credential readiness only; the voice entitlement is checked when a call starts."""
     live = _gpt_live_settings()
+    if _gpt_live_uses_nous(live):
+        return _nous_gpt_live_status(live)
     model, voice = _gpt_live_model_voice(live)
     status: Dict[str, Any] = {"auth": "subscription", "model": model, "voice": voice,
                               "source": "hermes" if _upstream_voice_live() else "plugin"}
@@ -898,7 +968,16 @@ class _GPTLiveAPIAnsweredError(core.TokenError):
 
 
 def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, Any], key: str, base_url: str,
-                           post: Callable[..., tuple], *, briefing_applied: bool, greeting_applied: bool) -> Dict[str, Any]:
+                           post: Callable[..., tuple], *, briefing_applied: bool, greeting_applied: bool,
+                           nous: bool = False) -> Dict[str, Any]:
+    # Words per path: the OpenAI API key's, or this host's Nous credits (same contract, other gateway).
+    path = "GPT-Live on Nous credits" if nous else "GPT-Live on the API key"
+    who = "Nous" if nous else "OpenAI"
+    credential = "Nous login" if nous else "API key"
+    hint = ("check the Hermes host's Nous login (hermes auth add nous)" if nous
+            else "check voice.gpt_live.api_key or OPENAI_API_KEY on the Hermes host")
+    reject_hint = ("check the Nous login and its voice access" if nous
+                   else "check the OpenAI key and its access to GPT-Live")
     config = gpt_live_api_session_config(history, live)
     try:
         status, text, _location = post(f"{base_url}/live/sessions", {"Authorization": f"Bearer {key}"},
@@ -910,18 +989,17 @@ def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, An
             raise core.TokenError(503, "CONDUIT_PUSH_PROXY could not be applied on this Hermes host. "
                                   + GPT_LIVE_NO_SUBSCRIPTION)
         raise (_GPTLiveAPIAnsweredError if isinstance(exc, _GPTLiveAnsweredError) else core.TokenError)(
-            exc.status, "GPT-Live on the API key could not connect, or its answer was invalid. "
-                        + GPT_LIVE_NO_SUBSCRIPTION)
+            exc.status, f"{path} could not connect, or its answer was invalid. " + GPT_LIVE_NO_SUBSCRIPTION)
     if not 200 <= status < 300:
         logger.warning("GPT-Live API session was rejected: HTTP %s", status)
         if status == 401:
-            raise core.TokenError(502, "OpenAI rejected the API key (HTTP 401); check voice.gpt_live.api_key or "
-                                  "OPENAI_API_KEY on the Hermes host. " + GPT_LIVE_NO_SUBSCRIPTION)
+            raise core.TokenError(502, f"{who} rejected the {credential} (HTTP 401); {hint}. "
+                                  + GPT_LIVE_NO_SUBSCRIPTION)
         if status == 429:
-            raise core.TokenError(429, "OpenAI is rate-limiting or out of quota for this API key (HTTP 429); try "
-                                  "again later. " + GPT_LIVE_NO_SUBSCRIPTION)
-        raise core.TokenError(502, f"GPT-Live on the API key was rejected (HTTP {status}); check the OpenAI key "
-                              "and its access to GPT-Live. " + GPT_LIVE_NO_SUBSCRIPTION)
+            raise core.TokenError(429, f"{who} is rate-limiting or out of quota for this {credential} (HTTP 429); "
+                                  "try again later. " + GPT_LIVE_NO_SUBSCRIPTION)
+        raise core.TokenError(502, f"{path} was rejected (HTTP {status}); {reject_hint}. "
+                              + GPT_LIVE_NO_SUBSCRIPTION)
     try:
         answer = json.loads(text)
     except (ValueError, RecursionError):
@@ -942,6 +1020,41 @@ def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, An
     return {"auth": "api", "session": {"id": session_id}, "transport": {"type": "webrtc", "sdp": answer_sdp},
             "source": "plugin", "model": model, "voice": voice,
             "briefing_applied": briefing_applied, "greeting_applied": greeting_applied}
+
+
+def _nous_gpt_live_session(sdp: str, history: Optional[list], settings: Dict[str, Any], limiter_key: Optional[str],
+                           billing: str, post: Callable[..., tuple], *, briefing: Optional[str]) -> Dict[str, Any]:
+    """GPT-Live on this profile's Nous credits: Hermes' voice-live Nous login opens the
+    session on the Nous gateway (POST {base}/live/sessions, Hermes Mobile's route) with the
+    profile's own model and voice, and the answer's ``auth`` echoes the billing Conduit
+    asked for, the only one it accepts. Capped per day like the API path."""
+    daily_limit = _gpt_live_api_daily_calls(settings)
+    if daily_limit == 0:
+        raise core.TokenError(403, GPT_LIVE_NOUS_NO_CALLS + " " + GPT_LIVE_NO_SUBSCRIPTION)
+    bearer, base_url = _nous_credentials()
+    live = {**settings, "auth": GPT_LIVE_NOUS_AUTH}
+    if briefing:
+        # Part of the session's instructions, which this route's model reads before the first word.
+        extra = str(live.get("instructions") or "").strip()
+        live["instructions"] = f"{extra}\n\n{briefing}" if extra else briefing
+    daily_key = limiter_key or ""
+    try:
+        mint = _gpt_live_api_daily.acquire(daily_key, limit=daily_limit)
+    except core.TokenError as exc:
+        if exc.status != 429:
+            raise
+        raise core.TokenError(429, "This profile reached its daily limit of GPT-Live calls on Nous credits "
+                              "(voice.gpt_live.conduit_api_daily_calls). Nothing was billed.")
+    try:
+        result = _api_gpt_live_exchange(sdp, history, live, bearer, base_url, post,
+                                        briefing_applied=bool(briefing), greeting_applied=False, nous=True)
+    except _GPTLiveAPIAnsweredError:
+        # Nous said yes, so a billed session may exist: the slot stays counted.
+        raise
+    except BaseException:
+        _gpt_live_api_daily.release(daily_key, mint)
+        raise
+    return {**result, "auth": billing}
 
 
 def _clean_history(history: Any) -> Optional[list]:
@@ -1241,7 +1354,12 @@ def create_gpt_live_session(
     call_opening = _clean_call_opening(call_opening)
     if limiter_key is not None:
         _gpt_live_limiter.acquire(limiter_key)
-    live = {**_gpt_live_settings(), "auth": billing}
+    settings = _gpt_live_settings()
+    if _gpt_live_uses_nous(settings):
+        # The profile runs GPT-Live on Nous credits: one route, whichever billing Conduit asked for.
+        return _nous_gpt_live_session(sdp, history, settings, limiter_key, billing, post or _post_sdp,
+                                      briefing=briefing)
+    live = {**settings, "auth": billing}
     # Read before the opening policy joins the instructions: only the profile's own words.
     voice_instructions = _voice_instructions_block(live) if billing != "api" else ""
     if voice:
