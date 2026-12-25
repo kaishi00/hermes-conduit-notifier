@@ -111,8 +111,8 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
     feeds = store.feeds()
     if not feeds:
         return {"ok": False, "error": "no_feeds",
-                "note": "This Hermes profile has no Inbox feeds yet. The user adds one in Conduit's Inbox, then "
-                        "points a script or service at its address."}
+                "note": "This Hermes profile has no Inbox feeds yet. The user adds one in Conduit's Inbox, or asks you "
+                        "to (conduit_feed_manage), then points a script or service at its address."}
     if action == "feeds":
         return {"ok": True, "feeds": [_feed(feed) for feed in feeds],
                 "note": "Unread counts are what the user hasn't opened in Conduit. Reading here changes nothing."}

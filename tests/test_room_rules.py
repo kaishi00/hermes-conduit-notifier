@@ -621,7 +621,7 @@ def test_custom_allows_its_tools_but_never_memory_or_delegation(host):
     assert _tool("s-home", "read_file") is None
     assert _blocked(_tool("s-home", "write_file"))
     for tool_name in ("memory", "skill_manage", "delegate_task", "cronjob_manage", "send_message",
-                      "conduit_settings", "conduit_call_watch", "conduit_call_user"):
+                      "conduit_settings", "conduit_feed_manage", "conduit_call_watch", "conduit_call_user"):
         assert _blocked(_tool("s-home", tool_name)), tool_name
     # A choice that names one anyway (a hand-edited file) still can't allow it.
     picked = room_choices.RoomChoices(tools="custom", custom_tools=("memory", "delegate_task", "terminal"))
