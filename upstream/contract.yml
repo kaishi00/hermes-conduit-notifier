@@ -30,7 +30,8 @@ watch_paths:
   - hermes_cli/projects_db*.py
   # workspace_files.SshWorkspace drives an SSH profile's Folder tab through this adapter (normalize, _execute).
   - hermes_cli/ssh_workspace_fs.py
-  # carried_rows.py wraps commit_compaction, loaded by name (persistence/ above covers what the store does with it).
+  # carried_rows.py wraps commit_compaction, loaded by name (persistence/ above covers what the store does with it),
+  # and compacting_shown.py automatic_compaction_status_message.
   - agent/conversation_compression*.py
   # hidden_silence.py wraps the gateway's silence rule (silence_allowed) for hidden turns.
   - gateway/response_filters.py
@@ -824,6 +825,12 @@ notes:
     triggers). Hermes compares each with the stored row inside the commit
     (persistence.sqlite.conversation._store.coverage._resolve_carried_row_ids), so a changed row still goes to the
     archive. upstream/test_carried_rows.py runs Hermes' commit on a real store both ways.
+  a silent engine's compaction, shown: >-
+    Hermes announces an automatic compaction as a status its clients get as kind "compacting", and both apps then
+    show Compressing…. It asks the context engine for the line first, and LCM-X answers none, so a reply that waited
+    minutes on one looked stuck (Eric, 2026-12-26). compacting_shown wraps automatic_compaction_status_message as
+    agent.conversation_compression holds it and gives Hermes' own line then. Hermes' _TELEGRAM_NOISY_STATUS_RE keeps
+    that wording out of messaging chats. upstream/test_compacting_shown.py runs Hermes' announcement.
   a slow resume's trace: >-
     resume_trace wraps gateway.session_controls.AuthorityConnection.resume (the canonical
     session.resume, which the phone sends on every return that needs a new socket; feature map
