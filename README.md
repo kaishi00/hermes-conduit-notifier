@@ -5267,7 +5267,7 @@ Every feed starts without it. You give it or take it back in the feed's
 settings in Conduit (apps that offer the switch), by asking Hermes, or with
 `PATCH /feeds/{id}`; once it's off, the next report is refused. These reports
 follow a script's rules (the same fields, limits, `id` for a retry, 60 a minute
-per feed, and the feed's push setting) and need no token or listener. Hermes'
+per feed beside a script's own 60, and the feed's push setting) and need no token or listener. Hermes'
 `id`s and a script's are kept apart, so neither drops the other's report. Each is marked as Hermes' own: `by` is
 `hermes` in the routes and in `conduit_feeds`, and its text ends with
 "Filed by Hermes", so an app that doesn't know `by` shows it too. The job's

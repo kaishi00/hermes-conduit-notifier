@@ -293,6 +293,50 @@ def test_each_older_store_gains_only_the_columns_it_lacks(store, sent):  # noqa:
         assert (written["inbox_dot"], written["hermes_reports"]) == (dot, False)
 
 
+@pytest.mark.parametrize("how", ["renamed", "moved out of the folder first"])
+def test_a_feed_that_no_longer_matches_the_prompts_words_is_left_alone(store, person, how):  # noqa: F811
+    feed = store.create_feed("Papers", group="Old")
+    meanwhile, asked = (({"name": "Bills"}, {"muted": True}) if how == "renamed" else ({"group": "New"}, {"group": ""}))
+    person.meanwhile = lambda: store.update_feed(feed["id"], meanwhile)
+    assert _run(store, action="update", feed=feed["id"], **asked)["error"] == "changed"
+    after = store.feed(feed["id"])
+    assert (after["muted"], after["group"]) == (False, "Old" if how == "renamed" else "New")
+    person.meanwhile = lambda: store.update_feed(feed["id"], {"pinned": True})  # nothing the prompt says
+    assert _run(store, action="update", feed=feed["id"], **asked)["ok"]
+
+
+def test_a_name_two_feeds_share_is_never_guessed(store, person, sent):  # noqa: F811
+    first = store.create_feed("Papers", group="Work", hermes_reports=True)
+    second = store.create_feed("papers", hermes_reports=True)
+    for call in (dict(action="update", muted=True), dict(action="report", title="One")):
+        assert _run(store, feed="Papers", **call)["error"] == "ambiguous"
+    assert person.asked == [] and store.reports()["reports"] == []
+    assert _run(store, action="update", feed=second["id"], muted=True)["ok"]
+    assert _run(store, action="update", feed=first["id"], muted=True)["ok"]
+    assert person.asked == ["Change the Inbox feed “papers” (in no folder): mute it",
+                            "Change the Inbox feed “Papers” in the folder “Work”: mute it"]
+    assert _run(store, action="report", feed=second["id"], title="One")["ok"]
+    assert [report["feed"] for report in store.reports()["reports"]] == [second["id"]]
+
+
+def test_a_long_name_cut_at_a_space_is_still_the_same_name(store, person):  # noqa: F811
+    name = "x" * (feeds.MAX_NAME_CHARS - 1)
+    store.create_feed(name)
+    assert _run(store, action="create", name=name + " and more")["error"] == "exists"
+    assert person.asked == []
+
+
+@pytest.mark.parametrize("ids", [True, False])
+def test_the_minutes_limit_holds_on_a_feed_that_keeps_few_reports(store, sent, ids):  # noqa: F811
+    feed = store.create_feed("Papers", hermes_reports=True)
+    store.update_feed(feed["id"], {"keep_reports": 10})
+    answers = [_run(store, action="report", feed="Papers", title=str(n), **({"id": f"n:{n}"} if ids else {}))
+               for n in range(feeds.REPORTS_A_MINUTE + 1)]
+    assert all(answer["ok"] for answer in answers[:-1]) and answers[-1]["error"] == "rate_limited"
+    assert store.feed(feed["id"])["reports"] == 10
+    assert store.post(feed["id"], feeds.parse_report(b'{"title": "Script"}'))["id"]  # a script's own limit is apart
+
+
 def test_a_feed_takes_a_minutes_reports_from_hermes_as_from_a_script(store, sent):  # noqa: F811
     store.create_feed("Papers", hermes_reports=True)
     answers = [_run(store, action="report", feed="Papers", title=str(n)) for n in range(feeds.REPORTS_A_MINUTE + 1)]

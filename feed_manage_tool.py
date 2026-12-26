@@ -30,7 +30,6 @@ from hermes_constants import get_hermes_home
 from . import client, events, feed_listener, feed_push
 from .feed_store import (DEFAULT_PUSH, MAX_BODY_CHARS, MAX_GROUP_CHARS, MAX_LINKS, MAX_NAME_CHARS, MAX_TITLE_CHARS,
                          PUSH_SETTINGS, SEVERITIES, FeedError, FeedStore, _checked, _plain)
-from .feed_tool import _feed_id
 from .session_titles import bot_name
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
@@ -165,13 +164,11 @@ def _plan_create(args: dict[str, Any], feeds: list[dict[str, Any]]) -> tuple[dic
 
 
 def _plan_update(args: dict[str, Any], feeds: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
-    feed_id = _feed_id(feeds, args.get("feed"))
-    if feed_id is None:
-        raise FeedError("invalid", "update needs feed: its id or name.")
+    feed = _named(feeds, args, "update")
+    feed_id = feed["id"]
     if args.get("push") is not None:
         raise FeedError("invalid", "A feed's push setting is chosen when it's made. After that the user changes it in "
                                    "the feed's settings in Conduit.")
-    feed = next(feed for feed in feeds if feed["id"] == feed_id)
     changes: dict[str, Any] = {}
     words = []
     if args.get("name") is not None:
@@ -194,7 +191,31 @@ def _plan_update(args: dict[str, Any], feeds: list[dict[str, Any]]) -> tuple[dic
         raise FeedError("unchanged", "Nothing to change: give a new name, a new group, muted or hermes_reports, "
                                      "different from now.")
     return ({"action": "update", "feed": feed_id, "changes": changes},
-            f"Change the Inbox feed “{feed['name']}”: {', '.join(words)}")
+            f"Change the Inbox feed “{feed['name']}”{_which(feed, feeds)}: {', '.join(words)}")
+
+
+def _named(feeds: list[dict[str, Any]], args: dict[str, Any], action: str) -> dict[str, Any]:
+    """The one feed a call names, by id or else by name. A name several feeds
+    share is refused: a change or a report never goes to a guess."""
+    wanted = args.get("feed")
+    wanted = wanted.strip() if isinstance(wanted, str) else ""
+    if not wanted:
+        raise FeedError("invalid", f"{action} needs feed: its id or name.")
+    found = ([feed for feed in feeds if feed["id"] == wanted]
+             or [feed for feed in feeds if feed["name"].casefold() == wanted.casefold()])
+    if not found:
+        raise FeedError("not_found", "No feed by that id or name. Call conduit_feeds to see them.", 404)
+    if len(found) > 1:
+        raise FeedError("ambiguous", f"{len(found)} feeds are called “{found[0]['name']}”. Use the id conduit_feeds "
+                                     "gives, and ask the user which one if you can't tell.")
+    return found[0]
+
+
+def _which(feed: dict[str, Any], feeds: list[dict[str, Any]]) -> str:
+    """Tells the feed from another of its name, for the user's prompt."""
+    if sum(other["name"].casefold() == feed["name"].casefold() for other in feeds) < 2:
+        return ""
+    return f" in the folder “{feed['group']}”" if feed["group"] else " (in no folder)"
 
 
 def _flag(args: dict[str, Any], key: str) -> Optional[bool]:
@@ -250,7 +271,7 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         return {"ok": False, "error": "unsupported" if confirmed is None else "not_confirmed",
                 "note": TOO_OLD if confirmed is None else NOT_CONFIRMED}
     # The feeds may have changed while the user was deciding: only what they said yes to is done.
-    if _plan(args, store)[0] != request:
+    if _plan(args, store) != (request, message):
         raise FeedError("changed", "The feeds changed while the user was being asked, so nothing was done. Look again.")
     if request["action"] == "create":
         feed = store.create_feed(request["name"], group=request["group"], push=request["push"],
@@ -266,9 +287,7 @@ def _shown(feed: dict[str, Any]) -> dict[str, Any]:
 
 def _file(args: dict[str, Any], store: FeedStore, profile: Callable[[], str]) -> dict[str, Any]:
     """Files a report of Hermes' own, by the same rules as one a script posts."""
-    feed_id = _feed_id(store.feeds(), args.get("feed"))
-    if feed_id is None:
-        raise FeedError("invalid", "report needs feed: its id or name.")
+    feed_id = _named(store.feeds(), args, "report")["id"]
     body = args.get("body")
     if body is not None and not isinstance(body, str):
         raise FeedError("malformed", "body must be text")

@@ -163,7 +163,7 @@ def _plain(value: Any, limit: int, *, lines: bool = False) -> str:
     text = (_CONTROL_KEEP_LINES if lines else _CONTROL).sub(" " if not lines else "", value)
     if lines:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return text.strip()[:limit]
+    return text.strip()[:limit].rstrip()  # cut at a space, it would lose it when next cleaned
 
 
 def _url(value: Any) -> str:
@@ -519,14 +519,17 @@ class FeedStore:
                                   (feed_id, dedupe, now - DEDUPE_S)).fetchone()
                 if seen:
                     return {"id": seen[0], "duplicate": True, "feed": feed}
-            if by_hermes and db.execute("SELECT COUNT(*) FROM reports WHERE feed = ? AND by_hermes = 1 AND at > ?",
-                                        (feed_id, now - 60)).fetchone()[0] >= REPORTS_A_MINUTE:
+            # Counted here, not in reports: a feed that keeps only a few has pruned the rest by now.
+            if by_hermes and db.execute("SELECT COUNT(*) FROM dedupes WHERE feed = ? AND dedupe LIKE ? AND at > ?",
+                                        (feed_id, f"{BY_HERMES} %", now - 60)).fetchone()[0] >= REPORTS_A_MINUTE:
                 raise FeedError("rate_limited", f"At most {REPORTS_A_MINUTE} reports a minute per feed", 429)
             report_id = "r_" + secrets.token_hex(8)
             db.execute("INSERT INTO reports (id, feed, at, title, body, severity, links, by_hermes) "
                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                        (report_id, feed_id, now, report["title"], report.get("body") or "", report["severity"],
                         json.dumps(report.get("links") or [], ensure_ascii=False), int(by_hermes)))
+            if by_hermes and not dedupe:
+                dedupe = f"{BY_HERMES} {report_id}"  # for the count above
             if dedupe:
                 db.execute("INSERT OR REPLACE INTO dedupes (feed, dedupe, report, at) VALUES (?, ?, ?, ?)",
                            (feed_id, dedupe, report_id, now))
