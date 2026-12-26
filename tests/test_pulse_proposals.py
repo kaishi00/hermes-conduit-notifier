@@ -737,7 +737,7 @@ def test_two_taps_on_the_offered_phone_ask_it_once(live, handset, monkeypatch):
     seen = live.store.proposal(kept["id"])  # what a second tap read before the first moved it
     moved = control.add_proposal(live.store, offered, live.home, now=tapped + 1800)
     with pytest.raises(proposals.ProposalError, match="already_added"):
-        proposals._move(live.store, seen, handset.store)
+        proposals._move(live.store, seen, handset.store, tapped + 1800)
     for tap in (offered, kept["id"]):
         with pytest.raises(control.Refused, match="already_added"):
             control.add_proposal(live.store, tap, live.home, now=tapped + 1801)
@@ -780,7 +780,7 @@ def test_an_offered_phone_that_stopped_sharing_leaves_the_first_change_waiting(l
     with pytest.raises(control.Refused, match="unknown_device"):
         control.add_proposal(live.store, offered, live.home, now=tapped + 1800)
     assert states(handset) == {entry["change_id"]: "waiting"}
-    with pytest.raises(control.Refused, match="already_added"):  # that offer is gone: it never means the first phone
+    with pytest.raises(control.Refused, match="changed"):  # that offer is gone: it never means the first phone
         control.add_proposal(live.store, offered, live.home, now=tapped + 1801)
     assert shown(live, kept["id"], tapped + 1801, monkeypatch)["line"].endswith(proposals.UNCLAIMED)
     assert control.dismiss_proposal(live.store, kept["id"], live.home, now=tapped + 1802)["state"] == "not_added"
@@ -830,7 +830,7 @@ def test_a_card_that_still_names_the_first_phone_never_sends_it_to_another(live,
     later = other_phone(live, tapped + 3000, "device-third-0001", name="Work iPhone")
     offer = shown(live, kept["id"], tapped + 4000, monkeypatch)
     assert "Work iPhone" in offer["line"] and offer["id"] not in (kept["id"], fresh["id"])
-    with pytest.raises(control.Refused, match="already_added"):
+    with pytest.raises(control.Refused, match="changed"):
         control.add_proposal(live.store, fresh["id"], live.home, now=tapped + 4001)
     assert control.dismiss_proposal(live.store, offer["id"], live.home, now=tapped + 4001)["state"] == "not_added"
     assert later.waiting() == [] and states(handset) == {entry["change_id"]: "dismissed"}
@@ -849,3 +849,185 @@ def test_add_again_sends_no_push_for_a_change_not_now_just_took_back(live, hands
     monkeypatch.setattr(proposals.PhoneStore, "check_change", beaten)
     assert control.add_proposal(live.store, kept["id"], live.home, now=tapped + 1800)["state"] == "not_added"
     assert len(handset.sent) == 1
+
+
+# What a stop, a refusal or a lost phone leaves behind (issue 2022) ---------------------
+
+def cut_off(live, monkeypatch, tap, state):
+    """The tap, with the process gone before it writes ``state``: the
+    phone store has taken the change back, and the suggestion doesn't say so."""
+    real = store.PulseStore.swap_proposal
+
+    def swap(self, proposal_id, was, **values):
+        if values.get("state") == state:
+            raise RuntimeError("stopped")
+        return real(self, proposal_id, was, **values)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.PulseStore, "swap_proposal", swap)
+        with pytest.raises(RuntimeError):
+            tap()
+
+
+def test_a_not_now_stopped_halfway_is_finished_by_the_next_read(live, handset, monkeypatch):
+    kept, entry, tapped = reminder_added(live)
+    cut_off(live, monkeypatch, lambda: control.dismiss_proposal(live.store, kept["id"], live.home, now=tapped + 1800),
+            "dismissed")
+    assert states(handset) == {entry["change_id"]: "dismissed"} and card_of(live, kept["id"])["dismissed_at"] is None
+    assert shown(live, kept["id"], tapped + 1900, monkeypatch)["state"] == "not_added"
+    assert live.store.proposal(kept["id"])["state"] == "dismissed"
+    assert card_of(live, kept["id"])["dismissed_at"] is not None
+    for tap in (control.add_proposal, control.dismiss_proposal):
+        with pytest.raises(control.Refused, match="dismissed"):
+            tap(live.store, kept["id"], live.home, now=tapped + 1901)
+    assert handset.waiting() == []
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+def test_a_move_stopped_halfway_waits_for_a_tap_and_reaches_one_phone_once(live, handset, monkeypatch, read_first):
+    kept, entry, tapped = reminder_added(live)
+    restored = other_phone(live, tapped + 1000)
+    offer = shown(live, kept["id"], tapped + 1800, monkeypatch)
+    cut_off(live, monkeypatch, lambda: control.add_proposal(live.store, offer["id"], live.home, now=tapped + 1800),
+            "waiting")
+    assert states(handset) == {entry["change_id"]: "dismissed"} and restored.waiting() == []
+    if read_first:
+        card = shown(live, kept["id"], tapped + 1900, monkeypatch)
+        assert (card["state"], card["id"]) == ("waiting", kept["id"]) and offer["line"].startswith(card["line"])
+        assert restored.waiting("call-other003") == []  # reading asks nobody
+    with pytest.raises(control.Refused, match="changed"):  # the card from before: it's out of date, not added
+        control.add_proposal(live.store, offer["id"], live.home, now=tapped + 1901)
+    again = control.add_proposal(live.store, kept["id"], live.home, now=tapped + 1902)
+    assert again["state"] == "adding"
+    assert [change["id"] for change in restored.waiting("call-other004")] == [again["change_id"]]
+    assert handset.waiting() == []
+    assert states(handset) == {entry["change_id"]: "dismissed", again["change_id"]: "waiting"}
+
+
+def test_a_read_that_finishes_a_tap_while_its_still_running_changes_nothing(live, handset, monkeypatch):
+    real = proposals.PhoneStore.withdraw_change
+
+    def then_read(self, change_id, note):
+        took = real(self, change_id, note)
+        with monkeypatch.context() as patch:
+            patch.setattr(proposals.PhoneStore, "withdraw_change", real)
+            control.feed(live.store, live.home, proposals=True)  # another app's read, between the tap's two writes
+        return took
+
+    kept, entry, tapped = reminder_added(live)
+    restored = other_phone(live, tapped + 1000)
+    offer = shown(live, kept["id"], tapped + 1800, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(proposals.PhoneStore, "withdraw_change", then_read)
+        moved = control.add_proposal(live.store, offer["id"], live.home, now=tapped + 1800)
+    assert moved["state"] == "adding"
+    assert [change["id"] for change in restored.waiting()] == [moved["change_id"]]
+
+
+@pytest.mark.parametrize("by", ["feed", "loop"])
+def test_an_expired_suggestions_change_never_reaches_the_phone(live, handset, monkeypatch, by):
+    kept, entry, _ = reminder_added(live)
+    late = kept["expires_at"] + 1
+    if by == "feed":
+        assert shown(live, kept["id"], late, monkeypatch)["state"] == "expired"
+    else:
+        proposals.settle(live.store, live.home, late)
+    assert handset.waiting() == [] and states(handset) == {entry["change_id"]: "dismissed"}
+    assert shown(live, kept["id"], late + 60, monkeypatch)["state"] == "expired"
+
+
+def test_an_expired_suggestion_the_phone_already_has_is_left_to_the_phone(live, handset, monkeypatch):
+    kept, entry, _ = reminder_added(live)
+    handset.waiting()  # on the phone's own card, unanswered
+    late = kept["expires_at"] + 1
+    proposals.settle(live.store, live.home, late)
+    assert shown(live, kept["id"], late, monkeypatch)["state"] == "adding"
+    handset.answer(entry["change_id"], "applied", item_id="r_bank")
+    assert shown(live, kept["id"], late + 60, monkeypatch)["state"] == "added"
+
+
+def test_an_add_again_thats_refused_leaves_nothing_queued(live, handset, monkeypatch):
+    kept, entry, tapped = reminder_added(live)
+    handset.share(reminders=False)
+    with pytest.raises(control.Refused, match="not_shared"):
+        control.add_proposal(live.store, kept["id"], live.home, now=tapped + 1800)
+    assert states(handset) == {entry["change_id"]: "dismissed"}
+    card = shown(live, kept["id"], tapped + 1801, monkeypatch)
+    assert (card["state"], card["line"]) == ("waiting", kept["line"])
+    handset.share()  # shared again: a tap asks once, as a new change
+    assert handset.waiting() == []
+    again = control.add_proposal(live.store, kept["id"], live.home, now=tapped + 1900)
+    assert [change["id"] for change in handset.waiting()] == [again["change_id"]] != [entry["change_id"]]
+
+
+def undo_asked(live, handset):
+    """An added event's Undo, which no phone has come for; with its time."""
+    kept = on_the_phone(live, handset)
+    now = datetime.now(timezone.utc).timestamp()
+    return kept, control.undo_proposal(live.store, kept["id"], live.home, now=now), now
+
+
+def test_an_undo_no_phone_came_for_can_be_tapped_again_as_the_same_delete(live, handset, monkeypatch):
+    kept, undone, tapped = undo_asked(live, handset)
+    assert shown(live, kept["id"], tapped + 60, monkeypatch)["state"] == "removing"
+    card = shown(live, kept["id"], tapped + 1800, monkeypatch)
+    assert (card["state"], card["line"]) == ("added", f"{kept['line']}. {proposals.UNDO_UNCLAIMED}")
+    pushes = len(handset.sent)
+    again = control.undo_proposal(live.store, kept["id"], live.home, now=tapped + 1800)
+    assert (again["state"], again["undo_id"], again["line"]) == ("removing", undone["undo_id"], kept["line"])
+    assert len({event["event_id"] for event in handset.sent}) == len(handset.sent) == pushes + 1
+    with pytest.raises(control.Refused, match="already_undone"):
+        control.undo_proposal(live.store, kept["id"], live.home, now=tapped + 1801)
+    assert deletes(handset) == [undone["undo_id"]]  # the phone was only offline: one delete
+    handset.answer(undone["undo_id"], "applied")
+    assert shown(live, kept["id"], tapped + 1900, monkeypatch)["state"] == "removed"
+
+
+def test_an_undo_never_goes_to_another_phone(live, handset, monkeypatch):
+    kept, undone, tapped = undo_asked(live, handset)
+    second = other_phone(live, tapped + 1000)
+    card = shown(live, kept["id"], tapped + 1800, monkeypatch)
+    assert (card["id"], card["state"]) == (kept["id"], "added") and "another" not in card["line"]
+    control.undo_proposal(live.store, kept["id"], live.home, now=tapped + 1800)
+    assert second.waiting() == [] and deletes(handset) == [undone["undo_id"]]
+
+
+def test_an_undo_the_phone_got_before_it_went_quiet_says_so(live, handset, monkeypatch):
+    kept, undone, tapped = undo_asked(live, handset)
+    assert [change["id"] for change in handset.waiting()] == [undone["undo_id"]]  # on the phone, on its card
+    assert shown(live, kept["id"], tapped + 86400, monkeypatch)["state"] == "removing"
+    quiet = shown(live, kept["id"], tapped + 3 * 86400, monkeypatch)
+    assert (quiet["state"], quiet["line"]) == ("added", f"{kept['line']}. {proposals.UNDO_QUIET}")
+    again = control.undo_proposal(live.store, kept["id"], live.home, now=tapped + 3 * 86400)
+    assert (again["state"], again["undo_id"]) == ("removing", undone["undo_id"])
+    assert deletes(handset) == [undone["undo_id"]]
+    handset.answer(undone["undo_id"], "applied")
+    assert shown(live, kept["id"], tapped + 3 * 86400 + 60, monkeypatch)["state"] == "removed"
+
+
+def test_undo_on_a_moved_suggestion_asks_the_phone_that_added_it(live, handset, monkeypatch):
+    kept, _, tapped = reminder_added(live)
+    restored = other_phone(live, tapped + 1000)
+    offer = shown(live, kept["id"], tapped + 1800, monkeypatch)
+    moved = control.add_proposal(live.store, offer["id"], live.home, now=tapped + 1800)
+    restored.waiting()
+    restored.answer(moved["change_id"], "applied", item_id="r_bank")
+    with pytest.raises(control.Refused, match="unknown_reminder"):  # not synced from there yet
+        control.undo_proposal(live.store, kept["id"], live.home, now=tapped + 1900)
+    seen = []
+    monkeypatch.setattr(proposals.PhoneStore, "add_change", lambda self, kind, fields, target=None, **more: (
+        seen.append((kind, target, more["device"])), stopped())[1])
+    with pytest.raises(RuntimeError):
+        control.undo_proposal(live.store, kept["id"], live.home, now=tapped + 1901)
+    assert seen == [("delete_reminder", {"reminder_id": "r_bank"}, restored.id)]
+
+
+def test_every_offer_of_a_suggestion_has_an_id_no_earlier_one_had(live, handset, monkeypatch):
+    kept, _, tapped = reminder_added(live)
+    ids, at = [kept["id"]], tapped
+    for number in range(3):  # a profile keeps four devices
+        other_phone(live, at + 1000, f"device-number-000{number}", name=f"Phone {number}")
+        ids.append(shown(live, kept["id"], at + 2000, monkeypatch)["id"])
+        at += 2000
+        control.add_proposal(live.store, kept["id"], live.home, now=at)  # the first phone again: the offer goes
+    assert ids == sorted(set(ids)) and all(one % proposals.OFFER_IDS == kept["id"] for one in ids)
