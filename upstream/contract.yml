@@ -823,7 +823,9 @@ notes:
     the plugin loaded, checking no warning row (gateway.run_turn._unexpected_silence_reply) is stored.
     A turn of a workstream that Conduit started may end so too, unless the user wrote in it: hidden_silence
     reads session_admissions (request_id, payload_json, transcript_mark) and the user rows since
-    (display_kind, display_metadata's model_only, active, compacted). The last tests there steer a note of
+    (display_kind, display_metadata's model_only, active, compacted), each message as first saved: a copy a
+    compaction stores is told by message_uid, which upstream/test_carried_display.py and
+    test_joined_rows_drawn.py check, not by its time, kind or words. The last tests there steer a note of
     Conduit's and a typed message into such a turn on the real gateway.
   helper models on hold: >-
     When a compaction summary runs into its host deadline, Hermes walks its fallbacks, each fails at

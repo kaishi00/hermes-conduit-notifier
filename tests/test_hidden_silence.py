@@ -98,18 +98,19 @@ def chat(tmp_path, monkeypatch):
     from conduit_push import hidden_silence
     monkeypatch.delitem(sys.modules, hidden_silence.SENT, raising=False)
     db = sqlite3.connect(tmp_path / "state.db")
-    db.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id, role, content, display_kind, display_metadata, timestamp, active, compacted)")
+    db.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id, role, content, display_kind, display_metadata, timestamp, active, compacted, message_uid)")
     db.execute("CREATE TABLE session_admissions(seq INTEGER PRIMARY KEY, target_session_id, request_id, status, payload_json, transcript_mark)")
     clock = iter(range(1000, 9000))
 
-    def say(text, kind=None, meta=None, at=None, active=1, compacted=0):
-        db.execute("INSERT INTO messages VALUES (NULL,'w34','user',?,?,?,?,?,?)", (text, kind, meta, at or next(clock), active, compacted))
+    def say(text, kind=None, meta=None, at=None, active=1, compacted=0, uid=""):
+        db.execute("INSERT INTO messages VALUES (NULL,'w34','user',?,?,?,?,?,?,?)",
+                   (text, kind, meta, at or next(clock), active, compacted, uid))
         db.commit()
 
     def turn(text, request=OURS, kind=None, status="started", row=None):
         mark = db.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]
         db.execute("INSERT INTO session_admissions VALUES (NULL,'w34',?,?,?,?)", (request, status, json.dumps({"text": text}), mark))
-        say(row or text, kind)
+        say(row or text, kind, uid="opening")
 
     def record(*texts, kind="send"):
         """The workstream, and what Conduit's outbox says it sent there."""
@@ -213,7 +214,8 @@ def test_the_users_words_a_compaction_set_aside_still_count(chat, kept):
     assert chat.silent() is False
 
 
-@pytest.mark.parametrize("text,quiet", [("The user tapped Continue in Conduit for this work. Carry on.", True), ("Skip the lab and tell me why", False)])
+@pytest.mark.parametrize("text,quiet", [("The user tapped Continue in Conduit for this work. Carry on.", True), ("Skip the lab and tell me why", False),
+                                        ("The user tapped Check first in Conduit. Find out whether your last step took effect and report back.", False)])
 def test_a_tap_on_continue_asks_for_no_reply_but_typed_words_do(chat, text, quiet):
     """Both come from the app through the plugin (2026-12-24)."""
     chat.record(text, kind="user_send"), chat.sent(), chat.turn(text)
@@ -225,6 +227,45 @@ def test_a_tap_on_continue_asks_for_no_reply_but_typed_words_do(chat, text, quie
                                         ("[System: Continue now. Execute the required tool calls and only send your final answer after completing the task.]", True)])
 def test_what_hermes_adds_to_a_turn_is_read_for_what_it_repeats(chat, text, quiet):
     chat.record(NOTE, kind="answer"), chat.sent(), chat.turn(NOTE), chat.say(text)
+    assert chat.silent() is quiet
+
+
+SUMMARY = "[CONTEXT COMPACTION — REFERENCE ONLY] They talked."
+
+
+def folded(text, how):
+    """Hermes' own compaction can fold its summary into a row it keeps (_merge_summary_into_tail_row)."""
+    from conduit_push import artifacts_index as index
+    if how == "summary first":
+        return SUMMARY + "\n\n" + index.SUMMARY_END_MARKER + "\n\n" + text
+    return index.MERGED_PRIOR_HEADER + "\n" + text + "\n\n" + index.MERGED_SUMMARY_DELIMITER + "\n\n" + SUMMARY + "\n\n" + index.SUMMARY_END_MARKER
+
+
+@pytest.mark.parametrize("how", ["as it was", "summary first", "summary last"])
+@pytest.mark.parametrize("joins,quiet", [(PEER, True), ("what now?", False), ("[System: Your previous answer] was wrong", False)])
+@pytest.mark.parametrize("named", [True, False])
+def test_a_compactions_copy_is_read_as_the_message_first_was(chat, how, joins, quiet, named):
+    """A copy can lose its kind and hold a summary too. Its uid says which message it is; without one, its words do."""
+    chat.record(NOTE, kind="answer"), chat.record(PEER, kind="peer")
+    chat.say("start with the tests", uid="old"), chat.sent(), chat.turn(NOTE)
+    chat.say(STEER.format(joins), "steer", uid="joins" if named else "")
+    chat.say(OBJECTIVE + NOTE, meta=MODEL_ONLY, uid="objective")
+    chat.db.execute("UPDATE messages SET active = 0, compacted = 1")
+    if named:  # an older message, stored again at another time
+        chat.say("start with the tests", uid="old"), chat.say(OBJECTIVE + NOTE, uid="objective")
+    chat.say(folded(NOTE, how) if how != "as it was" else NOTE, uid="opening")
+    chat.say(STEER.format(joins), uid="joins" if named else "")
+    assert chat.silent() is quiet
+
+
+@pytest.mark.parametrize("lost", ["column", "value"])
+@pytest.mark.parametrize("joins,quiet", [((), True), ((PEER,), False), (("what now?", PEER), False)])
+def test_a_hermes_that_does_not_say_where_a_turn_began(chat, lost, joins, quiet):
+    chat.record(NOTE, kind="answer"), chat.record(PEER, kind="peer"), chat.sent(), chat.turn(NOTE)
+    for text in joins:
+        chat.say(STEER.format(text), "steer")
+    chat.db.execute("ALTER TABLE session_admissions DROP COLUMN transcript_mark" if lost == "column" else "UPDATE session_admissions SET transcript_mark = NULL")
+    chat.db.commit()
     assert chat.silent() is quiet
 
 

@@ -156,6 +156,34 @@ def test_the_board_leaves_out_what_a_compaction_repeats_and_keeps_what_it_set_as
     assert [text for _, text in said] == ["Use the staging key"]
 
 
+def test_the_board_takes_each_message_once_however_a_compaction_stored_it(home, monkeypatch):
+    said, marks = {}, {}
+    store = SimpleNamespace(home=home, get_meta=marks.get, set_meta=marks.__setitem__,
+                            event_add=lambda ref, who, kind, text, **kw: kw["key"] not in said and not said.update({kw["key"]: text}))
+    monkeypatch.setattr(work_coord, "sent_there", lambda *_: [NOTE])
+    monkeypatch.setattr(work_coord, "_refile", lambda *_: None)
+    work_item = SimpleNamespace(ref="W1", session_id=CHAT, kind="workstream")
+    read = lambda: work_coord.read_user_words(home, store, work_item)  # noqa: E731
+    with sqlite3.connect(home / "state.db") as con:
+        for column in ("compacted INTEGER DEFAULT 0", "message_uid TEXT DEFAULT ''", "absorbed_message_uids TEXT"):
+            con.execute(f"ALTER TABLE messages ADD COLUMN {column}")
+
+    def stored(text, uid, at, absorbed=None):
+        add(home, text, at=at)
+        with sqlite3.connect(home / "state.db") as con:
+            con.execute("UPDATE messages SET message_uid = ?, absorbed_message_uids = ? WHERE id = (SELECT MAX(id) FROM messages)", (uid, absorbed))
+
+    stored("Use the staging key", "a", 10.0), stored(NOTE, "n", 11.0), stored("and skip the lab", "b", 12.0)
+    with sqlite3.connect(home / "state.db") as con:
+        con.execute("UPDATE messages SET active = 0, compacted = 1")
+        con.execute("UPDATE messages SET compacted = 0 WHERE message_uid = 'b'")  # carried over: marked as if taken back
+    stored(joined("Use the staging key", NOTE, "and skip the lab"), "a", 10.0, '["n", "b"]')
+    stored("[STILL IN PROGRESS — the request this turn is working on]\nand skip the lab", "", 13.0)
+    assert read() == 2 and list(said.values()) == ["Use the staging key", "and skip the lab"]
+    stored(folded("Use the staging key", "summary first"), "a", 10.0)
+    assert read() == 0
+
+
 def test_the_mark_is_spelled_the_same_in_the_query():
     assert f'"{joined_words.DRAWN}"' in pulse_hermes._shown()
 
