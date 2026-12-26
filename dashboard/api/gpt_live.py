@@ -1083,7 +1083,7 @@ def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, An
             "briefing_applied": briefing_applied, "greeting_applied": greeting_applied}
 
 
-# (Hermes home, release id) -> (session id, the login it was opened with), oldest first.
+# (Hermes home, release id) -> (session id, the login it was opened with, its place in the day's count), oldest first.
 _nous_open: "OrderedDict[tuple, tuple]" = OrderedDict()
 # (Hermes home, release id) of hang-ups that came before their session opened.
 _nous_ended: "OrderedDict[tuple, None]" = OrderedDict()
@@ -1149,24 +1149,24 @@ def _open_nous_session(sdp: str, history: Optional[list], live: Dict[str, Any], 
     except _GPTLiveAPIAnsweredError as exc:
         # The gateway said yes, so the slot stays counted, and a session it named is closed.
         if exc.session_id:
-            _remember_nous_session(exc.session_id, exc.session_id, credential)
+            _remember_nous_session(exc.session_id, exc.session_id, credential, None)
             release_nous_session_later(exc.session_id, _hermes_home())
         raise
     except BaseException:
         _gpt_live_nous_daily.release(daily_key, mint)
         raise
     release_id = start_id or result["session"]["id"]
-    if not _remember_nous_session(release_id, result["session"]["id"], credential):
-        release_nous_session_later(release_id, _hermes_home())
+    if not _remember_nous_session(release_id, result["session"]["id"], credential, (daily_key, mint)):
+        release_nous_session_later(release_id, _hermes_home(), unused=True)
         raise core.TokenError(409, GPT_LIVE_NOUS_ENDED + " " + GPT_LIVE_NOUS_ONLY)
     return {**result, "release_id": release_id}
 
 
-def _remember_nous_session(release_id: str, session_id: str, credential: Any) -> bool:
+def _remember_nous_session(release_id: str, session_id: str, credential: Any, place: Optional[tuple]) -> bool:
     """Keeps the session for its hang-up; False when that already came."""
     key = (_hermes_home(), release_id)
     with _nous_open_lock:
-        _nous_open[key] = (session_id, credential)
+        _nous_open[key] = (session_id, credential, place)
         while len(_nous_open) > GPT_LIVE_NOUS_MAX_OPEN:
             _nous_open.popitem(last=False)
             logger.warning("GPT-Live: forgot an unclosed Nous session; the gateway settles it")
@@ -1194,11 +1194,13 @@ def _home_scope(home: Optional[str]):
         reset_hermes_home_override(token)
 
 
-def release_nous_session(release_id: str, home: Optional[str] = None) -> str:
+def release_nous_session(release_id: str, home: Optional[str] = None, unused: bool = False) -> str:
     """Closes a Nous session on the gateway, once: ``closed``, ``unconfirmed``
     (the gateway settles it itself) or ``unknown`` (not one this process has
     open for this profile), which never reaches the gateway: a session still
-    starting under that id is closed as soon as it opens."""
+    starting under that id is closed as soon as it opens. ``unused``: no audio
+    ever ran on it, so once the gateway confirms the close it isn't one of the
+    day's calls."""
     key = (_hermes_home() if home is None else home, release_id)
     with _nous_open_lock:
         opened = _nous_open.pop(key, None)
@@ -1207,7 +1209,7 @@ def release_nous_session(release_id: str, home: Optional[str] = None) -> str:
             while len(_nous_ended) > GPT_LIVE_NOUS_MAX_OPEN:
                 _nous_ended.popitem(last=False)
             return "unknown"
-    session_id, credential = opened
+    session_id, credential, place = opened
     bearer = credential.bearer
     # A long call can outlive its token: Hermes names the same account's current one.
     fresh = getattr(_hermes_voice_live(), "_close_bearer", None)
@@ -1223,16 +1225,18 @@ def release_nous_session(release_id: str, home: Optional[str] = None) -> str:
     except core.TokenError:
         status = 0
     if 200 <= status < 300:
+        if unused and place is not None:
+            _gpt_live_nous_daily.release(*place)
         return "closed"
     logger.warning("GPT-Live: the Nous gateway did not confirm a hang-up (HTTP %s); it settles the session itself",
                    status or "none")
     return "unconfirmed"
 
 
-def release_nous_session_later(release_id: str, home: str) -> Optional[Future]:
+def release_nous_session_later(release_id: str, home: str, unused: bool = False) -> Optional[Future]:
     """``release_nous_session`` in the background, for a caller that can't wait."""
     try:
-        return _gpt_live_release_executor.submit(release_nous_session, release_id, home)
+        return _gpt_live_release_executor.submit(release_nous_session, release_id, home, unused)
     except RuntimeError:  # the process is shutting down
         logger.info("GPT-Live: a Nous session was left for the gateway to settle")
         return None
@@ -1253,7 +1257,7 @@ async def start_gpt_live_session(profile: Optional[str], start: Callable[[], Dic
                 state["opened"] = (release_id, _hermes_home())
                 gone = state["gone"]
             if gone:
-                release_nous_session_later(*state["opened"])
+                release_nous_session_later(*state["opened"], unused=True)
         return result
 
     try:
@@ -1264,7 +1268,7 @@ async def start_gpt_live_session(profile: Optional[str], start: Callable[[], Dic
             state["gone"] = True
             opened = state["opened"]
         if opened:
-            release_nous_session_later(*opened)
+            release_nous_session_later(*opened, unused=True)
         raise
 
 

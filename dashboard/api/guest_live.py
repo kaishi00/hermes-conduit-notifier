@@ -209,6 +209,8 @@ class Provider:
         if session_id is None:
             raise lane.LiveError("live_failed")
         on_session(session_id)
+        if not answer:
+            raise lane.LiveError("live_failed")  # made, but nobody can join it: the lane closes it
         try:
             # Before the guest gets the answer: a call the host can't end is never handed over.
             return self._attach(Session(session_id, answer), base_url, key)
@@ -218,19 +220,28 @@ class Provider:
 
     def reopen(self, bot: str, session_id: str, origin: Optional[tuple] = None) -> Session:
         """The host's socket to a call again: with ``origin`` as it was opened, else (after a restart)
-        with the bot's key now, and only to OpenAI."""
-        if origin is None:
-            with core._profile_scope(bot):
-                key, base_url, host = gpt_live._gpt_live_api_credentials(gpt_live._gpt_live_settings())
-            if host != gpt_live.GPT_LIVE_API_HOST:
-                raise _lane().LiveError("live_off")
-        else:
-            base_url, key = origin
-        return self._attach(Session(session_id), base_url, key)
+        with the bot's key now, and only to OpenAI. A bot whose voice uses another service since has
+        only that service's key in its settings, so the call is reached with the host's own OpenAI key."""
+        if origin is not None:
+            return self._attach(Session(session_id), *origin)
+        lane = _lane()
+        with core._profile_scope(bot):
+            live = gpt_live._gpt_live_settings()
+            try:
+                moved = gpt_live._gpt_live_api_base_url(live)[1] != gpt_live.GPT_LIVE_API_HOST
+            except core.TokenError:
+                moved = True
+            key, base_url, _host = gpt_live._gpt_live_api_credentials({} if moved else live)
+        try:
+            return self._attach(Session(session_id), base_url, key)
+        except lane.Gone:
+            if moved:  # maybe another account's key: "no such call" doesn't say it's closed
+                raise lane.LiveError("live_failed") from None
+            raise
 
 
 def _answer(text: str) -> tuple:
-    """(session id, SDP answer) of ``POST /v1/live/sessions``, or (None, "")."""
+    """(session id, SDP answer) of ``POST /v1/live/sessions``: None without a session, "" without a usable answer."""
     try:
         body = json.loads(text)
     except (ValueError, RecursionError):
@@ -240,10 +251,9 @@ def _answer(text: str) -> tuple:
     session_id = session.get("id") if isinstance(session, dict) else None
     sdp = transport.get("sdp") if isinstance(transport, dict) else None
     if (not isinstance(session_id, str) or not session_id.isprintable()
-            or not 0 < len(session_id) <= gpt_live.GPT_LIVE_API_SESSION_ID_MAX
-            or not isinstance(sdp, str) or not sdp.startswith("v=0")):
+            or not 0 < len(session_id) <= gpt_live.GPT_LIVE_API_SESSION_ID_MAX):
         return None, ""
-    return session_id, sdp
+    return session_id, sdp if isinstance(sdp, str) and sdp.startswith("v=0") else ""
 
 
 def install() -> None:
