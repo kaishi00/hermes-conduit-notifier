@@ -2678,13 +2678,17 @@ def _list(store: work_store.Store, args: dict) -> dict:
         note = ("Rows with from_call are jobs a voice or Watch call started: the call tells the user their "
                 "results, so leave them to it unless the user asks.")
     items = [_row(work) for work in rows]
+    slots = store.slots()
+    for item in items:
+        if item["ref"] in slots:
+            item["slot"] = slots[item["ref"]]
     if args.get("compact") is True:
         # Keep links, call/room ownership, ask delivery and worker filtering.
         # Result excerpts include any call-held result placeholder.
         for item in items:
             item.pop("checklist", None)
             item.pop("result", None)
-    return {"ok": True, "filter": which, "work": items, "note": note}
+    return {"ok": True, "filter": which, "capacity": store.capacity(), "work": items, "note": note}
 
 
 def _reasoning_phrase(effort: str) -> str:
@@ -2768,11 +2772,12 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
                      requested_by=requested_by, executor=executor,
                      reply_to=reply_to, cwd=cwd, running_limit=limit)
     if work is None:
-        running = [_row(work) for work in store.list(active_only=True, limit=500) if work.kind == "workstream"
-                   and not _from_call(work) and work.status in ("starting", "running", "needs_you")]
-        return {"ok": False, "error": "busy", "running": running,
+        slots = store.slots()
+        running = [{**_row(work), "slot": slots[work.ref]} for work in store.list(limit=-1) if work.ref in slots]
+        return {"ok": False, "error": "busy", "running": running, "capacity": store.capacity(),
                 "note": f"This bot already has {limit} workstreams running, its limit (the user sets it in "
-                        "Conduit: Edit Bot > Work). Wait for one, stop one, or send this to one of them."}
+                        "Conduit: Edit Bot > Work). One waiting on its own job counts too, since it goes on by itself. "
+                        "Wait for one, stop one, or send this to one of them."}
     work_stall.given(store, for_ask, work.ref)
     tree = None
     repo = work_trees.repo_root(cwd) if cwd else ""
@@ -5110,6 +5115,7 @@ def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broke
     stopped = store.interrupt_running(live, before=min(read_at, _PROCESS_STARTED),
                                       hosted_elsewhere=_hosted_elsewhere, host_gone=_host_gone)
     stopped += [ref for ref in _cut_by_restart_now(store) if ref not in stopped]
+    stopped += [ref for ref in work_runtime.stranded(store) if ref not in stopped]
     if stopped:
         logger.info("conduit_push: %s were running before a restart; marked interrupted", ", ".join(stopped))
     for step, run in (("recovering", lambda: _recover(home, store, broker, stopped)),
@@ -5379,6 +5385,8 @@ def _recover(home: Path, store: work_store.Store, broker: Optional[work_broker.B
                 _recover_one(home, store, broker, work, mode, gap)
         except Exception:  # noqa: BLE001 — the others are still recovered
             logger.warning("conduit_push: recovering %s after a restart failed", work.ref, exc_info=True)
+        # One that waits for somebody instead gives its slot up once its lost jobs are accounted for.
+        work_runtime.rest(store, work.ref)
 
 
 def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker], work: work_store.Work,
@@ -5447,7 +5455,7 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
                 "user whether to check first, continue or stop it. To check first, work_send it: "
                 f"“{check}”")
     elif mode == "continue" and not store.get_meta(_CONTINUED + ref) and broker is not None \
-            and store.reopen(ref, running_limit=store.max_running(), if_open=True):
+            and store.reopen(ref, running_limit=store.max_running(), if_open=True, back=True):
         done = ("Steps that already finished (don't repeat them): "
                 + "; ".join(_cut(f"{_shown_tool(step['tool'])}: {step['summary']}", 120) for step in finished[-8:])
                 + ". ") if finished else ""
@@ -7908,6 +7916,9 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
     if not (failed or interrupted or screen or ready) and work_runtime.state(store,work.ref)=='needs_input':
         fields.update(status='ready')
         line=f'- {work.ref} needs owner input: {_cut(text,WAKE_REPORT_CHARS)}{tail}'
+    if text and not (failed or screen or ready or interrupted) and work_runtime.state(store,work.ref)=='waiting':
+        fields.update(status='running')
+        line=f"- {work.ref} “{work.title}” reports, and goes on by itself when its background job ends. In short: {_cut(text,WAKE_REPORT_CHARS)}{tail}"
     if (not (failed or screen or ready or interrupted) and work_runtime.state(store,work.ref)=='blocked'):
         from . import work_resolution
         reconciling=work_resolution.pending(store,current)
@@ -8281,6 +8292,9 @@ def turn_finished(session_id: Any, *, failed: bool, interrupted: bool, progress_
     done = _turn_finished(session_id, failed=failed, interrupted=interrupted, progress_turn=progress_turn)
     if done and (home := _home()) is not None:
         work_stall.watch(home)
+        owner, work, _ = _lookup(session_id)
+        if owner is not None and work is not None:
+            work_runtime.rest(work_store.Store(owner), work.ref)  # a job may start it again, whatever its card says now
     return done and not _call_job(session_id)
 
 
@@ -8889,7 +8903,7 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     out = {"policy": mode, "bot": _bot_name(home), "bot_chat": _bot_chat_of(home),
            "bot_chat_agents": bot_chat_agents(home), "work": [],
            "counts": {"working": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0, "background": 0},
-           "max_running": work_store.DEFAULT_MAX_RUNNING, "resolved_count": 0,
+           "max_running": work_store.DEFAULT_MAX_RUNNING, "capacity": work_store.Store(home).capacity(), "resolved_count": 0,
            "workstream_sessions": [], "workstream_sessions_rev": sessions_revision([])}
     # Who drives the bot's screen now, apart from who used it last
     # (screen_lock; Eric 2026-11-05): any of its chats may hold it.
@@ -8922,6 +8936,7 @@ def _app_listed(home: Path, store: work_store.Store, out: dict, background: dict
     """``app_list`` past what it needs no work for, all of it one look at the registry."""
     mode = out["policy"]
     out["max_running"] = store.max_running()
+    out["capacity"] = store.capacity()
     from . import work_resolution
     kept = work_resolution.listed(store)
     out["resolved_count"] = store.count(closed=True) - len(kept)

@@ -657,7 +657,11 @@ notes:
     chat's own scope, gateway.session_authorities.active_authority to check it is this bot's,
     gateway.session_finite.held_for_finite_turn to leave one a turn already holds, and
     agent.completion_notices.rendering.format_process_notification for Hermes' own words. Without any of them
-    nothing is sent again: the Bot Chat is told the job needs checking. work_decision asks the bot's
+    nothing is sent again: the Bot Chat is told the job needs checking. A job Hermes forgot before its watcher
+    looked (NousResearch/hermes-agent#156310) is known by its absence from the process registry's _running,
+    _finished and pending_watchers and from the gateway runner's _live_process_watchers, and its workstream goes
+    on with that said; without any of them it's never taken for lost. upstream/test_lost_notice.py runs the real
+    registry and watcher. work_decision asks the bot's
     conduit_work_watch helper which workstreams should hear about a finding, with
     agent.auxiliary_client._resolve_task_provider_model and resolve_provider_client for a model picked from
     Hermes' providers; without them that model is reported as unavailable and nothing is passed on by itself.

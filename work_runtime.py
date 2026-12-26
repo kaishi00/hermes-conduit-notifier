@@ -52,6 +52,29 @@ def token(*values):
     return hashlib.sha256(json.dumps(values,sort_keys=True).encode()).hexdigest()
 
 
+def task(w):
+    """What a workstream was given to do, and where. Its title is a label: naming it anew is no other work (W99, 2026-12-26)."""
+    return token('task',w.goal,w.cwd,w.repo)
+
+
+def given(w):
+    """That as an assignment keeps it. ``scope``: the same with the title, for an older plugin put back."""
+    return dict(task=task(w),scope=token(w.goal,w.title,w.cwd,w.repo))
+
+
+def same_task(home,a,w):
+    """Whether the assignment is still for the work as it is now. One from an older plugin counted the title in."""
+    if 'task' in a:return a['task']==task(w)
+    if a.get('scope')==token(w.goal,w.title,w.cwd,w.repo):return True
+    # Renamed under that plugin. Its chat still has the title it started with, which Hermes may have made unique.
+    try:
+        with closing(sqlite3.connect((home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=.3)) as db:
+            row=db.execute('SELECT title FROM sessions WHERE id=?',(a['session'],)).fetchone()
+        first=(row and row[0]) or ''
+        return any(name and a.get('scope')==token(w.goal,name,w.cwd,w.repo) for name in (first,first.rpartition(' · ')[0]))
+    except Exception:return False
+
+
 def trace(con,ref,reason,**facts):
     con.execute("INSERT INTO events(ref,kind,who,source,text,detail,at) VALUES (?,'runtime','plugin',?,?,?,?)",
                 (ref,'assignment',reason,json.dumps(facts),time.time()))
@@ -100,7 +123,7 @@ def attach(store,w,direct=False,*,group=False,since=None):
             return
         a=dict(id=token(w.ref,w.created_at,w.session_id),ref=w.ref,session=w.session_id,created=w.created_at,
                chat=w.coordinator,reopened=w.reopened_at,turn=w.turn_at,group=bool(group),
-               intent='',jobs={},until=time.time()+LIMIT,scope=token(w.goal,w.title,w.cwd,w.repo),attempt=0)
+               intent='',jobs={},until=time.time()+LIMIT,**given(w),attempt=0)
         if since:
             a.update(since=since,undeclared=True)
             talking(a,store.home,w.session_id,con)
@@ -217,23 +240,24 @@ def begin(store,w,began):
             if a['state']=='completed' and a.get('item') and con.execute("SELECT 1 FROM outbox WHERE id=? AND outcome=''",(a['item'],)).fetchone():return  # still to be delivered
             a=dict(id=token(a['id'],began),ref=w.ref,session=w.session_id,created=w.created_at,
                    chat=w.coordinator,reopened=w.reopened_at,jobs={},until=began+LIMIT,attempt=0,
-                   scope=token(w.goal,w.title,w.cwd,w.repo),since=began,state='working',told=a.get('told',0),
+                   **given(w),since=began,state='working',told=a.get('told',0),
                    **({'after':True} if reported and w.status=='done' else {}))
         if began<=a.get('turn',0):return
         if a['state'] in ('blocked','needs_input') and w.status=='running' and con.execute("SELECT 1 FROM outbox WHERE ref=? AND target=? AND created_at>? AND kind IN ('user_send','send') AND outcome NOT IN ('refused','cancelled')",(w.ref,w.session_id,a['turn'])).fetchone():
             a['reopened']=w.reopened_at
-            a['scope']=token(w.goal,w.title,w.cwd,w.repo)
+            a.update(given(w))
         for key in ('accepted_until','exit_only','frontier','final','question','input_live','read_here','answers'):
             a.pop(key,None)
         if a['state']=='blocked' and a.get('intent')!='completed':
             last=con.execute("SELECT text FROM events WHERE ref=? AND kind='runtime' AND instr(detail,'\"state\"')>0 ORDER BY id DESC LIMIT 1",(w.ref,)).fetchone()
             if last and last[0]=='needs-reconciliation':a['undeclared']=True  # its last turn just ended, whichever version saw it
         if a.pop('replied',None):  # a conversation picks up again whenever the user does
-            a.update(reopened=w.reopened_at,scope=token(w.goal,w.title,w.cwd,w.repo))
+            a.update(reopened=w.reopened_at,**given(w))
         talking(a,store.home,w.session_id,con)
         a.update(turn=began,intent='',until=began+LIMIT)
         owner=current(con,a)
         if owner:
+            if 'task' not in a and same_task(store.home,a,owner):a.update(given(owner))
             after_restart(store,con,a)
             if a.get('uncertain') and accounted(store.home,a):
                 del a['uncertain'];trace(con,w.ref,'launches-accounted')
@@ -266,7 +290,7 @@ def intent(store,w,value,*,caller=None,exit_only=None,on_accept=None):
         elif wait:
             if (now.status!='running' or now.host!=w.host or now.executor!=w.executor or now.error
                     or now.progress.get('screen') or now.progress.get('ready') or now.pinned_at!=w.pinned_at
-                    or token(now.goal,now.title,now.cwd,now.repo)!=a['scope']):gate='wait-scope'
+                    or not same_task(store.home,a,now)):gate='wait-scope'
             elif a['intent'] in ('blocked','completed'):gate='prior-intent'
             elif a.get('uncertain'):gate='unverified'
             elif not a['jobs'] and not pending_asks(con,a,waiting_home=store.home):gate='no-owned-wait'
@@ -283,8 +307,9 @@ def intent(store,w,value,*,caller=None,exit_only=None,on_accept=None):
                         if inspect_job(store.home,a,name,entry,finishing=True)[1]=='delivered':entry['seen']=True
                     if all(j['seen'] for j in a['jobs'].values()) and not pending_asks(con,a,waiting_home=store.home):gate='no-owned-wait'
                 except Exception:
-                    gate='job-identity'
-                    trace(con,w.ref,'wait-handle-unconfirmed',handle=name,generation=a['id'])
+                    if not accounted_for(store.home,a,name):  # reconcile tells the owner of one that was dropped
+                        gate='job-identity'
+                        trace(con,w.ref,'wait-handle-unconfirmed',handle=name,generation=a['id'])
         if wait and not gate:
             from . import work_prereqs
             if not work_prereqs.bind(a,[] if exit_only is None else exit_only):gate='invalid-prerequisites'
@@ -361,29 +386,71 @@ def told(home,sid,name,entry):
 
 
 def left_behind(home,a,name,j):
-    """For a job of a Hermes that has ended, what became of its notice (``told``). '' for any other: one of this process,
-    of another that runs, or one this Hermes picked up again, whose end it tells of itself."""
+    """For a job of a Hermes that has ended, or one this Hermes dropped, what became of its notice (``told``). '' for any
+    other: one of this process, of another that runs, or one this Hermes picked up again, whose end it tells of itself."""
     from . import work_tool
     began=float(work_store.host_stamp().partition(':')[2] or 0)
-    if not (work_tool._host_gone(j['host']) if j.get('host') else j['started']<began):return ''
+    if not (work_tool._host_gone(j['host']) if j.get('host') else j['started']<began) and not dropped(name,j):return ''
     reg=registry();job=reg.get(name) if reg else None
     if not reg or job and (job.exited is not True or job.pid is not None):return ''
-    return told(home,started_in(a,j),name,j)
+    word=told(home,started_in(a,j),name,j)
+    return 'delivered' if word=='missing' and looked(home,a,name,j) else word
 
 
-def after_restart(store,con,a):
+def dropped(name,j):
+    """Whether this very Hermes started the job, holds it no more and has nothing left that could still tell of it. It
+    forgets a job that ran over half an hour as soon as any chat starts another, and a watcher that hadn't looked yet
+    then ends without a word (W100, 2026-12-26; NousResearch/hermes-agent#156310). False when that can't be read."""
+    if j.get('host')!=work_store.host_stamp():return False
+    reg=registry();held=[getattr(reg,x,None) for x in ('_running','_finished')]
+    watched=getattr(getattr(sys.modules.get('gateway.run_api'),'_ACTIVE_RUNNER',None),'_live_process_watchers',None)
+    to_come=getattr(reg,'pending_watchers',None)  # watched once the turn that started it ends
+    if not all(isinstance(x,dict) for x in held) or watched is None or not isinstance(to_come,list):return False
+    # Its watcher first: one that ends now has put the notice on record, or has left the job in the registry.
+    return name not in watched and not any(x.get('session_id')==name for x in to_come) and not any(name in x for x in held)
+
+
+def looked(home,a,name,j):
+    """Whether the owner saw this job's exit itself (process_manage), so it knows what a notice would have said."""
+    from .work_intent import stands
+    try:
+        with closing(sqlite3.connect((home/'state.db').as_uri()+'?mode=ro',uri=True,timeout=.3)) as db:
+            for sid,call,content in db.execute(f"SELECT session_id,tool_call_id,content FROM messages WHERE session_id IN (?,?) AND role='tool' "
+                    f"AND tool_name='process_manage' AND timestamp>=? AND {stands(db,call=True)} ORDER BY id DESC LIMIT 200",
+                    (a['session'],started_in(a,j),j['started'])).fetchall():
+                try:got=json.loads(content)
+                except (TypeError,ValueError):continue
+                if not isinstance(got,dict) or got.get('status')!='exited' or type(got.get('exit_code')) is not int or got.get('error'):continue
+                if 'session_id' in got:
+                    if got['session_id']==name:return True
+                    continue
+                row=db.execute("SELECT tool_calls FROM messages WHERE session_id=? AND role='assistant' AND instr(tool_calls,?)>0 LIMIT 1",(sid,call)).fetchone() if call else None
+                asked=next((x for x in json.loads(row[0]) if x.get('id')==call),None) if row else None
+                if asked and set(re.findall('proc_[0-9a-f]{12}',json.dumps(asked)))=={name}:return True
+    except Exception:log.debug('assignment: what the owner read is unknown',exc_info=True)
+    return False
+
+
+def accounted_for(home,a,name):
+    """Whether it's on record what became of the notice of a job that can't be read any more."""
+    try:return bool(left_behind(home,a,name,a['jobs'][name]))
+    except Exception:return False
+
+
+def after_restart(store,con,a,*,keep=False):
     """Settles the jobs a restart took. Hermes ends them on its way out and keeps their result, but the notice dies with
     the process and is never sent later, so waiting for one never ends (W71, W80 and W81, 2026-12-24). The names of those
     the owner has to be told of, kept in ``lost`` until a turn that was told of them ended. A job that lived on, one whose
-    notice is still to come and anything that can't be read stay as they are; ``reconcile`` looks again."""
+    notice is still to come and anything that can't be read stay as they are; ``reconcile`` looks again.
+    ``keep``: its owner is about to go on, so the job holds its slot until that turn starts and settles it."""
     gone=[]
     try:
         for name,j in a['jobs'].items():
             if j['seen']:continue
             word=left_behind(store.home,a,name,j)
             if word not in ('delivered','missing'):continue
-            j['seen']=True
-            if word=='missing':gone.append(name)
+            j['seen']=word=='delivered' or not keep
+            if word=='missing' and name not in a.get('lost',[]):gone.append(name)
     except Exception:
         log.warning('assignment: jobs from before the restart not read',exc_info=True)
     if gone:
@@ -392,7 +459,7 @@ def after_restart(store,con,a):
     return gone
 
 
-LOST=('Hermes restarted, and these background jobs of yours ended with it or had their notice lost: {jobs}. No notice of them will come. '
+LOST=('These background jobs of yours ended without a notice to you (Hermes restarted or lost it): {jobs}. No notice of them will come. '
       "Read what each saved (process_manage log) and check the current state of what it was for. Start again only what's still needed, "
       "and nothing at all if this turn was asked to change nothing: then only report them.")
 
@@ -703,12 +770,16 @@ def escalate(store,a,reason):
         con.execute("UPDATE work SET status='waiting',updated_at=? WHERE ref=? AND status='running'",(time.time(),a['ref']))
         con.execute("INSERT INTO outbox(id,ref,kind,target,text,created_at,host) VALUES (?,?,'line',?,?,?,?)",(key,a['ref'],a['chat'],line,time.time(),work_store.host_stamp()))
     work_tool._queue_wake(store.home,a['chat'],line,item=key)
+    rest(store,a['ref'])
 
 
 def reconcile(store,ref,generation):
     """Bounded native producer recovery. Never submit a substitute prompt or re-run a command."""
     from . import work_tool
     if not enabled(store.home) or _stopped or work_tool._is_shutting_down():return  # Hermes ends every job on its way out: no failure of theirs
+    with store._db(write=False) as con:
+        a=get(con,ref);row=con.execute('SELECT status FROM work WHERE ref=?',(ref,)).fetchone()
+    if a and a['id']==generation and row and row[0] in IDLE:tend(store,ref);return
     now=time.time()
     reason=None;stranded=False
     with store._db() as con:
@@ -780,6 +851,73 @@ def reconcile(store,ref,generation):
         with store._db() as con:
             trace(con,ref,outcome,handle=name,attempt=a['jobs'][name]['tries'])
     schedule(store,a,delay)
+
+
+IDLE=('waiting','ready','done','failed','interrupted')
+
+
+def tend(store,ref,*,starting=False):
+    """Keeps what is known of the jobs of a card whose turn is over, so its slot is free once none of them can start it
+    again: told, read, stopped or lost. No model is asked. A job that was lost with nobody told goes to its owner once, in
+    the notice's place, when the card only waited; one that needs somebody, failed or says it's done keeps saying so, and
+    its next turn is told. ``starting``: Hermes just started, and its caller recovers. True when the owner has to go on."""
+    from . import work_tool
+    if not enabled(store.home) or _stopped or work_tool._is_shutting_down():return False
+    lost=False
+    with store._db() as con:
+        a=get(con,ref);row=con.execute('SELECT * FROM work WHERE ref=?',(ref,)).fetchone()
+        w=work_store._work(row) if row else None
+        if not a or not w or w.closed_at or w.status not in IDLE or a['state'] in ('stopped','resolved'):return False
+        before=json.dumps(a)
+        if a.get('uncertain') and accounted(store.home,a):
+            del a['uncertain'];trace(con,ref,'launches-accounted')
+        for name,j in a['jobs'].items():
+            if j['seen']:continue
+            try:
+                word='delivered' if withdrawn(a,name,j) else left_behind(store.home,a,name,j)
+                if not word:
+                    job,word=inspect_job(store.home,a,name,j)
+                    if word=='failure':word=failure_delivery(store.home,con,a,name,job)
+                    if word=='missing':word='delivered' if read_by_owner(store.home,a,name,j,job) else ''  # still to be given
+                if word=='delivered':j['seen']=True;trace(con,ref,'job-accounted',handle=name)
+                elif word=='missing' and 'failure' not in j:lost=True
+            except Exception:continue  # not known: it keeps its slot
+        going=bool(lost and w.status=='waiting' and a['state']=='blocked' and a.get('intent') not in ('blocked','completed') and not w.error
+                   and not a.get('uncertain') and not w.progress.get('ready') and not w.progress.get('screen') and not held(con,w)
+                   and coordinated(store) and store.policy(raise_unreadable=True)!='off' and current(con,a))
+        after_restart(store,con,a,keep=going)
+        if json.dumps(a)!=before:put(con,a)
+        left=any(not j['seen'] for j in a['jobs'].values()) or a.get('uncertain')
+    if going:
+        # It holds its slot as an interrupted card too, so nothing can take that before it goes on.
+        if not store.update(ref,status='interrupted',only_if=('waiting',)):return False
+        if not starting:work_tool._recover(store.home,store,work_tool.work_broker.Broker(store.home),[ref])
+        return True
+    if left and not starting:schedule(store,a,120)
+    return False
+
+
+def rest(store,ref=''):
+    """Looks after such cards from now on: one whose turn just ended, or every one as Hermes starts."""
+    if not enabled(store.home) or not store.path.is_file():return
+    try:
+        with store._db(write=False) as con:
+            found=[a for (one,) in con.execute(f"SELECT ref FROM work WHERE {work_store._GOES_ON} AND (?='' OR ref=?)",(ref,ref)).fetchall() if (a:=get(con,one))]
+        for a in found:schedule(store,a,GRACE)
+    except Exception:log.warning('assignment: idle cards not read',exc_info=True)
+
+
+def stranded(store):
+    """The open cards that waited, marked for their bot to check, whose job ended with an earlier Hermes and nobody was
+    told: recovery took only cards that said they were running (W89, 2026-12-26). Marked interrupted, for it to go on."""
+    if not enabled(store.home) or not store.path.is_file():return []
+    with store._db(write=False) as con:rows=[r[0] for r in con.execute(f'SELECT ref FROM work WHERE {work_store._GOES_ON}')]
+    out=[]
+    for ref in rows:
+        try:
+            if tend(store,ref,starting=True):out.append(ref)
+        except Exception:log.warning('assignment: a card from before the restart not read',exc_info=True)
+    return out
 
 
 def resume_owner(store,a,name,job):
@@ -880,6 +1018,7 @@ def recover(store):
             from . import work_tool
             for row in store.outbox_pending():
                 if row['id']==a['item']:work_tool._queue_line_row(store.home,row)
+    rest(store)
 
 
 def restore(store,w,mode,gap):
@@ -887,9 +1026,9 @@ def restore(store,w,mode,gap):
     with store._db() as con:
         a=get(con,w.ref)
         if not a or a['state'] not in ('waiting','recovering') or not current(con,a):return False
-        if con.execute(f'SELECT COUNT(*) FROM work WHERE {work_store._RUNNING}').fetchone()[0]>=store.max_running():return False
+        if not work_store._room(con,store.max_running(),w.ref,back=True):return False
         if con.execute('SELECT 1 FROM steps WHERE ref=? AND ended_at=0',(w.ref,)).fetchone():return False
-        if after_restart(store,con,a) or a.get('lost'):
+        if after_restart(store,con,a,keep=True) or a.get('lost'):
             put(con,a)
             return False  # what it waited for is gone: it goes on with a turn, which is told so
         con.execute("UPDATE work SET status='running',host=? WHERE ref=?",(work_store.host_stamp(),w.ref))
@@ -997,7 +1136,7 @@ def _settle(store,w,body,began,failed):
             except ValueError:
                 if not chatting:save(con,a,'blocked','dependency-receipt-missing');return False
                 waiting=[]
-            due=set()
+            due=set();going=list(waiting)  # what surely starts it again: an answer to come, a job that runs or was just told of
             for name,j in a['jobs'].items():
                 if j['seen']:continue
                 if withdrawn(a,name,j):
@@ -1006,6 +1145,9 @@ def _settle(store,w,body,began,failed):
                     continue
                 try:job,status=inspect_job(store.home,a,name,j,finishing=True)
                 except ValueError:
+                    word=left_behind(store.home,a,name,j)
+                    if word=='delivered':j['seen']=True;continue
+                    if word:waiting.append(name);continue  # dropped while the turn ran: reconcile tells the owner, once
                     trace(con,w.ref,'unverified-job',handle=name)
                     if chatting:continue
                     save(con,a,'blocked','job-receipt-missing');return False
@@ -1034,6 +1176,7 @@ def _settle(store,w,body,began,failed):
                     save(con,a,'blocked','delivery-refused');return False
                 else:
                     waiting.append(name)
+                    if status in ('running','pending') and not bad:going.append(name)
                     if status=='pending' and not bad and job.exited is True and job.exit_code==0:due.add(name)
             if intent=='waiting' and body=='[SILENT]':body=''
             if chatting:
@@ -1089,6 +1232,14 @@ def _settle(store,w,body,began,failed):
                 # Its jobs ended well while it wrote, and their notice is its next turn: finished, and that turn may still add to it.
                 a.update(intent='',told=began)
                 save(con,a,'completed','finished-notice-due')
+                return False
+            if (going and not silent and intent in ('',None,'working') and coordinated(store) and store.policy(raise_unreadable=True)!='off'
+                    and not t._shown_untold(store,w.ref) and not w.closed_at and len(body)<=32000):
+                # It said how things stand while its job still runs (W103, 2026-12-26). The job goes on with it, so nothing is
+                # stuck; but it didn't say this was only a wait, so its bot hears the words as before.
+                a.update(intent='',until=time.time()+LIMIT)
+                save(con,a,'waiting','report-while-waiting')
+                schedule(store,a,GRACE)
                 return False
             if intent!='completed' or waiting or not body.strip() or body.strip()=='[SILENT]' or len(body)>32000:
                 save(con,a,'blocked','needs-reconciliation');return False
@@ -1308,7 +1459,7 @@ def peer_receipt(home,chat,text):
                 w=current(con,a) if a else None
                 if (not w or w.status!='running' or w.error or w.progress.get('ready') or w.progress.get('screen')
                         or a['state'] not in ('working','waiting','recovering') or a['intent']=='blocked'
-                        or a['scope']!=token(w.goal,w.title,w.cwd,w.repo) or not work_passive.clear_edges(con,w,ask)):
+                        or not same_task(home,a,w) or not work_passive.clear_edges(con,w,ask)):
                     return False
                 bound=con.execute("SELECT detail FROM events WHERE ref=? AND key=? AND kind='dependency_bound'",
                                   (ref,'edge:'+ask.ask_id)).fetchone()

@@ -31,7 +31,8 @@ def test_everything_else_is_still_checked(runtime,on,home,hermes,monkeypatch,cas
     if case=='unverified':runtime.jobs[JOB].notify_on_complete=False;launch(runtime,'proc_0f2b8f0dc1aa',8).pid=9;runtime.jobs.clear()
     if case=='user-wrote':on.event_add('W1','user','user','Are you there?')
     end(runtime,'It is running.' if case=='words' else '[SILENT]','blocked' if case=='said-blocked' else None,failed=case=='failed')
-    assert rt.state(on,'W1')!='waiting' or case=='settled'
+    # Words beside a running job leave it waiting on that job, and its bot is told them (test_capacity_and_waits).
+    assert (rt.state(on,'W1')=='waiting')==(case=='words') or case=='settled'
     if case not in ('settled',):assert 'wait-inferred-v25' not in why(on)
 
 

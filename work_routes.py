@@ -269,7 +269,7 @@ def forward(store,source,target,fact,impact='',wake=None,hint=False,chance=None)
     opened=False
     try:
         if modes[1]=='parked' and now[1].status=='waiting':
-            opened=store.reopen(target.ref,running_limit=store.max_running(),if_open=True)
+            opened=store.reopen(target.ref,running_limit=store.max_running(),if_open=True,nudge=True)
             if not opened:return {'ok':True,'route':'INFORM','key':key,'why':'no-slot'}
         elif not same(target,store.get(target.ref)) or not eligible(store,store.get(target.ref)):raise ValueError
         # Kept as sent before it goes: the ledger forgets it after two weeks, and its row in the chat would read as the user's.

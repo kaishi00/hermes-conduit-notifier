@@ -2166,7 +2166,9 @@ and every bot's own setting too:
   another found or made without the coordinator passing it on. It can't send
   to, stop or start work; if it needs another workstream to do something, it
   says so in its report.
-- `work_list` still returns the full list by default. For discovery, pass
+- `work_list` says how much more the bot can take on (`capacity`, as the
+  dashboard route below gives it) and what each workstream that holds a slot
+  does in it (`slot`). It still returns the full list by default. For discovery, pass
   `compact: true` to leave out checklists and result excerpts. Links, errors,
   status, ownership and access rules stay the same. Compact also omits the
   result placeholder when the originating call gets to speak first. Use
@@ -2692,7 +2694,7 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| GET | `/api/plugins/conduit_push/workstreams` | `{ok, policy, bot, bot_chat, bot_chat_agents, coordination, counts, resolved_count, workstream_sessions, workstream_sessions_rev, screen, work}` |
+| GET | `/api/plugins/conduit_push/workstreams` | `{ok, policy, bot, bot_chat, bot_chat_agents, coordination, counts, max_running, capacity, resolved_count, workstream_sessions, workstream_sessions_rev, screen, work}` |
 | GET | `/api/plugins/conduit_push/workstreams?resolved=1&before=<closed_at>` | `{ok, ..., work, more}` |
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/send` with `{text, how?}` | `{ok, outcome, work}` |
 | POST | `/api/plugins/conduit_push/workstreams/<ref>/stop`, `/continue` or `/check` | `{ok, work}` |
@@ -2746,6 +2748,14 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
   restart left for you, and screen asks), `ready`, `waiting` (asks to other bots) and `background`: the
   background processes the Bot Chat and its open workstreams' chats started
   that still run (plugin 0.248.0+), on the Resolved list too (plugin 0.248.1+).
+- `capacity` says how much more the bot can take on: `{limit, held, free,
+  working, waiting, needs_you, unclear}`. `free` is how many workstreams it
+  could start now, by the very count a start is refused by, and the last four
+  add up to `held`. `waiting` ones go on by themselves (a background job, an
+  answer or their agents) and so keep their slot, whatever their card says;
+  `unclear` ones have records the plugin can't read, and never count as free.
+  `counts` stays as it was for older apps: its `working` includes healthy waits.
+  An older plugin sends no `capacity`; show no free number then.
 - `screen` says who holds the bot's screen now (`controlling`, null when
   nobody), who used it last (`last`) and who waits for it (`waiting`), each
   with `session_id`, `kind` (`workstream`, `bot_chat` or `chat`), `ref`,
