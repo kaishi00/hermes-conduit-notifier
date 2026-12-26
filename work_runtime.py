@@ -243,6 +243,7 @@ def begin(store,w,began):
             a=dict(id=token(a['id'],began),ref=w.ref,session=w.session_id,created=w.created_at,
                    chat=w.coordinator,reopened=w.reopened_at,jobs=due,until=began+LIMIT,attempt=0,
                    **given(w),since=began,state='working',told=a.get('told',0),
+                   **({'lost':a['lost']} if a['state']=='completed' and a.get('lost') else {}),
                    **({'after':True} if reported and w.status=='done' else {}))
         if began<=a.get('turn',0):return
         if a['state'] in ('blocked','needs_input') and w.status=='running' and con.execute("SELECT 1 FROM outbox WHERE ref=? AND target=? AND created_at>? AND kind IN ('user_send','send') AND outcome NOT IN ('refused','cancelled')",(w.ref,w.session_id,a['turn'])).fetchone():
@@ -259,6 +260,7 @@ def begin(store,w,began):
         owner=current(con,a)
         if owner:
             if 'task' not in a and same_task(store.home,a,owner):a.update(given(owner))
+            settle_refused(con,a)
             after_restart(store,con,a)
             if a.get('uncertain') and accounted(store.home,a):
                 del a['uncertain'];trace(con,w.ref,'launches-accounted')
@@ -427,7 +429,7 @@ def looked(home,a,name,j):
                     (a['session'],started_in(a,j),j['started'])).fetchall():
                 try:got=json.loads(content)
                 except (TypeError,ValueError):continue
-                if not isinstance(got,dict) or got.get('status')!='exited' or got.get('exit_code')!=0 or got.get('error'):continue
+                if not isinstance(got,dict) or got.get('status')!='exited' or type(got.get('exit_code')) is not int or got['exit_code'] or got.get('error'):continue
                 if 'session_id' in got:
                     if got['session_id']==name:return True
                     continue
@@ -442,6 +444,16 @@ def accounted_for(home,a,name):
     """Whether it's on record what became of the notice of a job that can't be read any more."""
     try:return bool(left_behind(home,a,name,a['jobs'][name]))
     except Exception:return False
+
+
+def settle_refused(con,a):
+    """Jobs whose notice Hermes won't give are the owner's to hear of in the turn that starts, with those a restart took, so
+    none of them holds that turn's wait or report back."""
+    names=[name for name,j in a['jobs'].items() if j.get('refused') and not j['seen']]
+    for name in names:a['jobs'][name]['seen']=True
+    if names:
+        a['lost']=[*a.get('lost',[]),*(name for name in names if name not in a.get('lost',[]))]
+        trace(con,a['ref'],'refused-jobs-told',handles=names)
 
 
 def after_restart(store,con,a,*,keep=False):
@@ -864,7 +876,7 @@ IDLE=('waiting','ready','done','failed','interrupted')
 UNTOLD=900  # a failed job's notice that hasn't come by now won't, where Hermes doesn't say what it still watches
 # Why a card was left for its bot though it only waited: a job that couldn't be read or a turn that didn't say. Every other
 # reason (its deadline, a refused notice, changed settings, its own word) was meant, and holds.
-UNREAD=('job-receipt-missing','needs-reconciliation','job or dependency ownership uncertain')
+UNREAD=('job-receipt-missing','needs-reconciliation','job or dependency ownership uncertain','recovery read limit reached')
 
 
 def last_reason(con,ref):
@@ -899,7 +911,7 @@ def tend(store,ref,*,starting=False):
                     if word=='missing' and read_by_owner(store.home,a,name,j,job):word='delivered'
                     elif word=='missing' and 'failure' not in j:word=''  # still to be given
                 if word=='delivered':j['seen']=True;trace(con,ref,'job-accounted',handle=name)
-                elif word=='refused' or word=='missing' and 'failure' in j and (over or time.time()-j['failure'].get('at',0)>UNTOLD):
+                elif word=='refused' or word=='missing' and 'failure' in j and (over or time.time()-j['failure'].setdefault('at',time.time())>UNTOLD):
                     # Hermes won't tell of it any more, so it starts nothing; still unheard, for whoever goes on.
                     j['refused']=True;trace(con,ref,'job-refused',handle=name)
                 elif word=='missing' and 'failure' not in j:lost=True;here=here and j.get('host')==work_store.host_stamp()

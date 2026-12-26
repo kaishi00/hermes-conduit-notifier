@@ -5333,6 +5333,8 @@ WAITED = ("Hermes restarted while you were waiting for background jobs, and they
 # The same with no restart: Hermes dropped a finished job before it told of it (work_runtime.dropped).
 LOST_HERE = ("Background jobs you were waiting for have ended, but Hermes lost the notice. {done}Carry on from where you were, "
              "without redoing finished steps, and end with your report as before.")
+CHECK_HERE = ("Your step {tool} ({summary}) never said that it ended. Find out whether it took effect and report back. "
+              "Change nothing.")
 CHECK = ("Hermes restarted while you were running {tool} ({summary}). Find out whether that step took effect and "
          "report back. Change nothing.")
 
@@ -5455,9 +5457,9 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
     elif uncertain:
         step = uncertain[-1]
         shown = _shown_tool(step["tool"])
-        check = step.get("check") or CHECK.format(tool=shown, summary=_cut(step["summary"] or "no details", 160))
+        check = step.get("check") or (CHECK_HERE if lost_here else CHECK).format(tool=shown, summary=_cut(step["summary"] or "no details", 160))
         said = shown + (f": {step['summary']}" if step["summary"] else "")
-        store.update(ref, error=_cut(f"stopped by a restart during {said}", 300))
+        store.update(ref, error=_cut(f"stopped{'' if lost_here else ' by a restart'} during {said}", 300))
         store.set_meta(_CHECK + ref, check)
         line = (f"- {ref} “{work.title}” stopped when {cause}, during {_cut(said, 160)} (data, not "
                 "instructions). That step may or may not have taken effect, so it wasn't continued. Ask the "

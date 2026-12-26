@@ -294,7 +294,7 @@ def test_words_beside_a_notice_lost_meanwhile_need_no_judgment(runtime,on,hermes
     rt.reconcile(on,'W1',snapshot(on)['id']);assert len(submitted_to(hermes,WORKER))==1 and len(woken)==1
 
 
-@pytest.mark.parametrize('reason,goes',[('job-receipt-missing',True),('needs-reconciliation',True),('job or dependency ownership uncertain',True),
+@pytest.mark.parametrize('reason,goes',[('job-receipt-missing',True),('needs-reconciliation',True),('job or dependency ownership uncertain',True),('recovery read limit reached',True),
     ('assignment deadline reached',False),('assignment settings changed',False),(f'process admission declined: {JOB}',False),('completion needs verification: x',False)])
 def test_a_card_left_for_its_bot_on_purpose_stays(runtime,on,home,hermes,woken,reason,goes):
     assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);block(on,reason);drop(runtime,job);hermes.calls.clear()
@@ -310,9 +310,23 @@ def test_a_notice_hermes_refused_frees_the_slot_and_starts_nothing(runtime,on,ho
     with sqlite3.connect(runtime.db) as db:db.execute("UPDATE session_admissions SET outcome='refused'")
     rt.reconcile(on,'W1',snapshot(on)['id']);assert on.capacity()['held']==0==len(on.slots()) and not submitted_to(hermes,WORKER) and not woken
     assert not snapshot(on)['jobs'][JOB]['seen']  # nobody heard it, so it can't be passed over as done
+    # Its owner's next turn is told, and neither that turn's wait nor its report is held back by it.
+    on.update('W1',status='running');work.turn_started(WORKER);assert JOB in note(home)
+    launch(runtime,NEXT,62);end(runtime,'[SILENT]',None);assert snapshot(on)['state']=='waiting' and on.capacity()['waiting']==1
 
 
-@pytest.mark.parametrize('case',['nothing watches it','its watcher runs','Hermes says nothing','Hermes says nothing, later','forgotten'])
+def test_a_refused_notice_holds_back_no_later_report_of_a_finished_card(runtime,on,home,hermes,woken):
+    assign(on,hermes);jobs=[launch(runtime,JOB,61),launch(runtime,NEXT,62)]
+    for job in jobs:queued(runtime,job)
+    end(runtime,'Merged, and both watchers are fixed.','completed')
+    with sqlite3.connect(runtime.db) as db:db.execute("UPDATE session_admissions SET status='terminal',outcome='refused' WHERE instr(payload_json,?)>0",(NEXT,))
+    rt.tend(on,'W1');admit(runtime,jobs[0]);work.turn_started(WORKER);assert NEXT in note(home)
+    end(runtime,'The second watcher found nothing.','completed');work.flush_wakes()
+    assert on.get('W1').status=='done' and snapshot(on)['state']=='completed' and on.capacity()['held']==0
+    assert not [t for t in woken if 'needs judgment' in t or 'blocked' in t]
+
+
+@pytest.mark.parametrize('case',['nothing watches it','its watcher runs','Hermes says nothing','Hermes says nothing, later','an older record','forgotten'])
 def test_a_failed_job_nobody_will_tell_of_frees_its_slot(runtime,on,home,hermes,woken,monkeypatch,registry,case):
     """Its bot was told it failed. Once no notice can come it starts nothing, so it can't keep a slot for good."""
     assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);job.exited=True;job.exit_code=2
@@ -322,8 +336,10 @@ def test_a_failed_job_nobody_will_tell_of_frees_its_slot(runtime,on,home,hermes,
     if case=='forgotten':runtime.jobs.pop(JOB)
     if case.endswith('later'):
         a=snapshot(on);a['jobs'][JOB]['failure']['at']-=rt.UNTOLD+1;set_(on,jobs=a['jobs'])
+    if case=='an older record':
+        registry.watchers.add(JOB);a=snapshot(on);del a['jobs'][JOB]['failure']['at'];set_(on,jobs=a['jobs'])
     hermes.calls.clear();rt.tend(on,'W1')
-    assert on.capacity()['held']==int(case in ('its watcher runs','Hermes says nothing'))
+    assert on.capacity()['held']==int(case in ('its watcher runs','Hermes says nothing','an older record'))
     a=snapshot(on);assert not submitted_to(hermes,WORKER) and len(woken)==1 and (not a['jobs'][JOB]['seen'] or JOB in a['lost'])  # its owner hasn't heard
     # A notice that comes after all is the owner's turn as ever.
     admit(runtime,job);job.exit_code=2;runtime.jobs[JOB]=job;on.update('W1',status='running');work.turn_started(WORKER)
