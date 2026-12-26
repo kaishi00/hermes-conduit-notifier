@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.4 (2026-12-26)
+
+### Fixes
+
+- After a Hermes restart, workstreams that were cut off or waiting on a background job carry on by themselves again.
+  Conduit asked Hermes to continue them a few seconds before it could take messages, so each stayed interrupted and
+  the Bot Chat wasn't told either.
+- A workstream started by a background job's late notice is no longer told at the same time that none will come.
+
 ## 0.350.3 (2026-12-26)
 
 ### Fixes
