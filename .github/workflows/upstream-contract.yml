@@ -79,9 +79,10 @@ jobs:
     name: Hermes ${{ matrix.ref }}
     needs: refs
     runs-on: ubuntu-latest
-    # A run takes 15 to 19 minutes, and a canary's more: at 20 a slow one was
-    # cut off and read as Hermes breaking us (notifier issue 1925).
-    timeout-minutes: 40
+    # A run takes 27 to 38 minutes, and a canary's more. A slow runner's was cut
+    # off at 40 with every test passing (#2037), and before that at 20, which read
+    # as Hermes breaking us (notifier issue 1925).
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
