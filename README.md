@@ -2470,6 +2470,15 @@ and every bot's own setting too:
   `hermes -p <bot> conduit-push work status` prints the day's counts: reads
   and their tokens, flags, work update turns, and messages with how far
   each got.
+- In the new way of working, the helper instead decides per workstream whether
+  a report concerns it, and the plugin puts the report in that one's inbox
+  for its next turn, or into its chat at once when it can't wait. A
+  workstream that knows who needs a fact sends it itself (`work_progress`
+  with `inform`, alone or with the rest of its report); a note that can't go
+  says why. One workstream may send another 10 notes an hour, and may start
+  or join 10 turns an hour over all of them; past that a note waits in the
+  inbox. The Bot Chat's own note has each fact once, with who it was passed
+  to.
 - What the Bot Chat does itself is decided by how long the work runs, not by
   which tool it uses. Under every setting it keeps its own tools: the work
   tools, `memory` and the memory provider's, and what shows you something or

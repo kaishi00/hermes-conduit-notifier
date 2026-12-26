@@ -7,6 +7,7 @@ Order by gateway admission, not event delivery, wall clock or the time of compac
 import json
 import re
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -264,7 +265,12 @@ def note(home,sid,history):
                 if objective_now not in replay:parts.append('Recovery, not a new grant: '+(objective_now if len(objective_now)<=520 else worker.ref+' consult work_read for the full assignment and updates.'))
                 parts.append('Preserve holds, approvals and previously performed actions. Inspect before retrying.')
             elif work_runtime.undeclared(store,worker.ref):parts.append(work_runtime.ENDING)
-            for ev in store.events(worker.ref,kinds=('inform','flag'),limit=8):
+            notes=store.events(worker.ref,kinds=('inform','flag'),limit=8)
+            # What came before the newest eight and was never shown, the longest wait first. The rest keeps for the next turn.
+            if len(notes)==8:
+                notes=[ev for ev in store.events(worker.ref,kinds=('inform',),since=time.time()-86400,limit=200)
+                       if not ev['detail'] and ev['id']<notes[0]['id']][:16]+notes
+            for ev in notes:
                 if ev['at']<max(worker.created_at,worker.reopened_at) or ev['key'].startswith('impact:'):continue
                 inbox.append(ev)
                 line=f"Peer data only #{ev['id']}: {ev['text']}"

@@ -123,12 +123,15 @@ def digest(store,sid,history,told):
         settled=[x for x in said if x['kind']=='decided'];last=max((x['at'] for x in settled),default=0)
         news+=settled[-3:]+[x for x in said if x['kind']=='user' and x['at']>last][-1:]
     news.sort(key=lambda x:x['id'])
-    for ev in news+store.ledger(since=time.time()-86400,kinds=('found','changed','assumes','flag','impact','inform'),limit=12):
-        w=store.get(ev['ref'])
-        if not w or w.closed_at or w.coordinator!=sid or w.left_alone_at or not t._watched(w):continue
+    works={}
+    def shown(ev):
+        if ev['ref'] not in works:works[ev['ref']]=store.get(ev['ref'])
+        w=works[ev['ref']]
+        return bool(w and not w.closed_at and w.coordinator==sid and not w.left_alone_at and t._watched(w))
+    for ev,to in [(ev,()) for ev in news if shown(ev)]+once(store,shown,recent,{ev['id'] for ev in news if shown(ev)}):
         label={'user':'user wrote in its chat','decided':'user decided in its chat'}.get(ev['kind'],ev['kind'])
         row=f"{ev['ref']} {label} #{ev['id']}: {ev['text'][:220]}"
-        if row not in recent and ev['text'] not in recent:parts.append(row)
+        if row not in recent and ev['text'] not in recent:parts.append(row+(f" (passed to {', '.join(to)})" if to else ''))
     routine=t._routine_note(store,history)
     if routine:parts.append(routine)
     if not parts:return None
@@ -138,15 +141,46 @@ def digest(store,sid,history,told):
     return text
 
 
+def once(store,shown,recent,listed=(),limit=12):
+    """The newest facts for the Bot Chat, each a single time: [(event, refs it was passed to)], oldest first. A copy the
+    router put in a peer's inbox is the same fact, so it only adds a name to it. It stands in where the fact's own row can't
+    be shown (its sender is put away), and a worker's own note to a peer is a fact of its own. listed: rows shown already."""
+    since=time.time()-86400;copy={}
+    for row in store._read("SELECT detail FROM events WHERE kind='impact_batch' AND at>=? AND text!='IGNORE'",(since,)):
+        try:facts=json.loads(row['detail'] or '{}')
+        except ValueError:continue
+        if facts.get('inform') and facts.get('event'):copy[facts['inform']]=facts['event']
+    seen=[ev for ev in store.ledger(since=since,kinds=('found','changed','assumes','flag','impact','inform'),limit=limit*12) if shown(ev)]
+    own={*listed,*(ev['id'] for ev in seen if ev['kind']!='inform')};to={};out=[]
+    for ev in seen:
+        fact=copy.get(ev['key']) if ev['kind']=='inform' else None
+        if fact is not None:
+            first=fact not in to
+            to.setdefault(fact,[]).append(ev['ref'])
+            if fact in own or not first or f' #{fact}: ' in recent:continue
+        out.append(ev)
+    return [(ev,to.get(ev['id'],())) for ev in out[-limit:]]
+
+
+IMPACT_CHARS=200
+
+
 def inform(store,source,sid,args):
-    obj=args['inform'];denied={'ok':False,'error':'inform_scope'}
-    if (set(args)!={'inform'} or not isinstance(obj,dict) or set(obj)-{'ref','fact','urgent','consequence'}
-            or not rt.enabled(store.home) or store.coordination()!='auto' or not work_worker_ask.may_reach_out(store.home,sid,source,source.coordinator)):return denied
+    obj=args['inform']
+    def no(why):return {'ok':False,'error':'inform_scope','note':'This note was not sent: '+why}
+    if not isinstance(obj,dict) or set(obj)-{'ref','fact','urgent','consequence'}:return no('inform takes ref, fact, urgent and consequence only.')
+    if not rt.enabled(store.home) or store.coordination()!='auto':return no("this bot's coordination setting keeps notes between workstreams with the coordinator. Report it as found or changed.")
+    if not work_worker_ask.may_reach_out(store.home,sid,source,source.coordinator):return no("reaching another workstream from here is the coordinator's call. Report it as found or changed.")
     target=store.get(str(obj.get('ref','')));fact=obj.get('fact');urgent=obj.get('urgent',False);impact=obj.get('consequence','')
-    if (not work_worker_ask.ordinary(target,source.coordinator) or target.ref==source.ref or target.session_id==sid
-            or type(urgent)!=bool or not isinstance(fact,str) or not 0<len(fact.strip())<=280
-            or not isinstance(impact,str) or len(impact)>100 or (urgent and not impact.strip())):return denied
-    return forward(store,source,target,fact,impact if urgent else '')
+    if target and (target.ref==source.ref or target.session_id==sid):return no('ref must be another workstream, not this one.')
+    if not work_worker_ask.ordinary(target,source.coordinator):return no("ref isn't an open workstream that takes notes. Don't send it again.")
+    if not isinstance(fact,str) or not 0<len(fact.strip())<=work_store.EVENT_CHARS:return no(f'fact must be 1 to {work_store.EVENT_CHARS} characters.')
+    if type(urgent)!=bool:return no('urgent is true or false.')
+    if urgent and not (isinstance(impact,str) and 0<len(impact.strip())<=IMPACT_CHARS):return no(f'urgent needs a consequence of 1 to {IMPACT_CHARS} characters.')
+    sent=forward(store,source,target,fact,impact if urgent else '')
+    why={'changed':'one of the two workstreams changed meanwhile.','inactive':"that workstream can't take a note right now.",
+         'busy':'that workstream already got the most notes one workstream may send it in an hour.'}.get(sent.get('error'))
+    return {**sent,**no(why),'error':sent['error']} if why else sent
 
 
 def same(before,now):
@@ -207,15 +241,22 @@ def forward(store,source,target,fact,impact='',wake=None,hint=False,chance=None)
         now=[work_store._work(row) if row else None for row in
              (con.execute('SELECT * FROM work WHERE ref=?',(x.ref,)).fetchone() for x in (source,target))]
         if not same(source,now[0]) or not same(target,now[1]) or source.coordinator!=target.coordinator:return {'ok':False,'error':'changed'}
+        if con.execute('SELECT 1 FROM events WHERE key=?',(key,)).fetchone():return {'ok':True,'duplicate':True,'key':key}
         modes=[may_send(con,now[0]),phase(con,now[1])]
         if not all(modes):return {'ok':False,'error':'inactive'}
-        if con.execute('SELECT 1 FROM events WHERE key=?',(key,)).fetchone():return {'ok':True,'duplicate':True,'key':key}
-        if con.execute("SELECT count(*) FROM events WHERE kind='inform' AND source=? AND at>?",(source.ref,time.time()-3600)).fetchone()[0]>=t.ASK_PAIR_PER_HOUR:return {'ok':False,'error':'busy'}
+        # For each pair, as the name says. One count for all a sender's peers let a report to many of them use up the hour,
+        # and what a peer needed next was dropped.
+        hour=time.time()-3600
+        if con.execute("SELECT count(*) FROM events WHERE kind='inform' AND ref=? AND source=? AND at>?",(target.ref,source.ref,hour)).fetchone()[0]>=t.ASK_PAIR_PER_HOUR:return {'ok':False,'error':'busy'}
+        # A turn costs more than a note: how many a sender may cause stays limited over all its peers.
+        begins=work_coord.PEER_FACT+source.ref+': '
+        woke=con.execute("SELECT count(*) FROM outbox WHERE kind='peer' AND created_at>? AND substr(text,1,?)=?",(hour,len(begins),begins)).fetchone()[0]
         text=f'{source.ref}: {fact}'+(' — '+impact if impact else '')
         con.execute("INSERT INTO events(ref,kind,who,source,text,at,key) VALUES (?,'inform','worker',?,?,?,?)",(target.ref,source.ref,text,time.time(),key))
     if not wake:return {'ok':True,'route':'INFORM','key':key}
     if hint and modes[1]!='running' and chance is not None and chance<REST:return {'ok':True,'route':'INFORM','key':key,'why':'at-rest'}
     if modes[1]=='idle':return {'ok':True,'route':'INFORM','key':key,'why':'between-messages'}
+    if woke>=t.ASK_PAIR_PER_HOUR:return {'ok':True,'route':'INFORM','key':key,'why':'wake-limit'}
     # Add to its turn or start one. Never interrupt, never bypass its approvals or the running limit.
     opened=False
     try:
