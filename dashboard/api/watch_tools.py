@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
-from . import capabilities, core, gemini_qwen_live, hermes_calls, memory, pairing, voice_calls, watch_audio, watch_jobs, watch_memory
+from . import capabilities, core, gemini_qwen_live, gpt_live, hermes_calls, memory, pairing, voice_calls, watch_audio, watch_jobs, watch_memory
 
 logger = core.logger
 router = core.router
@@ -1224,6 +1224,15 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
     audio = body.get("audio", False)
     if not isinstance(audio, bool):
         raise core.TokenError(400, "audio must be true or false")
+    # Who pays for the call's GPT-Live, and its time limit on Nous credits. The
+    # answer repeats the billing, so the iPhone knows this host understood it.
+    billing = body.get("audio_billing", "subscription")
+    if billing not in ("subscription", gpt_live.GPT_LIVE_NOUS):
+        raise core.TokenError(400, "audio_billing must be subscription or nous")
+    limit_minutes = body.get("audio_limit_minutes", 0)
+    if (not isinstance(limit_minutes, int) or isinstance(limit_minutes, bool)
+            or not 0 <= limit_minutes <= watch_audio.WATCH_AUDIO_MAX_LIMIT_MINUTES):
+        raise core.TokenError(400, "audio_limit_minutes must be a number of minutes")
     if audio and not watch_audio._watch_audio_client_available():
         raise core.TokenError(501, "Watch audio needs the websockets package on this host")
     carry_from = body.get("carry_jobs_from")
@@ -1333,7 +1342,7 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
             # A relay from before Watch audio opened a grant without it.
             _close_watch_grant_on_relay_later(grant, relay)
             raise core.TokenError(501, "The push relay doesn't support Watch audio yet")
-        grant.audio = watch_audio._WatchAudioBridge(grant, secret)
+        grant.audio = watch_audio._WatchAudioBridge(grant, secret, billing=billing, limit_minutes=limit_minutes)
     carried_from: Optional[_WatchGrant] = None
     if server is not None:
         options = watch_jobs._clean_job_options(body.get("job_options"))
@@ -1391,7 +1400,7 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
         # older plugin's Watch sends those jobs through the iPhone.
         **({"job_profiles": list(grant.jobs.profiles)} if grant.jobs is not None else {}),
         **({"jobs_carried_from": carried_from.grant_id} if carried_from is not None else {}),
-        **({"audio": {"url": grant.audio.watch_url(), "version": watch_audio.WATCH_AUDIO_VERSION,
+        **({"audio": {"url": grant.audio.watch_url(), "version": watch_audio.WATCH_AUDIO_VERSION, "billing": billing,
                       "engines": watch_audio._watch_audio_grant_engines(grant.audio.runtime, profile)}} if grant.audio is not None else {}),
     }
 

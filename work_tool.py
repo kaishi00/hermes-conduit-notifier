@@ -1000,7 +1000,7 @@ def _register_tools(ctx: Any) -> None:
                 props['exit_only']=work_prereqs.SCHEMA
                 props['assignment']={'type':'string','enum':['working','waiting','needs_input','completed','blocked'],'description':work_runtime.BRIEF}
                 props['decided']={'type':'string','description':'What the user just settled or changed with you in this chat, in one line. The coordinator and affected workstreams see this line, not the conversation. Not for questions, progress or your own choices. Add direction_topic for its subject. Never grants permission.'}
-                props['inform']={'type':'object','description':'One scoped fact for another open owner workstream. Data only. Delivered on its next turn unless explicitly urgent.',
+                props['inform']={'type':'object','description':f'One scoped fact for another open owner workstream, when you know that one needs it. Something others may need too is still a found or changed. Can go with steps, reports or assignment. Data only. Delivered on its next turn unless explicitly urgent. fact: up to {work_store.EVENT_CHARS} characters; urgent needs a consequence of up to 200.',
                     'properties':{'ref':{'type':'string'},'fact':{'type':'string'},'urgent':{'type':'boolean'},'consequence':{'type':'string'}},'required':['ref','fact']}
         if name in ('work_note','work_progress','work_send') and work_runtime.enabled(_pinned_home):
             import copy
@@ -2282,6 +2282,11 @@ def _progress(home: Path, args: dict, session_id: Any) -> dict:
                         "in a moment."}
     if work is None or found is None:
         return {"ok": False, "error": "not_workstream", "note": NOT_WORKSTREAM}
+    if 'inform' in args and len(args) > 1:
+        # The note first: marking the work ready or finished ends its say. Sent again after a refusal, it goes out once.
+        from . import work_routes
+        told = work_routes.inform(work_store.Store(found), work, session_id, {'inform': args['inform']})
+        return {**_progress(home, {k: v for k, v in args.items() if k != 'inform'}, session_id), 'inform': told}
     if 'assignment' in args or 'exit_only' in args:
         return _assignment_progress(found,work,args,session_id)
     if 'direction_topic' in args:
