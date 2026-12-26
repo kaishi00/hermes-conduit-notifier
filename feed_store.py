@@ -511,6 +511,9 @@ class FeedStore:
             if by_hermes and not feed["hermes_reports"]:
                 raise FeedError("not_allowed", "The user hasn't let Hermes file reports in this feed", 403)
             dedupe = report.get("id")
+            if dedupe and by_hermes:
+                # Its own retries only: a script's ids hold no space, so neither ever drops the other's report.
+                dedupe = f"{BY_HERMES} {dedupe}"
             if dedupe:
                 seen = db.execute("SELECT report FROM dedupes WHERE feed = ? AND dedupe = ? AND at > ?",
                                   (feed_id, dedupe, now - DEDUPE_S)).fetchone()

@@ -256,6 +256,43 @@ def test_a_report_sent_twice_is_filed_and_pushed_once(store, sent):  # noqa: F81
     assert (first["duplicate"], again["duplicate"], again["id"]) == (False, True, first["id"]) and len(sent) == 1
 
 
+def test_the_same_id_from_a_script_and_from_hermes_is_two_reports(store, sent):  # noqa: F811
+    feed = store.create_feed("Papers", hermes_reports=True)
+    script = feeds.parse_report(b'{"title": "Script", "id": "digest:1"}')
+    call = dict(action="report", feed="Papers", title="Hers", id="digest:1")
+    assert not _run(store, **call)["duplicate"] and not store.post(feed["id"], script)["duplicate"]
+    assert _run(store, **call)["duplicate"] and store.post(feed["id"], script)["duplicate"]
+    assert sorted((report["title"], report["by"]) for report in store.reports()["reports"]) == [
+        ("Hers", "hermes"), ("Script", None)]
+
+
+@pytest.mark.parametrize("dot", feeds.INBOX_DOT_SETTINGS)
+def test_the_inbox_dot_setting_and_the_permission_never_touch_each_other(store, sent, dot):  # noqa: F811
+    feed = store.create_feed("Papers")
+    kept = store.update_feed(feed["id"], {"inbox_dot": dot})
+    assert (kept["inbox_dot"], kept["hermes_reports"]) == (dot, False)
+    assert _run(store, action="report", feed="Papers", title="One")["error"] == "not_allowed"
+    _run(store, action="update", feed="Papers", hermes_reports=True)
+    assert _run(store, action="report", feed="Papers", title="One", severity="warning")["ok"]
+    after = store.feed(feed["id"])
+    assert (after["inbox_dot"], after["hermes_reports"]) == (dot, True)
+    assert (after["unread"], after["dot_unread"]) == (1, 1 if dot in ("all", "warning") else 0)
+
+
+def test_each_older_store_gains_only_the_columns_it_lacks(store, sent):  # noqa: F811
+    """A store from the plugin with the Inbox dot (0.346.0), and one from before it."""
+    feed = store.create_feed("Papers")
+    store.update_feed(feed["id"], {"inbox_dot": "critical"})
+    for gone, dot in ((("hermes_reports",), "critical"), (("hermes_reports", "inbox_dot"), "all")):
+        with sqlite3.connect(store.path) as db:
+            for column in gone:
+                db.execute(f"ALTER TABLE feeds DROP COLUMN {column}")
+        read = store.feed(feed["id"])
+        assert (read["inbox_dot"], read["hermes_reports"]) == (dot, False)
+        written = store.update_feed(feed["id"], {"pinned": True})
+        assert (written["inbox_dot"], written["hermes_reports"]) == (dot, False)
+
+
 def test_a_feed_takes_a_minutes_reports_from_hermes_as_from_a_script(store, sent):  # noqa: F811
     store.create_feed("Papers", hermes_reports=True)
     answers = [_run(store, action="report", feed="Papers", title=str(n)) for n in range(feeds.REPORTS_A_MINUTE + 1)]
