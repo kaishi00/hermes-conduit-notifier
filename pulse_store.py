@@ -533,6 +533,10 @@ CREATE TABLE IF NOT EXISTS proposals (
     state TEXT NOT NULL DEFAULT 'waiting',
     change_id TEXT NOT NULL DEFAULT '',
     undo_id TEXT NOT NULL DEFAULT '',
+    -- Where Add would send it instead, while its phone never came for the
+    -- change and another is in use: {device, name, fields, line} as its card
+    -- says it, or "" (pulse_proposals.look_elsewhere).
+    offer TEXT NOT NULL DEFAULT '',
     card_id INTEGER,
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL,
@@ -613,7 +617,8 @@ CARD_COLUMNS = ("kind", "item_id", "level", "title", "quote", "news", "why", "pr
                 "message_id", "topic", "brief", "created_at", "learned", "place", "band", "looked", "proposal",
                 "moment", "look", "subject")
 # The suggestion columns a tap moves (PulseStore.swap_proposal).
-_PROPOSAL_MOVES = ("state", "change_id", "undo_id", "decided_at", "asked_at", "undo_at")
+_PROPOSAL_MOVES = ("state", "change_id", "undo_id", "decided_at", "asked_at", "undo_at", "offer", "device", "fields",
+                   "line")
 # Card columns added after the first build, oldest first, with their types.
 # Columns a table gained after stores existed, added to a store from before.
 _ADDED_COLUMNS = (("calendar_seen", "title", "TEXT NOT NULL DEFAULT ''"), ("cards", "topic", "TEXT NOT NULL DEFAULT ''"), ("cards", "brief", "TEXT NOT NULL DEFAULT ''"),
@@ -646,7 +651,8 @@ _ADDED_COLUMNS = (("calendar_seen", "title", "TEXT NOT NULL DEFAULT ''"), ("card
                   ("card_acts", "new_chat", "INTEGER NOT NULL DEFAULT 0"),
                   # Something the user asked Pulse to bring up (pulse_asks): where they
                   # asked, "chat" or "screen"; "" for what memory found.
-                  ("items", "asked", "TEXT NOT NULL DEFAULT ''"))
+                  ("items", "asked", "TEXT NOT NULL DEFAULT ''"),
+                  ("proposals", "offer", "TEXT NOT NULL DEFAULT ''"))
 # What report cards said for Why? before a candidate's reason did (an item's card,
 # never shown; a whole report's card), and the setting that says a store has
 # cleared them.
@@ -3705,6 +3711,11 @@ def _proposal(row: sqlite3.Row) -> dict:
     except (TypeError, ValueError):
         fields = {}
     proposal["fields"] = fields if isinstance(fields, dict) else {}
+    try:
+        offer = json.loads(proposal["offer"] or "null")
+    except (TypeError, ValueError):
+        offer = None
+    proposal["offer"] = offer if isinstance(offer, dict) else None
     return proposal
 
 
