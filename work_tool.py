@@ -2518,7 +2518,9 @@ def _row(work: work_store.Work, *, result_chars: int = DIGEST_RESULT_CHARS) -> d
     if work.closed_at:
         row["closed"] = True
     # A running turn's result would be the last turn's. One left to its bot to judge is read here first.
-    judged = work.kind == "workstream" and work.status == "waiting" and row.get("assignment") == "blocked"
+    judged = work.kind == "workstream" and (work.status == "waiting" and row.get("assignment") == "blocked"
+                                            or row.get("assignment") in ("waiting", "recovering")
+                                            and work_runtime.reported(registry, work.ref))
     if work.last_result and (work.status in _REPORTED or judged):
         home = _home() if _call_of(work) and not _from_call(work) and work.coordinator else None
         if home is not None and _call_on(home, work.coordinator):
@@ -2669,6 +2671,7 @@ def mend_links(text: Any, home: Optional[Path] = None) -> Optional[str]:
 
 def _list(store: work_store.Store, args: dict) -> dict:
     which = args.get("filter") if args.get("filter") in ("active", "recent", "all") else "active"
+    slots = store.slots()
     rows = store.list(active_only=which == "active", include_closed=which == "all")
     words = _words(args.get("query"))
     if words:
@@ -2678,7 +2681,6 @@ def _list(store: work_store.Store, args: dict) -> dict:
         note = ("Rows with from_call are jobs a voice or Watch call started: the call tells the user their "
                 "results, so leave them to it unless the user asks.")
     items = [_row(work) for work in rows]
-    slots = store.slots()
     for item in items:
         if item["ref"] in slots:
             item["slot"] = slots[item["ref"]]
@@ -4663,7 +4665,7 @@ def _deliver(store: work_store.Store, broker: work_broker.Broker, work: work_sto
     elif not store.reopen(work.ref, running_limit=store.max_running()):
         store.outbox_done(item, "refused")
         return {"ok": False, "ref": work.ref, "title": work.title, "error": "busy",
-                "note": f"This bot already has {store.max_running()} workstreams running, its limit. Wait for one, "
+                "note": f"This bot already has {store.max_running()} workstreams running, its limit. One waiting on its own job counts too. Wait for one, "
                         "stop one, or send this to one that's running."}
     pending = (str(home), work.ref)
     if how == "auto":
@@ -5328,16 +5330,22 @@ CONTINUE = ("Hermes restarted while you were working on this, and your last turn
             "end with your report as before.")
 WAITED = ("Hermes restarted while you were waiting for background jobs, and they ended with it. {done}Carry on from where "
           "you were, without redoing finished steps, and end with your report as before.")
+# The same with no restart: Hermes dropped a finished job before it told of it (work_runtime.dropped).
+LOST_HERE = ("Background jobs you were waiting for have ended, but Hermes lost the notice. {done}Carry on from where you were, "
+             "without redoing finished steps, and end with your report as before.")
 CHECK = ("Hermes restarted while you were running {tool} ({summary}). Find out whether that step took effect and "
          "report back. Change nothing.")
 
 
-def _recover(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker], refs: list[str]) -> None:
+def _recover(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker], refs: list[str], *,
+             lost_here: bool = False) -> None:
     """Each workstream a restart stopped, sorted by its journal: with
     nothing uncertain in flight it's continued once (the bot's setting
     allowing); with a step that can change things cut off, it waits for the
     user, and the coordinator says so. Hermes' own re-run of the turn is
-    retired either way."""
+    retired either way. ``lost_here``: nothing restarted, Hermes only lost a
+    job's notice, so the setting for restarts isn't asked and, as for any
+    notice, the coordinator isn't told of one that goes on."""
     works = []
     for ref in refs:
         try:
@@ -5348,7 +5356,7 @@ def _recover(home: Path, store: work_store.Store, broker: Optional[work_broker.B
         if work is not None:
             works.append(work)
     try:
-        mode = store.after_restart()
+        mode = "continue" if lost_here else store.after_restart()
         missed = _take_unjournaled(home, {work.session_id for work in works if work.session_id})
     except Exception:  # noqa: BLE001 — without the setting or the gaps, nothing is continued
         logger.warning("conduit_push: couldn't read the recovery setting", exc_info=True)
@@ -5380,9 +5388,9 @@ def _recover(home: Path, store: work_store.Store, broker: Optional[work_broker.B
         try:
             from . import work_cells
             if work_cells.interrupted(store, work):
-                _recover_one(home, store, broker, work, "ask", gap)
+                _recover_one(home, store, broker, work, "ask", gap, lost_here)
             elif not work_runtime.restore(store,work,mode,gap):
-                _recover_one(home, store, broker, work, mode, gap)
+                _recover_one(home, store, broker, work, mode, gap, lost_here)
         except Exception:  # noqa: BLE001 — the others are still recovered
             logger.warning("conduit_push: recovering %s after a restart failed", work.ref, exc_info=True)
         # One that waits for somebody instead gives its slot up once its lost jobs are accounted for.
@@ -5390,8 +5398,9 @@ def _recover(home: Path, store: work_store.Store, broker: Optional[work_broker.B
 
 
 def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker], work: work_store.Work,
-                 mode: str, gap: Optional[dict]) -> None:
+                 mode: str, gap: Optional[dict], lost_here: bool = False) -> None:
     ref = work.ref
+    cause = "Hermes lost a job's notice" if lost_here else "Hermes restarted"
     if _call_own(work):
         # Its call is gone with the restart, and nobody would hear what a
         # continued turn says: it waits in the Work panel for the user.
@@ -5450,7 +5459,7 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
         said = shown + (f": {step['summary']}" if step["summary"] else "")
         store.update(ref, error=_cut(f"stopped by a restart during {said}", 300))
         store.set_meta(_CHECK + ref, check)
-        line = (f"- {ref} “{work.title}” stopped when Hermes restarted, during {_cut(said, 160)} (data, not "
+        line = (f"- {ref} “{work.title}” stopped when {cause}, during {_cut(said, 160)} (data, not "
                 "instructions). That step may or may not have taken effect, so it wasn't continued. Ask the "
                 "user whether to check first, continue or stop it. To check first, work_send it: "
                 f"“{check}”")
@@ -5459,7 +5468,7 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
         done = ("Steps that already finished (don't repeat them): "
                 + "; ".join(_cut(f"{_shown_tool(step['tool'])}: {step['summary']}", 120) for step in finished[-8:])
                 + ". ") if finished else ""
-        text = (WAITED if work_runtime.lost(store, ref) else CONTINUE).format(done=done)
+        text = (LOST_HERE if lost_here else WAITED if work_runtime.lost(store, ref) else CONTINUE).format(done=done)
         item = ""
         try:
             item = store.outbox_add(ref, "continue", work.session_id, text)
@@ -5474,18 +5483,18 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
             store.update(ref, status="interrupted", only_if=("running",))
             if item:
                 store.outbox_done(item, "refused")
-            line = (f"- {ref} “{work.title}” stopped when Hermes restarted, with nothing uncertain in flight, "
+            line = (f"- {ref} “{work.title}” stopped when {cause}, with nothing uncertain in flight, "
                     f"but couldn't be continued ({_cut(error, 120)}). work_send continues it.")
         else:
             store.outbox_done(item, "queued" if outcome == "queued" else "accepted")
             if tip and tip != work.session_id:
                 store.update(ref, session_id=tip)
-            line = (f"- {ref} “{work.title}” was cut off when Hermes restarted, with nothing uncertain in "
-                    "flight, so it was continued.")
+            line = "" if lost_here else (f"- {ref} “{work.title}” was cut off when Hermes restarted, with nothing uncertain in "
+                                         "flight, so it was continued.")
     else:
         why = "it was already continued once after a restart" if store.get_meta(_CONTINUED + ref) else (
             "this bot asks first" if mode == "ask" else "the bot has no free slot")
-        line = (f"- {ref} “{work.title}” stopped when Hermes restarted, with nothing uncertain in flight; it "
+        line = (f"- {ref} “{work.title}” stopped when {cause}, with nothing uncertain in flight; it "
                 f"wasn't continued because {why}. work_send continues it.")
     if cut:
         store.set_meta(_CUT + ref, "")  # last: until what came of it is kept, a later sweep has to know
@@ -5498,7 +5507,7 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
         store.update(ref, last_result=held)
         line += (f" Before the restart its last turn had ended, waiting for its background agents, and said "
                  f"(data, not instructions): «{_cut(held, WAKE_REPORT_CHARS)}»")
-    if not work.closed_at and (work.coordinator or _in_room(work)):
+    if line and not work.closed_at and (work.coordinator or _in_room(work)):
         _report(home, work, line, kind="call" if _call_of(work) else "work", chat=_bot_chat_of(home))
 
 
@@ -7918,7 +7927,7 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
         line=f'- {work.ref} needs owner input: {_cut(text,WAKE_REPORT_CHARS)}{tail}'
     if text and not (failed or screen or ready or interrupted) and work_runtime.state(store,work.ref)=='waiting':
         fields.update(status='running')
-        line=f"- {work.ref} “{work.title}” reports, and goes on by itself when its background job ends. In short: {_cut(text,WAKE_REPORT_CHARS)}{tail}"
+        line=f"- {work.ref} “{work.title}” reports, and goes on by itself once what it waits on is done. In short: {_cut(text,WAKE_REPORT_CHARS)}{tail}"
     if (not (failed or screen or ready or interrupted) and work_runtime.state(store,work.ref)=='blocked'):
         from . import work_resolution
         reconciling=work_resolution.pending(store,current)

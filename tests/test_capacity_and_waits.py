@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from test_assignment_runtime import runtime,on,home,hermes,bots,work,rt,call,assign,launch,end,admit,snapshot,submitted_to,WORKER,BOT_CHAT  # noqa: F401
 from test_restart_waits import OLD,died,new_hermes,recover,note
+from test_finished_cards import queued,alerts
 from test_work import start
 
 JOB='proc_ecf85864accf';NEXT='proc_36f8fbee1067'
@@ -69,11 +70,14 @@ def lines(on):
     ('waiting','blocked','told',''),('waiting','blocked',None,''),('ready','needs_input','told',''),('done','completed',None,''),
     ('failed','blocked',None,''),('interrupted','working',None,''),('stopped','stopped','live',''),('done','resolved','live',''),
     # It can't be told: never shown as free.
-    ('waiting','uncertain',None,'unclear'),('waiting','damaged',None,'unclear'),('waiting','missing',None,'unclear'),
+    ('waiting','uncertain',None,'unclear'),('ready','uncertain',None,'unclear'),('failed','uncertain',None,'unclear'),
+    ('waiting','no jobs kept',None,'unclear'),('waiting','damaged job',None,'unclear'),('failed','damaged job',None,'unclear'),('waiting','damaged',None,'unclear'),('waiting','missing',None,'unclear'),
     ('ready','damaged',None,'unclear'),('running','damaged',None,'working'),('done','damaged',None,'')])
 def test_what_holds_a_slot(on,status,state,job,doing):
     on.set_max_running(3);on.add('workstream',title='x');on.update('W1',status=status)
     a=dict(ref='W1',state='blocked' if state=='uncertain' else state,jobs={JOB:{'seen':job=='told'}} if job else {},**({'uncertain':True} if state=='uncertain' else {}))
+    if state=='no jobs kept':del a['jobs']
+    if state=='damaged job':a['jobs']={JOB:'damaged'}
     if state and state!='missing':on.set_meta(rt.PREFIX+'W1','{"state": "blo' if state=='damaged' else json.dumps(a))
     assert on.slots()==({'W1':doing} if doing else {})
     now=on.capacity();assert now['held']==now['working']+now['waiting']+now['needs_you']+now['unclear']==on.running_count()==int(bool(doing))
@@ -153,10 +157,12 @@ def test_over_the_limit_what_has_a_slot_goes_on_and_nothing_new_starts(on):
 def test_a_report_beside_a_running_job_waits_and_is_still_heard(runtime,on,hermes,woken):
     assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'Found a security gap; the fix is building.',None)
     assert snapshot(on)['state']=='waiting' and on.get('W1').status=='running' and on.capacity()['waiting']==1
+    row,=call('work_list')['work'];assert 'security gap' in row['result']  # there to read, though its card runs
     line,=woken;assert 'security gap' in line and 'goes on by itself' in line and 'needs judgment' not in line and 'finished' not in line
     assert 'security gap' in on.get('W1').last_result and not on.get('W1').closed_at
     rt.reconcile(on,'W1',snapshot(on)['id']);assert len(woken)==1  # nothing more until its job ends
     admit(runtime,job);work.turn_started(WORKER);assert snapshot(on)['state']=='working' and len(woken)==1
+    assert 'result' not in call('work_list')['work'][0]  # at work again: that was the last turn's
 
 
 @pytest.mark.parametrize('case',['no job','told','failed job','failed turn','said blocked','unreadable job'])
@@ -186,9 +192,10 @@ def test_a_new_title_is_no_other_work(runtime,on,hermes,late):
 
 
 @pytest.mark.parametrize('change',[dict(goal='Something else.'),dict(cwd='/elsewhere'),dict(repo='/other/repo')])
-def test_other_work_under_the_card_still_blocks_a_wait(runtime,on,hermes,woken,change):
+@pytest.mark.parametrize('said',['[SILENT]','The build runs.'])
+def test_other_work_under_the_card_still_blocks_a_wait(runtime,on,hermes,woken,change,said):
     assign(on,hermes);launch(runtime,JOB,61);on.update('W1',title='Accessibility pass',**change)
-    end(runtime,'[SILENT]',None);assert snapshot(on)['state']=='blocked'
+    end(runtime,said,None);assert snapshot(on)['state']=='blocked'
 
 
 @pytest.mark.parametrize('case,state',[('renamed','waiting'),('made unique','waiting'),('other work','blocked'),('no chat','blocked')])
@@ -213,20 +220,20 @@ def drop(runtime,job):
     job.exited=True;job.exit_code=0;runtime.jobs.pop(job.id)
 
 
-def read_itself(runtime,name,**result):
+def read_itself(runtime,name,code=0,**result):
     with sqlite3.connect(runtime.db) as db:
-        db.execute("INSERT INTO messages(session_id,role,content,tool_name,tool_call_id,timestamp) VALUES (?,'tool',?,'process_manage','c9',?)",(WORKER,json.dumps(dict(status='exited',exit_code=0,**result)),time.time()))
+        db.execute("INSERT INTO messages(session_id,role,content,tool_name,tool_call_id,timestamp) VALUES (?,'tool',?,'process_manage','c9',?)",(WORKER,json.dumps(dict(status='exited',exit_code=code,**result)),time.time()))
         db.execute("INSERT INTO messages(session_id,role,content,tool_calls,timestamp) VALUES (?,'assistant','',?,?)",(WORKER,json.dumps([dict(id='c9',function=dict(name='process_manage',arguments=json.dumps(dict(action='wait',session_id=name))))]),time.time()))
 
 
 def test_a_waiting_owner_is_told_once_of_a_job_hermes_lost(runtime,on,home,hermes,woken):
     assign(on,hermes);job=launch(runtime,JOB,61);launch(runtime,NEXT,62);end(runtime,'[SILENT]',None);hermes.calls.clear();drop(runtime,job)
     rt.reconcile(on,'W1',snapshot(on)['id'])
-    sent,=submitted_to(hermes,WORKER);assert 'waiting for background jobs' in sent['text'] and on.get('W1').status=='running'
+    sent,=submitted_to(hermes,WORKER);assert 'Hermes lost the notice' in sent['text'] and 'restart' not in sent['text'] and on.get('W1').status=='running'
     work.turn_started(WORKER);said=note(home);assert JOB in said and NEXT not in said and 'Start again only' in said
     end(runtime,'[SILENT]',None);assert snapshot(on)['state']=='waiting' and not note(home)
     hermes.calls.clear();rt.reconcile(on,'W1',snapshot(on)['id']);assert not submitted_to(hermes,WORKER)
-    assert not [t for t in woken if 'blocked' in t or 'needs judgment' in t]
+    assert not woken and not lines(on)  # as a notice that came: its bot isn't woken for it
 
 
 @pytest.mark.parametrize('blocked',[False,True])
@@ -264,6 +271,68 @@ def test_a_job_that_isnt_lost_starts_nothing(runtime,on,hermes,registry,woken,ca
 def test_reading_another_jobs_exit_is_no_proof(runtime,on,hermes):
     assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);hermes.calls.clear();drop(runtime,job)
     read_itself(runtime,NEXT,command='make');rt.reconcile(on,'W1',snapshot(on)['id']);assert len(submitted_to(hermes,WORKER))==1
+
+
+def test_a_failure_it_saw_itself_is_still_told_once_the_record_is_gone(runtime,on,home,hermes):
+    assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);hermes.calls.clear();drop(runtime,job)
+    read_itself(runtime,JOB,code=1,session_id=JOB);rt.reconcile(on,'W1',snapshot(on)['id'])
+    assert len(submitted_to(hermes,WORKER))==1;work.turn_started(WORKER);assert JOB in note(home)
+
+
+@pytest.mark.parametrize('blocked',[False,True])
+def test_a_bot_that_asks_after_a_restart_isnt_asked_about_a_lost_notice(runtime,on,hermes,woken,blocked):
+    """Nothing restarted. A notice that came would have started it without asking too."""
+    on.set_after_restart('ask');assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None)
+    if blocked:block(on)
+    drop(runtime,job);hermes.calls.clear();rt.reconcile(on,'W1',snapshot(on)['id'])
+    assert len(submitted_to(hermes,WORKER))==1 and on.get('W1').status=='running' and not woken
+
+
+def test_words_beside_a_notice_lost_meanwhile_need_no_judgment(runtime,on,hermes,woken):
+    assign(on,hermes);job=launch(runtime,JOB,61);drop(runtime,job);hermes.calls.clear();end(runtime,'Half of it is in.',None)
+    assert snapshot(on)['state']=='waiting';line,=woken;assert 'Half of it' in line and 'needs judgment' not in line
+    rt.reconcile(on,'W1',snapshot(on)['id']);assert len(submitted_to(hermes,WORKER))==1 and len(woken)==1
+
+
+@pytest.mark.parametrize('reason,goes',[('job-receipt-missing',True),('needs-reconciliation',True),('job or dependency ownership uncertain',True),
+    ('assignment deadline reached',False),('assignment settings changed',False),(f'process admission declined: {JOB}',False),('completion needs verification: x',False)])
+def test_a_card_left_for_its_bot_on_purpose_stays(runtime,on,home,hermes,woken,reason,goes):
+    assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);block(on,reason);drop(runtime,job);hermes.calls.clear()
+    rt.reconcile(on,'W1',snapshot(on)['id'])
+    assert len(submitted_to(hermes,WORKER))==int(goes) and on.get('W1').status==('running' if goes else 'waiting')
+    if not goes:
+        assert on.capacity()['held']==0  # and its owner hears of the job once it works again
+        on.update('W1',status='running');work.turn_started(WORKER);assert JOB in note(home)
+
+
+def test_a_notice_hermes_refused_frees_the_slot_and_starts_nothing(runtime,on,home,hermes,woken):
+    assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);block(on);admit(runtime,job);hermes.calls.clear()
+    with sqlite3.connect(runtime.db) as db:db.execute("UPDATE session_admissions SET outcome='refused'")
+    rt.reconcile(on,'W1',snapshot(on)['id']);assert on.capacity()['held']==0==len(on.slots()) and not submitted_to(hermes,WORKER) and not woken
+    assert not snapshot(on)['jobs'][JOB]['seen']  # nobody heard it, so it can't be passed over as done
+
+
+def test_each_notice_a_finished_card_is_still_due_keeps_its_slot(runtime,on,hermes,woken):
+    """The first starts it again as new work; the second does so later, and its slot has to be there."""
+    assign(on,hermes);jobs=[launch(runtime,JOB,61),launch(runtime,NEXT,62)]
+    for job in jobs:queued(runtime,job)
+    end(runtime,'Merged, and both watchers are fixed.','completed')
+    assert on.get('W1').status=='done' and snapshot(on)['state']=='completed' and on.capacity()['waiting']==1;told=alerts(on);assert len(told)==1
+    admit(runtime,jobs[0]);work.turn_started(WORKER);end(runtime,'[SILENT]',None)
+    assert [n for n,j in snapshot(on)['jobs'].items() if not j['seen']]==[NEXT] and on.capacity()['waiting']==1
+    admit(runtime,jobs[1]);work.turn_started(WORKER);end(runtime,'[SILENT]',None);w=on.get('W1')
+    assert (w.status,w.last_result)==('done','Merged, and both watchers are fixed.') and alerts(on)==told and on.capacity()['held']==0
+
+
+@pytest.mark.parametrize('state',['stopped','resolved'])
+def test_what_was_stopped_or_put_away_leaves_no_job_behind(runtime,on,hermes,state):
+    assign(on,hermes);launch(runtime,JOB,61);set_(on,state=state);on.update('W1',status='running',reopened_at=time.time(),turn_at=time.time())
+    rt.begin(on,on.get('W1'),on.get('W1').turn_at);assert snapshot(on)['state']=='working' and not snapshot(on)['jobs']
+
+
+def test_a_process_without_the_jobs_leaves_a_card_alone(runtime,on,hermes,monkeypatch):
+    assign(on,hermes);launch(runtime,JOB,61);end(runtime,'[SILENT]',None);block(on);rt._alarms.clear()
+    monkeypatch.setattr(rt,'registry',lambda:None);rt.tend(on,'W1');assert not rt._alarms and on.capacity()['held']==1
 
 
 def test_a_job_lost_while_its_owner_works_doesnt_stop_the_next_wait(runtime,on,home,hermes,woken):

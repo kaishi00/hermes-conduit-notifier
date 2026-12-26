@@ -383,8 +383,10 @@ _AT_WORK = "kind = 'workstream' AND status IN ('starting', 'running', 'needs_you
 _GOES_ON = ("kind = 'workstream' AND closed_at = 0 AND status IN ('waiting', 'ready', 'done', 'failed', 'interrupted') "
             "AND COALESCE((SELECT CASE WHEN NOT json_valid(m.value) THEN work.status != 'done' "
             "WHEN COALESCE(json_extract(m.value, '$.state'), '') IN ('stopped', 'resolved') THEN 0 "
-            "WHEN work.status = 'waiting' AND json_extract(m.value, '$.uncertain') THEN 1 "
-            "ELSE EXISTS (SELECT 1 FROM json_each(m.value, '$.jobs') j WHERE NOT COALESCE(json_extract(j.value, '$.seen'), 0)) END "
+            "WHEN COALESCE(json_type(m.value, '$.jobs'), '') != 'object' THEN work.status != 'done' "
+            "WHEN json_extract(m.value, '$.uncertain') THEN 1 "
+            "ELSE EXISTS (SELECT 1 FROM json_each(m.value, '$.jobs') j WHERE CASE WHEN j.type != 'object' THEN 1 "
+            "ELSE NOT (COALESCE(json_extract(j.value, '$.seen'), 0) OR COALESCE(json_extract(j.value, '$.refused'), 0)) END) END "
             "FROM meta m WHERE m.key = 'assignment:v1:' || work.ref), status = 'waiting')")
 # A workstream holding one of its bot's running slots (a call's job holds none). What a start is refused by and what the
 # apps show are both this.
@@ -1202,7 +1204,7 @@ class Store:
                 try:
                     assignment = json.loads(kept) if kept else {}
                     state = assignment.get("state") or ""
-                    jobs = any(not job.get("seen") for job in (assignment.get("jobs") or {}).values())
+                    jobs = any(not (job.get("seen") or job.get("refused")) for job in (assignment.get("jobs") or {}).values())
                 except (ValueError, AttributeError):
                     state, jobs = "", False
                 if status == "needs_you":

@@ -76,7 +76,9 @@ out.write_text(json.dumps(seen))
 """
 
 
-def test_a_notice_comes_or_the_plugin_knows_it_was_lost(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def seen(tmp_path_factory) -> dict:
+    tmp_path = tmp_path_factory.mktemp("lost")
     home = tmp_path / "home"
     (home / "logs").mkdir(parents=True)
     (home / "config.yaml").write_text("{}")
@@ -88,7 +90,15 @@ def test_a_notice_comes_or_the_plugin_knows_it_was_lost(tmp_path: Path) -> None:
     seen = json.loads(out.read_text())
     if not seen:
         pytest.skip("this Hermes doesn't say which jobs it still watches, so none is taken for lost")
+    return seen
+
+
+def test_a_notice_comes_or_the_plugin_knows_it_was_lost(seen: dict) -> None:
     for name, case in seen.items():
         assert not case["early"], f"{name}: taken for lost while its watcher could still tell of it"
         assert case["told"] != case["dropped"], f"{name}: {case}"
     assert seen["short"]["told"] and seen["long"]["told"]
+
+
+def test_hermes_tells_of_a_long_job_when_another_starts(seen: dict, known_failure) -> None:
+    known_failure(seen["long, another started"]["told"], "a finished job forgotten before its notice")

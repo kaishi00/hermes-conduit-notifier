@@ -1027,6 +1027,12 @@ moved_modules:
 # A listed test xfails while it fails with this signature, and fails when it
 # passes (upstream fixed it: review the workaround) or fails differently.
 known_failures:
+  - test: test_hermes_tells_of_a_long_job_when_another_starts
+    signature: a finished job forgotten before its notice
+    issue: NousResearch/hermes-agent#156310
+    upstream: terminal_backends/process_registry.py _prune_if_needed counts a finished job's half hour from its start, so one that ran longer goes as soon as any chat starts another, and a watcher that hadn't looked yet ends without a notice
+    since: v1.1.0 (the oldest checked)
+    workaround: work_runtime.dropped sees that nothing is left to tell of the job, and its owner is told once
   - test: test_hermes_asks_a_plugins_rules_while_it_loads_again
     signature: no rule to ask during a reload
     issue: kaishi00/hermes-conduit-notifier#1982
