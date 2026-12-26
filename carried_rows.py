@@ -97,16 +97,16 @@ def carried(compacted: Any, options: dict[str, Any], in_archive: Callable[[], se
 
 
 def _guard(own: Callable[..., Any]) -> Callable[..., Any]:
-    def commit(session_db: Any, persistence: Any, session_id: Any, compacted_messages: Any, **options: Any) -> Any:
+    def commit(session_db: Any, persistence: Any, session_id: Any, compacted_messages: Any, *args: Any, **options: Any) -> Any:
         try:
             rows = carried(compacted_messages, options, lambda: archived(
                 Path(persistence.scope.profile_dir) / STATE_DB, str(session_id)))
         except Exception:  # noqa: BLE001 - the compaction goes on as Hermes has it
-            logger.debug("conduit_push: couldn't name the rows a compaction kept", exc_info=True)
+            logger.warning("conduit_push: couldn't name the rows a compaction kept, so they are archived again", exc_info=True)
             rows = None
         if rows is not None:
             options["carried_messages"] = rows
-        return own(session_db, persistence, session_id, compacted_messages, **options)
+        return own(session_db, persistence, session_id, compacted_messages, *args, **options)
 
     functools.update_wrapper(commit, own)
     setattr(commit, _GUARD_FLAG, True)
