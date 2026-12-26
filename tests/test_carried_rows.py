@@ -91,9 +91,11 @@ def test_a_store_that_cant_be_read_leaves_the_commit_to_hermes(guard, archive, s
     assert [seen[4] for seen in archive.seen] == [{}, {}]
 
 
-def test_hermes_own_compressor_is_left_alone(guard, archive, store):
+def test_the_tail_hermes_counts_is_left_to_it(guard, archive, store):
     archive.commit_compaction("db", store, "chat", [SUMMARY, *KEPT], tail_count=2, carried_messages=None)
-    assert archive.seen[0][4] == {"tail_count": 2, "carried_messages": None}
+    archive.commit_compaction("db", store, "chat", KEPT, tail_count=3)  # one row of it stands for two
+    archive.commit_compaction("db", store, "chat", [SUMMARY, *KEPT], tail_count=1, carried_messages=None)
+    assert [seen[4].get("carried_messages") for seen in archive.seen] == [None, None, [KEPT[0]]]
 
 
 def test_rows_already_named_stay_and_none_is_named_twice(guard, archive, store):

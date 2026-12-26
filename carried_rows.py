@@ -12,9 +12,10 @@ passes over every copy to find the newest messages, took 17 seconds for the
 page the chat opens on (Eric, 2026-12-26).
 
 ``install`` wraps Hermes' ``commit_compaction``, reached by name in
-``agent.conversation_compression_archive`` as the commit does. When the
-engine marked nothing, the rows of its answer whose message already has a copy
-in the archive are named as carried (``carried_messages``, Hermes' own way
+``agent.conversation_compression_archive`` as the commit does. The rows of the
+answer before the tail Hermes counted itself (``tail_count``: its compressor's,
+or what ``/compress here N`` protects) whose message already has a copy in the
+archive are named as carried (``carried_messages``, Hermes' own way
 for kept rows that aren't the chat's end). Hermes checks each one inside the
 commit against the stored row with that uid: its text, tools and every field
 the model reads have to be the same, else the old row goes to the archive as
@@ -25,7 +26,9 @@ A message's first archived copy has to stay: Hermes places a message by the
 first of its copies that the chat shows. With none left, a message kept from
 before one that was summarized would show after it.
 
-Copies already stored stay; this only stops new ones.
+Copies already stored stay; this only stops new ones. A ``/compress`` typed in
+a desktop or phone chat is published another way (``session.mutate``), which
+still archives what it kept: one copy for each time someone asks, no pile.
 """
 
 from __future__ import annotations
@@ -77,11 +80,11 @@ def archived(db_path: Path, session_id: str) -> set[str]:
 
 
 def carried(compacted: Any, options: dict[str, Any], in_archive: Callable[[], set[str]]) -> Optional[list]:
-    """The rows to name as carried for this commit, or None to leave it as Hermes has it: its own compressor
-    marked the rows it kept (``tail_count``), or no row of the answer has a copy in the archive."""
-    if options.get("tail_count") or not isinstance(compacted, list):
+    """The rows to name as carried for this commit, or None to leave it as Hermes has it: no row before the
+    tail Hermes counted (``tail_count``) has a copy in the archive."""
+    if not isinstance(compacted, list):
         return None
-    rows = [row for row in compacted
+    rows = [row for row in compacted[:max(0, len(compacted) - int(options.get("tail_count") or 0))]
             if isinstance(row, dict) and isinstance(row.get("message_uid"), str) and row["message_uid"]]
     if not rows:
         return None

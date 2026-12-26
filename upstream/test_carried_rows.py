@@ -55,7 +55,7 @@ def _held(handle: Any) -> list[dict]:
         SID, ConversationRequest(include_row_ids=True))]
 
 
-def _compact(handle: Any, change: Any = None, drop: Any = None) -> None:
+def _compact(handle: Any, change: Any = None, drop: Any = None, tail: int = 0) -> None:
     """One pass, as Hermes commits it: the engine drops a message, the oldest unless *drop* names another, and
     returns the rest behind its summary."""
     from agent import conversation_compression_archive as archive
@@ -68,7 +68,7 @@ def _compact(handle: Any, change: Any = None, drop: Any = None) -> None:
     if change is not None:
         change(kept)
     covered, unresolved = archive.held_archive_coverage(held)
-    archive.commit_compaction(None, handle, SID, [{"role": "user", "content": SUMMARY}, *kept], tail_count=0,
+    archive.commit_compaction(None, handle, SID, [{"role": "user", "content": SUMMARY}, *kept], tail_count=tail,
                               carried_messages=None, covered_ids=covered, unresolved_held=unresolved)
 
 
@@ -119,6 +119,20 @@ def test_a_message_dropped_from_the_middle_keeps_its_place(db, tmp_path) -> None
         module.uninstall()
     assert _shown(db) == before
     assert _archived(tmp_path, "line 11") == 1
+
+
+def test_a_tail_hermes_counts_and_the_rows_before_it(db, tmp_path) -> None:
+    """``/compress here N`` counts the messages it protects behind what the engine kept."""
+    module = _load()
+    before = _shown(db)
+    assert module.install()
+    try:
+        for _ in range(3):
+            _compact(db, tail=2)
+    finally:
+        module.uninstall()
+    assert _shown(db) == before
+    assert (_archived(tmp_path, "line 5"), _archived(tmp_path, "line 11")) == (1, 0)
 
 
 def test_a_message_the_engine_changed_keeps_its_archived_copy(db, tmp_path) -> None:

@@ -30,6 +30,8 @@ watch_paths:
   - hermes_cli/projects_db*.py
   # workspace_files.SshWorkspace drives an SSH profile's Folder tab through this adapter (normalize, _execute).
   - hermes_cli/ssh_workspace_fs.py
+  # carried_rows.py wraps commit_compaction, loaded by name (persistence/ above covers what the store does with it).
+  - agent/conversation_compression*.py
   # hidden_silence.py wraps the gateway's silence rule (silence_allowed) for hidden turns.
   - gateway/response_filters.py
   - gateway/run_config_loaders.py
@@ -817,8 +819,9 @@ notes:
     agent.conversation_compression_archive.commit_compaction, which agent.conversation_compression imports at the
     commit, and names in carried_messages the answer's rows whose message already has a copy in the archive. The first
     copy stays, since a message's place in the chat is its first shown copy's id (display_order, kept by messages'
-    triggers). Hermes compares each with the stored row inside the commit (persistence.sqlite.conversation._store.coverage._resolve_carried_row_ids), so a
-    changed row still goes to the archive. upstream/test_carried_rows.py runs Hermes' commit on a real store both ways.
+    triggers). Hermes compares each with the stored row inside the commit
+    (persistence.sqlite.conversation._store.coverage._resolve_carried_row_ids), so a changed row still goes to the
+    archive. upstream/test_carried_rows.py runs Hermes' commit on a real store both ways.
   a slow resume's trace: >-
     resume_trace wraps gateway.session_controls.AuthorityConnection.resume (the canonical
     session.resume, which the phone sends on every return that needs a new socket; feature map
