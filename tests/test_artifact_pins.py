@@ -1,6 +1,7 @@
 """Saved artifacts (artifact_pins.py, /artifacts/pins; hermes-conduit#2467)."""
 
 import importlib.util
+import json
 import os
 import pathlib
 import sys
@@ -252,6 +253,45 @@ def test_a_bad_removal_changes_nothing(client, tmp_path, body):
     assert pins.RemovedStore(tmp_path / "home").view() == {}
 
 
+def test_an_artifact_is_one_record_however_its_path_is_written(tmp_path):
+    clock = Clock()
+    store = pins.RemovedStore(tmp_path, clock=clock)
+    store.change({"remove": ["/w/report/"]})
+    store.change({"remove": ["/w/report"]})
+    assert set(store.view()) == {"/w/report"}
+    assert store.change({"restore": ["/w/report/"]}) == {"changed": 1}
+    assert store.view() == {}
+    # Two records an earlier version wrote: the later removal holds, and one Put Back clears it.
+    store.path.write_text(json.dumps({"version": 1, "removed": {"/w/a": 20, "/w/a/": 10, "https://e.com/": 5, "https://e.com": 6}}))
+    assert store.view() == {"/w/a": 20, "https://e.com/": 5, "https://e.com": 6}
+    store.change({"restore": ["/w/a"]})
+    assert set(store.view()) == {"https://e.com/", "https://e.com"}
+
+
+def test_an_undo_leaves_what_an_earlier_removal_did(tmp_path):
+    times = iter((100.0, 200.0, 300.0))
+    store = pins.RemovedStore(tmp_path, clock=lambda: next(times))
+    assert store.change({"remove": ["/w/a/"]}) == {"changed": 1}
+    answer = store.change({"remove": ["/w/a/", "/w/b"]})
+    assert answer == {"changed": 1, "was": {"/w/a/": 100.0}}
+    assert store.view() == {"/w/a": 200.0, "/w/b": 200.0}
+    store.change({"restore": ["/w/a/", "/w/b"], "was": answer["was"]})
+    assert store.view() == {"/w/a": 100.0}
+    # It only goes back, never makes a removal, and a "was" it can't read is none.
+    store.change({"restore": ["/w/a", "/w/c"], "was": {"/w/a": 900.0, "/w/c": 5.0}})
+    assert store.view() == {"/w/a": 100.0}
+    store.change({"restore": ["/w/a"], "was": ["/w/a"]})
+    assert store.view() == {}
+
+
+def test_a_path_no_answer_can_carry_is_refused_not_a_crash(client, tmp_path):
+    _hermes = {"headers": {"content-type": "application/json"}}
+    body = '{"ids": ["\\udc80", "/a"]}'
+    assert client.post(f"{BASE}/artifacts/files/check", content=body, **_hermes).status_code == 400
+    body = '{"files": [{"id": "\\udc80", "version": "1:2:3:4:5"}]}'
+    assert client.post(f"{BASE}/artifacts/files/delete", content=body, **_hermes).status_code == 400
+
+
 def test_removals_stop_at_the_limit_and_a_corrupt_file_hides_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(pins, "MAX_REMOVED", 2)
     store = pins.RemovedStore(tmp_path, clock=Clock())
@@ -259,7 +299,7 @@ def test_removals_stop_at_the_limit_and_a_corrupt_file_hides_nothing(tmp_path, m
     with pytest.raises(pins.PinError) as exc:
         store.change({"remove": ["/c"]})
     assert exc.value.code == "too_many" and set(store.view()) == {"/a", "/b"}
-    assert store.change({"remove": ["/a"]}) == {"changed": 0}  # again: only its time moves
+    assert store.change({"remove": ["/a"]})["changed"] == 0  # again: only its time moves
     store.path.write_text("{not json")
     assert store.view() == {}
 

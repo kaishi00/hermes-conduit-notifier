@@ -3958,7 +3958,10 @@ with `{"remove": [ids]}` takes artifacts out of the profile's lists and
 `{"restore": [ids]}` puts them back (an id is a row's `path`, else its `url`; up
 to 200 a request, 5,000 kept). It changes `conduit-artifacts-removed.json` alone:
 no file, saved copy or chat. A list then leaves out every mention up to that
-moment, and a newer one lists the artifact again. `removed=show` on
+moment, and a newer one lists the artifact again. A removal also answers `was`,
+`{id: when}` for each one that was already out; sent along with a `restore`, those
+go back to that instead of into the lists, so an Undo leaves an earlier removal
+alone. `removed=show` on
 `GET /artifacts` lists them too, marked `removed`. Capability `artifact-remove`.
 
 `POST …/artifacts/files/check` with `{"ids": [paths]}` (up to 100) answers what a
@@ -3972,6 +3975,10 @@ file edited or replaced since the check (it stays), or `unknown` when an SSH
 machine never said. Files are found where the list finds them, in a sandbox or on
 the profile's SSH machine. A link goes itself, never what it points to. The copy
 Saved keeps stays, so a saved artifact still opens. Capability `artifact-delete`.
+
+A path is taken to its last character, here and in the Folder: a name can end in a
+space or a line break, and Hermes trims both, which would name another file. Hermes'
+own file reader still trims, so a save of such a file is refused with a 409.
 
 ### Saved artifacts (plugin 0.177+)
 

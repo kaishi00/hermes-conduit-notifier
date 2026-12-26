@@ -67,6 +67,10 @@ MAX_ENTRIES = 2000
 DUPLICATE_NAMES_TRIED = 100
 # A single SSH step (not a walk) that takes longer is given up on.
 SSH_STEP_TIMEOUT_S = 25
+# Delete from Host looks and then deletes in one request, whose route gives up
+# after 30 s: both steps fit inside that, so each file's answer still arrives.
+ARTIFACT_LOOK_TIMEOUT_S = 12
+ARTIFACT_DELETE_BUDGET_S = 27
 # A folder check for a reply's link: long enough for a slow machine to
 # answer, and with room inside the resolve request's own 25 s limit, so one
 # that doesn't answer falls back to the name's slash rather than a 504.
@@ -103,12 +107,25 @@ class _Refused(Exception):
         self.code = code
 
 
+def _editable(raw: Any) -> None:
+    """Refuses a save of a name that ends in a space: Conduit shows a file's
+    text as Hermes reads it, and Hermes trims the path, so the text came from
+    the file of the same name without the space."""
+    if _path_text(raw)[-1].isspace():
+        raise WorkspaceError(409, "Hermes can't read a file whose name ends in a space, so it can't be edited here")
+
+
 def _is_saved_copy(path: str) -> bool:
     return SAVED_COPIES_DIR in path.replace("\\", "/").split("/")
 
 
 def _artifact_ids(ids: Any) -> List[str]:
     if not isinstance(ids, list) or not ids or not all(isinstance(raw, str) and raw for raw in ids):
+        raise WorkspaceError(400, "ids must be the artifacts' paths")
+    try:
+        # Each is answered by name, which text that isn't Unicode can't be.
+        "".join(ids).encode("utf-8")
+    except UnicodeEncodeError:
         raise WorkspaceError(400, "ids must be the artifacts' paths")
     if len(ids) > ARTIFACT_FILES_MAX:
         raise WorkspaceError(400, f"At most {ARTIFACT_FILES_MAX} files at a time")
@@ -145,6 +162,16 @@ def default_sensitive(path: str) -> bool:
     return any(part.lower() in _SENSITIVE_DIRS for part in parts)
 
 
+def _trimmed_too(sensitive: Callable[[str], bool]) -> Callable[[str], bool]:
+    """``sensitive``, also of each name without the spaces around it: Windows
+    opens ``.env`` for ``.env `` too."""
+    def check(path: str) -> bool:
+        trimmed = "/".join(part.strip() for part in path.replace("\\", "/").split("/"))
+        return sensitive(path) or (trimmed != path.replace("\\", "/") and sensitive(trimmed))
+
+    return check
+
+
 def _with_vcs_dirs(sensitive: Callable[[str], bool]) -> Callable[[str], bool]:
     """``sensitive``, and any path inside a repository's own folder."""
     def check(path: str) -> bool:
@@ -170,7 +197,9 @@ def check_name(name: Any) -> str:
 
 
 def _path_text(raw: Any) -> str:
-    text = str(raw or "").strip()
+    """The path as it was sent, to its last character: a name may end in a
+    space or a line break, and without it the path names another file."""
+    text = str(raw or "").lstrip()
     if not text or "\x00" in text:
         raise WorkspaceError(400, "A path is required")
     if len(text) > MAX_PATH_CHARS:
@@ -219,7 +248,7 @@ class LocalWorkspace:
                  clock: Callable[[], float] = time.monotonic,
                  boundary: Optional[str] = None) -> None:
         self._resolve = resolve
-        self._sensitive = _with_vcs_dirs(sensitive) if boundary else sensitive
+        self._sensitive = _trimmed_too(_with_vcs_dirs(sensitive) if boundary else sensitive)
         self._clock = clock
         # A hosted or locked install's one folder: no root may leave it.
         self._boundary = os.path.realpath(boundary) if boundary else None
@@ -230,6 +259,11 @@ class LocalWorkspace:
         text = _path_text(raw)
         if text.startswith("~"):
             text = os.path.expanduser(text)
+        folder, name = os.path.split(text)
+        if text[-1].isspace() and name and folder != text:
+            # Hermes trims a path before it looks, and would answer with the
+            # file of the same name without the space: it places the folder.
+            return os.path.join(self._host(folder), name)
         host = str(self._resolve(text))
         if not os.path.isabs(host):
             raise WorkspaceError(400, "Paths must be absolute")
@@ -247,7 +281,7 @@ class LocalWorkspace:
         folders = [os.path.dirname(text)] if os.path.isabs(text) else []
         try:
             # A sandbox's path: the folder where the host keeps it.
-            folders.append(str(self._resolve(os.path.dirname(text))))
+            folders.append(self._host(os.path.dirname(text)))
         except Exception:  # noqa: BLE001 - a folder Hermes can't place names nothing
             pass
         for folder in folders:
@@ -287,6 +321,17 @@ class LocalWorkspace:
         if not os.path.lexists(real):
             raise WorkspaceError(404, "That file is no longer there")
         return real
+
+    def _entry_itself(self, root: str, raw: Any, real: str) -> str:
+        """``real``, or the link ``raw`` names when it names one. A link that
+        isn't in ``root`` itself is refused, though it leads inside: what it
+        points to was never named."""
+        link = self._named(raw)
+        if not os.path.islink(link):
+            return real
+        if not self._inside(root, link):
+            raise WorkspaceError(403, "That's outside this workspace")
+        return link
 
     def _new(self, root: str, folder: Any, name: Any) -> str:
         """Where a new entry ``name`` goes in ``folder``, which must exist under ``root``."""
@@ -461,6 +506,7 @@ class LocalWorkspace:
 
     def save(self, root_raw: Any, path: Any, content: str, expected_mtime: Optional[float]) -> Dict[str, Any]:
         """Replace a text file, unless it changed since the editor read it."""
+        _editable(path)
         root = self.root(root_raw)
         target = self._existing(root, path)
         if not os.path.isfile(target):
@@ -502,9 +548,7 @@ class LocalWorkspace:
             raise WorkspaceError(400, "The workspace folder itself can't be moved")
         # A link (checked above to lead inside) moves as the link, as
         # duplicate and delete treat it, never what it points to.
-        link = self._named(path)
-        if os.path.islink(link) and self._inside(root, link):
-            source = link
+        source = self._entry_itself(root, path, source)
         target = self._new(root, folder, name)
         if target == source:
             return {"entry": self._entry(target)}
@@ -602,9 +646,7 @@ class LocalWorkspace:
         if source == root:
             raise WorkspaceError(400, "The workspace folder itself can't be duplicated")
         # A link (checked above to lead inside) is copied as the link, beside it.
-        link = self._named(path)
-        if os.path.islink(link) and self._inside(root, link):
-            source = link
+        source = self._entry_itself(root, path, source)
         folder = os.path.dirname(source)
         if to is not None:
             folder = self._existing(root, to)
@@ -914,7 +956,18 @@ rec() {
   fi
 }
 '''
+# $(...) drops the line breaks that end what it prints, and a folder's name may
+# end in one: without it, the folder beside it of the same name would be read
+# and changed. So names are cut in the shell itself, and what a command prints
+# is kept to its last character by an x after it (${v%?x} drops the x and the
+# command's own line break).
+_FOLDERS = r'''
+up() { case $1 in */*) up=${1%/*};; *) up=.;; esac; [ -n "$up" ] || up=/; }  # the folder $1 is in
+real() { real=$(cd -P -- "$1" 2>/dev/null && pwd -P && printf x) || return 1; real=${real%?x}; }  # where folder $1 is
+said() { printf '__CONDUIT_FS_PATH__:'; printf '%s' "$1" | base64 | tr -d '\r\n'; echo; }
+'''
 _ERROR = "__CONDUIT_FS_ERROR__:"
+_PATH = "__CONDUIT_FS_PATH__:"
 
 
 def _b64(text: str) -> str:
@@ -927,7 +980,7 @@ class SshWorkspace:
 
     def __init__(self, fs: Any, sensitive: Callable[[str], bool] = default_sensitive) -> None:
         self._fs = fs
-        self._sensitive = sensitive
+        self._sensitive = _trimmed_too(sensitive)
 
     def _norm(self, raw: Any) -> str:
         text = _path_text(raw)
@@ -935,7 +988,9 @@ class SshWorkspace:
             # Hermes made the adapter's normalize public (hermes-agent 9d4724c,
             # 2026-11-11); hosts from before it only have _normalize.
             normalize = getattr(self._fs, "normalize", None) or self._fs._normalize
-            return normalize(text)
+            # It trims a path, and a name's own last space with it, so it's
+            # given something inside the path and the path is read off that.
+            return posixpath.dirname(normalize(text.rstrip("/") + "/x"))
         except Exception as exc:  # the adapter's own refusal
             raise WorkspaceError(400, str(exc) or "Invalid path")
 
@@ -963,12 +1018,23 @@ class SshWorkspace:
     def _inside(self, root: str, path: str) -> bool:
         return path == root or path.startswith(root.rstrip("/") + "/")
 
+    def _said(self, lines: List[str]) -> str:
+        """The path a script gave with ``said``, or "" without one."""
+        for line in lines:
+            if line.startswith(_PATH):
+                try:
+                    return base64.b64decode(line[len(_PATH):].strip(), validate=True).decode("utf-8", errors="replace")
+                except (ValueError, binascii.Error):
+                    break
+        return ""
+
     def root(self, raw: Any) -> str:
         path = self._norm(raw)
-        lines = self._run(f'p={shlex.quote(path)}\n'
-                          f'[ -d "$p" ] || {{ echo {_ERROR}ENOENT; exit 1; }}\n'
-                          'cd "$p" && pwd -P')
-        real = next((line for line in lines if line.startswith("/")), path)
+        real = self._said(self._run(_FOLDERS + f'p={shlex.quote(path)}\n'
+                                    f'[ -d "$p" ] || {{ echo {_ERROR}ENOENT; exit 1; }}\n'
+                                    'real "$p" && said "$real"'))
+        if not real.startswith("/"):
+            raise WorkspaceError(502, "The SSH workspace request failed")
         return posixpath.normpath(real)
 
     def is_folder(self, raw: Any) -> bool:
@@ -993,35 +1059,32 @@ class SshWorkspace:
     def _resolved(self, root: str, path: str) -> str:
         """Where ``path`` really is: a link's target, or the real folder it
         sits in, so a link under an innocent name to a secret is refused."""
-        lines = self._run(self._guard(root) + f'p={shlex.quote(path)}; r=\n'
-                          'if [ -L "$p" ] || [ -d "$p" ]; then follows "$p" >/dev/null 2>&1;'
-                          ' else d=$(cd "$(dirname -- "$p")" 2>/dev/null && pwd -P) && r="$d/$(basename -- "$p")"; fi\n'
-                          'printf \'%s\' "$r" | base64 | tr -d \'\\r\\n\'; echo')
-        try:
-            return base64.b64decode("".join(lines).strip(), validate=True).decode("utf-8", errors="replace")
-        except (ValueError, binascii.Error):
-            return ""
+        return self._said(self._run(self._guard(root) + f'p={shlex.quote(path)}; r=\n'
+                                    'if [ -L "$p" ] || [ -d "$p" ]; then follows "$p" >/dev/null 2>&1;'
+                                    ' else up "$p"; real "$up" && r="${real%/}/${p##*/}"; fi\n'
+                                    'said "$r"'))
 
     def _real_parent(self, path: str) -> str:
-        lines = self._run(f'cd {shlex.quote(posixpath.dirname(path))} 2>/dev/null && pwd -P || '
-                          f'echo {_ERROR}ENOENT')
-        return posixpath.normpath(next((line for line in lines if line.startswith("/")), "/"))
+        return posixpath.normpath(self._said(self._run(
+            _FOLDERS + f'real {shlex.quote(posixpath.dirname(path))} && said "$real" || echo {_ERROR}ENOENT')) or "/")
 
     def _guard(self, root: str) -> str:
         """Shell that refuses a path ($1) whose real folder leaves the root."""
-        return (f'root={shlex.quote(root)}\n'
-                'inside() { d=$(cd "$(dirname -- "$1")" 2>/dev/null && pwd -P) || return 1;'
-                ' case "$d/" in "$root"/*|"$root/") return 0;; esac; return 1; }\n'
+        return (_FOLDERS + f'root={shlex.quote(root)}\n'
+                'inside() { up "$1"; real "$up" || return 1;'
+                ' case "$real/" in "$root"/*|"$root/") return 0;; esac; return 1; }\n'
                 # Where $1 itself leads: a folder's real path, or a link's
                 # target, which must stay inside too.
-                'follows() { if [ -d "$1" ]; then r=$(cd "$1" 2>/dev/null && pwd -P) || return 1;'
-                ' elif [ -L "$1" ]; then r=$(realpath -- "$1" 2>/dev/null || readlink -f -- "$1" 2>/dev/null);'
+                'follows() { if [ -d "$1" ]; then real "$1" || return 1; r=$real;'
+                ' elif [ -L "$1" ]; then r=$(realpath -- "$1" 2>/dev/null && printf x)'
+                ' || r=$(readlink -f -- "$1" 2>/dev/null && printf x) || r=; r=${r%?x};'
                 # Neither on an older BSD: follow the chain with plain readlink.
                 ' if [ -z "$r" ]; then _fl="$1"; _fn=0;'
-                ' while [ -L "$_fl" ] && [ $_fn -lt 32 ]; do _ft=$(readlink -- "$_fl") || return 1;'
-                ' case "$_ft" in /*) _fl="$_ft";; *) _fl="$(dirname -- "$_fl")/$_ft";; esac; _fn=$((_fn+1)); done;'
+                ' while [ -L "$_fl" ] && [ $_fn -lt 32 ]; do _ft=$(readlink -- "$_fl" && printf x) || return 1; _ft=${_ft%?x};'
+                ' while :; do case $_ft in ?*/) _ft=${_ft%/};; *) break;; esac; done;'
+                ' case "$_ft" in /*) _fl="$_ft";; *) up "$_fl"; _fl="${up%/}/$_ft";; esac; _fn=$((_fn+1)); done;'
                 ' [ -L "$_fl" ] && return 1;'
-                ' _fd=$(cd "$(dirname -- "$_fl")" 2>/dev/null && pwd -P) || return 1; r="$_fd/$(basename -- "$_fl")"; fi;'
+                ' up "$_fl"; real "$up" || return 1; r="${real%/}/${_fl##*/}"; fi;'
                 ' [ -n "$r" ] || return 1;'
                 ' else inside "$1"; return; fi;'
                 ' case "$r/" in "$root"/*|"$root/") return 0;; esac; return 1; }\n')
@@ -1211,7 +1274,7 @@ class SshWorkspace:
         root = self.root(root_raw)
         target = self._target(root, folder, name)
         self._run(self._guard(root) + f't={shlex.quote(target)}\n'
-                  f'[ -d "$(dirname -- "$t")" ] || {{ echo {_ERROR}ENOENT; exit 1; }}\n'
+                  f'up "$t"; [ -d "$up" ] || {{ echo {_ERROR}ENOENT; exit 1; }}\n'
                   f'inside "$t" || {{ echo {_ERROR}EOUTSIDE; exit 1; }}\n'
                   f'[ -e "$t" ] || [ -L "$t" ] && {{ echo {_ERROR}EEXIST; exit 1; }}\n'
                   f'mkdir -- "$t" || {{ echo {_ERROR}EACCES; exit 1; }}')
@@ -1250,11 +1313,11 @@ class SshWorkspace:
             again = f'[ "$(snap "$t")" = "$was" ] || {{ rm -f "$tmp"; echo {_ERROR}ESTALE; exit 1; }}\n'
 
         self._run(self._guard(root) + f't={shlex.quote(target)}\n'
-                  f'[ -d "$(dirname -- "$t")" ] || {{ echo {_ERROR}ENOENT; exit 1; }}\n'
+                  f'up "$t"; [ -d "$up" ] || {{ echo {_ERROR}ENOENT; exit 1; }}\n'
                   f'inside "$t" || {{ echo {_ERROR}EOUTSIDE; exit 1; }}\n'
                   f'[ -d "$t" ] && {{ echo {_ERROR}{"EISDIR" if existing else "EEXIST"}; exit 1; }}\n' + check + stale +
                   # A fresh name of mktemp's own: nothing already there is written through.
-                  f'tmp=$(mktemp "$(dirname -- "$t")/.conduit-XXXXXXXX") || {{ echo {_ERROR}EACCES; exit 1; }}\n'
+                  f'up "$t"; tmp=$(mktemp "$up/.conduit-XXXXXXXX") || {{ echo {_ERROR}EACCES; exit 1; }}\n'
                   # -D on an older macOS, which has no -d.
                   f'{{ base64 -d 2>/dev/null || base64 -D; }} > "$tmp" || {{ rm -f "$tmp"; echo {_ERROR}EACCES; exit 1; }}\n'
                   # mktemp's file is private: give it the file's own mode, or a new file's.
@@ -1271,6 +1334,7 @@ class SshWorkspace:
                   stdin=base64.b64encode(data).decode("ascii") + "\n")
 
     def save(self, root_raw: Any, path: Any, content: str, expected_mtime: Optional[float]) -> Dict[str, Any]:
+        _editable(path)
         root = self.root(root_raw)
         target = self._check(root, path)
         data = (content or "").encode("utf-8")
@@ -1335,7 +1399,7 @@ class SshWorkspace:
                   f'follows "$s" || {{ echo {_ERROR}EOUTSIDE; exit 1; }}\n'
                   f'[ -d "$f" ] || {{ if [ -e "$f" ]; then echo {_ERROR}ENOTDIR; else echo {_ERROR}ENOENT; fi; exit 1; }}\n'
                   # Through links too: a folder never into itself or a folder in it.
-                  'if [ -d "$s" ] && [ ! -L "$s" ]; then rs=$(cd "$s" && pwd -P); rf=$(cd "$f" && pwd -P);'
+                  'if [ -d "$s" ] && [ ! -L "$s" ]; then real "$s"; rs=$real; real "$f"; rf=$real;'
                   f' case "$rf/" in "$rs"/*) echo {_ERROR}EINTO; exit 1;; esac; fi\n'
                   f'for n in {quoted}; do [ -e "$f/$n" ] || [ -L "$f/$n" ] || {{ t="$f/$n"; break; }}; done\n'
                   f'[ -n "$t" ] || {{ echo {_ERROR}EEXIST; exit 1; }}\n'
@@ -1387,7 +1451,7 @@ class SshWorkspace:
         self._run(self._guard(root) + f't={shlex.quote(target)}\n'
                   f'inside "$t" || {{ echo {_ERROR}EOUTSIDE; exit 1; }}\n'
                   f'[ -e "$t" ] || [ -L "$t" ] || {{ echo {_ERROR}ENOENT; exit 1; }}\n'
-                  f'[ "$(cd "$t" 2>/dev/null && pwd -P)" = "$root" ] && {{ echo {_ERROR}EACCES; exit 1; }}\n'
+                  f'real "$t" && [ "$real" = "$root" ] && {{ echo {_ERROR}EACCES; exit 1; }}\n'
                   f'rm -rf -- "$t" || {{ echo {_ERROR}EACCES; exit 1; }}')
         return {"ok": True, "path": target}
 
@@ -1402,7 +1466,7 @@ class SshWorkspace:
     # Artifacts: Delete from Host, as on this host: every path in one step, base64
     # on stdin, so any name survives and a page of files is one round trip.
 
-    _ARTIFACTS = (
+    _ARTIFACTS = _FOLDERS + (
         'tab=$(printf \'\\t\')\n'
         'plain() { printf \'%s\' "$1" | { base64 -d 2>/dev/null || base64 -D; } && printf x; }\n'
         'coded() { printf \'%s\' "$1" | base64 | tr -d \'\\r\\n\'; }\n'
@@ -1410,9 +1474,9 @@ class SshWorkspace:
         'version() { { stat -c \'%d:%i:%s:%y:%z\' -- "$1" 2>/dev/null || stat -f \'%d:%i:%z:%Fm:%Fc\' -- "$1" 2>/dev/null; }'
         ' | tr \' \' _; }\n'
         # Sets $r, the entry itself in its real folder, and $k, a link or a file.
-        'entry() { d=$(dirname -- "$1"); [ -d "$d" ] || { k=gone; return 1; };'
-        ' d=$(cd "$d" 2>/dev/null && pwd -P) || { k=no_access; return 1; };'
-        ' r="${d%/}/$(basename -- "$1")";'
+        'entry() { up "$1"; [ -d "$up" ] || { k=gone; return 1; };'
+        ' real "$up" || { k=no_access; return 1; };'
+        ' r="${real%/}/${1##*/}";'
         ' if [ -L "$r" ]; then k=l; elif [ ! -e "$r" ]; then k=gone; return 1;'
         ' elif [ -f "$r" ]; then k=f; else k=not_file; return 1; fi; }\n')
 
@@ -1435,7 +1499,7 @@ class SshWorkspace:
                 refused[raw] = "failed"
         return paths, refused
 
-    def check_artifacts(self, ids: Any) -> Dict[str, Any]:
+    def check_artifacts(self, ids: Any, timeout: Optional[int] = None) -> Dict[str, Any]:
         wanted = _artifact_ids(ids)
         paths, refused = self._artifact_paths(wanted)
         answers: Dict[str, Dict[str, Any]] = {}
@@ -1446,7 +1510,7 @@ class SshWorkspace:
                               ' if entry "$p"; then v=$(version "$r"); s=${v#*:*:}; s=${s%%:*};'
                               ' printf \'%s\\t%s\\t%s\\t%s\\t%s\\n\' "$l" "$k" "$(coded "$r")" "$s" "$v";'
                               ' else printf \'%s\\t%s\\n\' "$l" "$k"; fi; done',
-                              stdin="".join(f"{line}\n" for line in encoded))
+                              timeout=timeout, stdin="".join(f"{line}\n" for line in encoded))
             for line in lines:
                 parts = line.split("\t")
                 if parts[0] not in encoded:
@@ -1480,7 +1544,16 @@ class SshWorkspace:
         versions = _artifact_versions(files)
         results: Dict[str, str] = {}
         doomed: Dict[str, List[str]] = {}
-        for file in self.check_artifacts(list(versions))["files"]:
+        began = time.monotonic()
+        try:
+            looked = self.check_artifacts(list(versions), timeout=ARTIFACT_LOOK_TIMEOUT_S)["files"]
+        except Exception:  # noqa: BLE001 - the machine didn't say: nothing was sent to delete
+            looked = [{"id": raw, "refused": "failed"} for raw in versions]
+        left = int(ARTIFACT_DELETE_BUDGET_S - (time.monotonic() - began))
+        if left < SSH_FOLDER_CHECK_TIMEOUT_S:
+            # Too late to delete and still say how it went.
+            looked = [file if "refused" in file else {"id": file["id"], "refused": "failed"} for file in looked]
+        for file in looked:
             if "refused" in file:
                 results[file["id"]] = file["refused"]
             elif file["version"] != versions[file["id"]]:
@@ -1498,7 +1571,7 @@ class SshWorkspace:
                       ' if [ -e "$r" ] || [ -L "$r" ]; then o=no_access; else o=deleted; fi; fi;'
                       ' printf \'%s\\t%s\\n\' "$l" "$o"; done')
             try:
-                output = self._fs._execute(script, stdin_data=stdin, timeout=SSH_STEP_TIMEOUT_S).get("output") or ""
+                output = self._fs._execute(script, stdin_data=stdin, timeout=min(left, SSH_STEP_TIMEOUT_S)).get("output") or ""
             except Exception:  # noqa: BLE001 - sent, and the machine never said how it went
                 output = ""
             said = dict(line.split("\t", 1) for line in output.splitlines() if "\t" in line)
