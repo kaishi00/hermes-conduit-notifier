@@ -204,9 +204,9 @@ def test_nothing_to_draw_is_none_or_words(markup):
 
 @pytest.mark.parametrize("piece", ["{", "<Row>", "a={", '<Text a="', "{/**//**/", "`${", "<Text>{a}", "</Row>", "<!--", "{(/[", "{/ "])
 def test_hostile_markup_reads_in_a_moment(piece):
-    began = time.monotonic()
+    began = time.process_time()  # this process' own work: a busy machine isn't slow reading
     _card("<Text>a</Text>" + piece * ((card_markup.MAX_MARKUP - 20) // len(piece)) + "x}")
-    assert time.monotonic() - began < 2
+    assert time.process_time() - began < 2
 
 
 def test_a_brace_in_a_regular_expression_is_read_whole():

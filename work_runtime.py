@@ -260,7 +260,7 @@ def begin(store,w,began):
         owner=current(con,a)
         if owner:
             if 'task' not in a and same_task(store.home,a,owner):a.update(given(owner))
-            settle_refused(con,a)
+            settle_refused(store.home,con,a)
             after_restart(store,con,a)
             if a.get('uncertain') and accounted(store.home,a):
                 del a['uncertain'];trace(con,w.ref,'launches-accounted')
@@ -446,11 +446,14 @@ def accounted_for(home,a,name):
     except Exception:return False
 
 
-def settle_refused(con,a):
+def settle_refused(home,con,a):
     """Jobs whose notice Hermes won't give are the owner's to hear of in the turn that starts, with those a restart took, so
     none of them holds that turn's wait or report back."""
-    names=[name for name,j in a['jobs'].items() if j.get('refused') and not j['seen']]
-    for name in names:a['jobs'][name]['seen']=True
+    names=[]
+    for name,j in a['jobs'].items():
+        if not j.get('refused') or j['seen']:continue
+        if told(home,started_in(a,j),name,j)!='missing':del j['refused'];continue  # it came after all, maybe as this very turn
+        j['seen']=True;names.append(name)
     if names:
         a['lost']=[*a.get('lost',[]),*(name for name in names if name not in a.get('lost',[]))]
         trace(con,a['ref'],'refused-jobs-told',handles=names)

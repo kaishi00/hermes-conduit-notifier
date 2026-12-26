@@ -344,6 +344,7 @@ def test_a_failed_job_nobody_will_tell_of_frees_its_slot(runtime,on,home,hermes,
     # A notice that comes after all is the owner's turn as ever.
     admit(runtime,job);job.exit_code=2;runtime.jobs[JOB]=job;on.update('W1',status='running');work.turn_started(WORKER)
     assert snapshot(on)['state']=='working' and on.capacity()['working']==1
+    if case!='forgotten':assert JOB not in note(home)  # the turn it started isn't told that none will come
 
 
 def test_each_notice_a_finished_card_is_still_due_keeps_its_slot(runtime,on,hermes,woken):

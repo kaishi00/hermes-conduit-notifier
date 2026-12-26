@@ -58,7 +58,8 @@ async function api(path, { method = 'GET', body, credential, headers = {}, ip } 
 
 function captured() {
   if (!existsSync(capturePath)) return [];
-  return readFileSync(capturePath, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  // Only whole lines: the relay may be writing the last one right now.
+  return readFileSync(capturePath, 'utf8').split('\n').slice(0, -1).map((line) => JSON.parse(line));
 }
 
 const registration = (deviceToken, extra = {}) => ({ bundle_id: 'com.milim.relay', environment: 'production', device_token: deviceToken, ...extra });

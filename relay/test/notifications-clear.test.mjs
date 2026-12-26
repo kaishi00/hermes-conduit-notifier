@@ -99,7 +99,8 @@ async function api(base, path, { method = 'GET', body, credential } = {}) {
 
 function captured(file) {
   if (!file || !existsSync(file)) return [];
-  return readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  // Only whole lines: the relay may be writing the last one right now.
+  return readFileSync(file, 'utf8').split('\n').slice(0, -1).map((line) => JSON.parse(line));
 }
 
 async function waitFor(check, message, timeoutMs = 10_000) {
