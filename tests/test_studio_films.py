@@ -589,7 +589,7 @@ def test_a_set_aside_film_offers_no_work(films):
     assert films.waiting_films(PC) == []
 
 
-def test_hot_reads_parse_a_record_and_a_queued_call_once_per_write(films, monkeypatch):
+def test_hot_reads_parse_a_record_and_a_queued_call_once_per_write(films, tmp_path, monkeypatch):
     """The films list, a long poll's ticks and owner checks read a film's
     record (up to 4 MB) and a queued call (a transcript) once per write,
     not on every call (notifier#1568)."""
@@ -598,9 +598,15 @@ def test_hot_reads_parse_a_record_and_a_queued_call_once_per_write(films, monkey
     films.studio.add_request(PC, "nahida", "Nahida", "s1", "Chat", "join", {"text": "y" * 1000})
     parsed = []
     real_load, real_read = store_mod._load, pathlib.Path.read_text
-    monkeypatch.setattr(store_mod, "_load", lambda path: parsed.append(path.name) or real_load(path))
+
+    def note(path):
+        # This store's files only: read_text is the whole process', where the feed listener's watch reads its settings.
+        if path.is_relative_to(tmp_path):
+            parsed.append(path.name)
+
+    monkeypatch.setattr(store_mod, "_load", lambda path: note(path) or real_load(path))
     monkeypatch.setattr(pathlib.Path, "read_text",
-                        lambda self, *args, **kwargs: parsed.append(self.name) or real_read(self, *args, **kwargs))
+                        lambda self, *args, **kwargs: note(self) or real_read(self, *args, **kwargs))
     store_mod._SUMMARIES.clear()
     for _ in range(3):
         assert films.films()[0]["waiting"] == 1
