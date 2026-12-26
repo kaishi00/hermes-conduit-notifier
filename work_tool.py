@@ -979,6 +979,13 @@ def _offer_tools(ctx: Any) -> None:
         _offered_ctx, _offered_as = ctx, ways
 
 
+def _first_sentence(description: str) -> tuple[str, str]:
+    """A tool's first sentence, and the rest. Hermes lists a tool by that sentence alone, cut at 80 characters, so what a
+    switch adds goes after it (upstream/test_tool_catalog.py)."""
+    first, _, rest = description.partition(". ")
+    return first + ".", rest
+
+
 def _register_tools(ctx: Any) -> None:
     for name in (*TOOLS, *WORKER_TOOLS):
         schema = SCHEMAS[name]
@@ -1002,7 +1009,9 @@ def _register_tools(ctx: Any) -> None:
             if name=='work_note':
                 schema['description']+=' With direction_topic alone, index the current user message in this session only, never a global note.'
         if name=='work_tell' and work_worker_ask.enabled(_pinned_home):
-            schema=dict(schema,description='Owner workers: work_tell(bot,text) for one necessary task fact to a work-enabled local peer. No transcript or user words. '+schema['description'])
+            first,rest=_first_sentence(schema['description'])
+            schema=dict(schema,description=first+' Owner workers: work_tell(bot,text) for one necessary task fact to a work-enabled local peer. '
+                        'No transcript or user words. '+rest)
         if name=='work_reply' and _pinned_home is not None and work_passive.enabled(_pinned_home):
             schema=dict(schema,description=schema['description'].replace(f'{ANSWER_CHARS:,}',f'{work_store.KEPT_CHARS:,}'))
         if name=='work_reply' and work_worker_ask.enabled(_pinned_home):
@@ -1018,7 +1027,7 @@ def _register_tools(ctx: Any) -> None:
                 from . import work_said
                 schema['parameters'] = copy.deepcopy(schema['parameters'])
                 schema['parameters']['properties']['said'] = work_said.FIELD
-                schema['description'] = (work_worker_ask.BRIEF + ' Bot Chat only: for, about, entry and request; '
+                schema['description'] = (_first_sentence(schema['description'])[0] + ' ' + work_worker_ask.BRIEF + ' Bot Chat only: for, about, entry and request; '
                                          'the coordinator may also ask over a trusted Link and quote the user.')
             else:
                 schema['description'] = schema['description'].replace(
@@ -3191,8 +3200,9 @@ def _users_words(home: Path, coordinator: str) -> str:
     prompt holds none, and is passed over (notifier #1739). When a hidden
     one (a work update) is newer than any of the user's, the user didn't
     start this turn and nothing is quoted: an older message would pass for
-    a go-ahead the user never gave for this work."""
-    for content, shown in work_coord._turn_prompts(home, coordinator) or ():
+    a go-ahead the user never gave for this work. Nor does a bot's note that
+    Hermes joined to their message go along as theirs."""
+    for content, shown in work_coord._turn_prompts(home, coordinator, drawn=True) or ():
         if shown not in (None, "steer") or not isinstance(content, str):
             return ""  # a hidden turn, or another kind of row: not the user's words
         if shown == "steer":
@@ -7899,7 +7909,10 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
         fields.update(status='waiting' if reconciling else 'interrupted')
         reason=work_runtime.blocked_wait(store,work) if text in ('Still working.','[SILENT]') else ''
         line=f"- {work.ref} needs judgment; objective not confirmed. {_cut(reason or text,WAKE_REPORT_CHARS)}{tail}"
-        if reconciling:line+=' Reconcile existing evidence; no owner action implied. Do not repeat effects.'
+        if reconciling:
+            line+=' Reconcile existing evidence; no owner action implied. Do not repeat effects.'
+            if not current.pinned_at:  # work_close leaves pinned work to the user
+                line+=f' If nothing is left to do, work_close {work.ref}: until then its card tells the user you still have to check it.'
     shown, shown_turn = _shown_line(store, work)  # a failed turn's cards too: they're in its chat
     line += shown
     line += _ledger_turn_end(home, store, work, text, failed=failed, began=began)
