@@ -336,23 +336,32 @@ async def terminal_socket(ws: WebSocket) -> None:
                 if not isinstance(frame, dict):
                     continue
                 if frame.get("type") == "input" and isinstance(frame.get("data"), str):
+                    # Leave the final output and exit (or slow-viewer close)
+                    # to send(), while still listening for a disconnect.
+                    if terminal.exit_code is not None:
+                        continue
                     data = frame["data"].encode("utf-8", errors="replace")
                     try:
                         await loop.run_in_executor(_terminal_input_executor, terminal.write, data)
                     except module.TerminalError:
-                        if terminal.exit_code is not None:
-                            return
-                        # A shell that isn't reading drops what was typed; the socket stays.
+                        # A shell that stopped reading or exited during the write
+                        # drops the key. Returning here would cancel send().
+                        pass
                 elif frame.get("type") == "resize":
                     terminal.resize(frame.get("cols"), frame.get("rows"))
 
         tasks = [asyncio.ensure_future(send()), asyncio.ensure_future(receive())]
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        for task in done:
-            with contextlib.suppress(WebSocketDisconnect, asyncio.CancelledError, RuntimeError):
-                task.result()
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                with contextlib.suppress(WebSocketDisconnect, asyncio.CancelledError, RuntimeError):
+                    task.result()
+        finally:
+            # Shutdown can cancel the handler while the final send is blocked.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     except WebSocketDisconnect:
         pass
     except Exception as exc:
