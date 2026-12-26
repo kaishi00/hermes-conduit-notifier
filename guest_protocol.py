@@ -22,6 +22,13 @@ the file's size and sha256 and then ``guest.chunk`` envelopes ``c.{req}.{i}``.
 A message or a close may carry ``cards`` (``conduit_show``'s answer).
 ``guest.push`` hands the owner a relay pairing code and the device's
 end-to-end key, for that guest's notifications.
+
+Reminders (stage 5). ``guest.reminders`` lists a guest's own reminders (and,
+for a Shared guest, the bot's scheduled jobs by name), or pauses, resumes or
+deletes one of theirs (``do`` and ``id``). A reminder that comes round goes to
+each of the guest's devices as a ``guest.reminder``. The device's time zone
+rides on both this request and ``guest.send`` (``zone``), since "at five" means
+five where the guest is.
 """
 
 from __future__ import annotations
@@ -60,7 +67,11 @@ ATTACH = "guest.attach"
 FILE = "guest.file"
 CHUNK = "guest.chunk"
 PUSH = "guest.push"
-KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, CLASSIC, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH})
+# Stage 5: a guest's reminders, asked for and coming round.
+REMINDERS = "guest.reminders"
+REMINDER = "guest.reminder"
+KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, CLASSIC, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH,
+                              REMINDERS})
 
 TURN_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 # The chat id is the Hermes session id.
@@ -82,8 +93,11 @@ MAX_FILES_PER_SEND = 10
 # The most chunks one guest.file answers.
 FILE_WINDOW = 16
 # What this owner's lane takes past stage 2, on a welcome and a bots reply: the guest app offers + and the
-# mic, and registers for notifications, only when its owner's plugin says so.
-FEATURES = ("files", "push")
+# mic, registers for notifications, and shows Reminders, only when its owner's plugin says so.
+FEATURES = ("files", "push", "reminders")
+REMINDER_ACTIONS = ("list", "pause", "resume", "delete")
+_REMINDER_ID = re.compile(r"^[0-9a-f]{16}\Z")
+_ZONE_TEXT = re.compile(r"^[A-Za-z0-9_+./-]{1,64}\Z")
 FILE_KINDS = frozenset({"image", "audio", "video", "file"})
 _UPLOAD_ID = re.compile(r"^\d{8}-[0-9a-f]{32}\Z")
 _OFFER_ID = re.compile(r"^f\.[0-9a-f]{32}\Z")
@@ -291,6 +305,21 @@ def chunk_body(req: str, i: int, data: bytes) -> dict:
     return {"req": _turn_id(req), "i": _counter(i), "data": base64.b64encode(bytes(data)).decode("ascii")}
 
 
+def reminder_id(delivery: str) -> str:
+    """A ``guest.reminder``'s envelope id: one per time a reminder comes round."""
+    return f"m.{delivery}"
+
+
+def reminder_body(delivery: str, bot: str, text: str, due: int, chat: Optional[str] = None) -> dict:
+    """A reminder that came round: ``due`` is the time it was for, ``chat`` the chat it was also written in."""
+    if not isinstance(text, str) or not text:
+        raise _malformed("a guest.reminder has text")
+    body = {"id": delivery, "bot": _bot(bot), "text": text, "due": _counter(due)}
+    if chat is not None:
+        body["chat"] = _chat_id(chat)
+    return body
+
+
 def stream_body(turn_id: str, n: int, items: list[dict]) -> dict:
     if not isinstance(items, list) or not items:
         raise _malformed("a guest.stream body has at least one item")
@@ -481,6 +510,10 @@ def parse_request(kind: str, body: Any) -> dict:
     if not isinstance(body, dict):
         raise _malformed(f"a {kind} body is a JSON object")
     out: dict = {"req": _turn_id(body.get("req"))}
+    if kind in (SEND, CLASSIC, REMINDERS):
+        zone = body.get("zone")
+        if isinstance(zone, str) and _ZONE_TEXT.match(zone):
+            out["zone"] = zone  # one this host doesn't know is passed over, never a refusal
     if kind == JOIN:
         for key, pattern, what in _JOIN_FIELDS:
             value = body.get(key)
@@ -563,6 +596,15 @@ def parse_request(kind: str, body: Any) -> dict:
         if len(raw) > CHUNK_BYTES:
             raise _malformed("data is base64 of at most CHUNK_BYTES")
         out.update({"size": size, "sha256": digest, "i": i, "of": of, "data": data})
+    elif kind == REMINDERS:
+        out["do"] = body.get("do", "list")
+        if out["do"] not in REMINDER_ACTIONS:
+            raise _malformed("do is list, pause, resume or delete")
+        if out["do"] != "list":
+            wanted = body.get("id")
+            if not isinstance(wanted, str) or not _REMINDER_ID.match(wanted):
+                raise _malformed("id is a reminder's")
+            out["id"] = wanted
     elif kind == ATTACH:
         out["upload"] = upload_id(body.get("upload"))
     elif kind == FILE:

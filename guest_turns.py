@@ -55,6 +55,9 @@ from . import guest_protocol, room_setup
 logger = logging.getLogger(__name__)
 
 SOURCE = "conduit_guest"
+# Hermes' mark on a note put into a chat with no turn (cron_bot_chat.write_note).
+NOTE_KIND = "internal_notification"
+REMINDER_MARK = "conduit_guest_reminder"  # on a guest's reminder written into their chat
 # The longest the stream may go without a line. The API server writes a
 # keepalive comment after 10 s with nothing else to send.
 FRAME_TIMEOUT_S = 30.0
@@ -294,6 +297,10 @@ def _message(row: Any) -> Optional[dict]:
     stamp = row.get("timestamp")
     message = {"id": mid, "role": row["role"], "text": text,
                "at": int(stamp) if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else 0}
+    marks = row.get("display_metadata")
+    # A compaction folded into the note's row takes its kind away and leaves its marks.
+    if row.get("display_kind") == NOTE_KIND or (isinstance(marks, dict) and marks.get(REMINDER_MARK) is True):
+        message["note"] = True  # written into the chat between turns, by nobody in it (guest_chats._with_authors)
     if tools:
         message["tools"] = tools
     if pictures:

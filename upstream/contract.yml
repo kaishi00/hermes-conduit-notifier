@@ -150,6 +150,10 @@ notes:
     distinct owner alert. Without that lookup, an ambiguous alert stays suppressed.
     A muted source's held approval (_queued_approval) finds its own request with list_gateway_approvals and
     sends its push only while that request waits; without it, while any does.
+  guest reminder time zone: >-
+    hermes_time.get_timezone_name feeds guest_reminders_tool.host_zone, the zone a guest's "at five" is read in when
+    none of their devices has said where it is. Without it the machine's own /etc/localtime is used, then UTC, and
+    the bot is told to check the time with the guest either way.
   guest lane chat queue: >-
     guest_admissions reads the session authority's queue, state.db's session_admissions (admission_id,
     principal_id uid:/sid: for the owner and api for the API server, request_id, payload_json with
@@ -1275,7 +1279,7 @@ imports:
   hermes_state_wal:
     optional: ["apply_wal_with_fallback"]
   hermes_time:
-    optional: ["now"]
+    optional: ["get_timezone_name", "now"]
   hermes_yaml:
     optional: ["*"]
   plugins.memory:

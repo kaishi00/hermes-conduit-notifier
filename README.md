@@ -7089,8 +7089,8 @@ start from then on:
 
 A guest can't change the bot's model or settings, and can't use its slash
 commands. In a guest's chat the bot can't use Conduit's tools that act for you
-(your phone, calls, notifications, rooms); it can still show cards and mark
-the chat done. When the bot asks before doing
+(your phone, calls, notifications, rooms); it can still show cards, mark
+the chat done and set that guest's own reminders. When the bot asks before doing
 something in a guest's chat, the guest is asked, not you: Allow once, Always
 allow or Deny. Always allow is kept for that guest on that bot only, never
 added to the bot's own list, and you can clear it. You can give a guest a
@@ -7155,8 +7155,28 @@ reaches anyone else, and always goes sealed, so the relay can't read it. Your
 own notifications never reach a guest. Revoking a guest or removing one of
 their devices ends its notifications at the relay too.
 
+A guest can ask the bot to remind them ("remind me to pick up the kids at
+five", "every weekday at seven"). It comes to that guest's own phone or
+computer at that time where they are, as a notification or also as a message
+in their chat with the bot, and never to you. Conduit's plugin keeps guests'
+reminders itself (`conduit-guests/reminders.db`), not as Hermes scheduled jobs:
+they run nothing on this computer, so they work with **Can run commands and
+schedule jobs** off, and they don't show in your Scheduled list. When one comes
+round, its words are sent as they are, with no model call. A guest sees their own in
+Reminders, and can pause or delete them there; to add or change one they ask
+the bot. A Shared guest also sees the names and times of the bot's own
+scheduled jobs, and nothing else about them; a Private guest doesn't. A message goes only in a chat
+the guest started: for one asked for in your chat, a new chat of theirs is
+made, and later ones go there too. If nothing of theirs can show a reminder (an
+older Conduit, with notifications off), its words go in the chat they asked in
+when that's their own, and otherwise wait up to a day for a device that can.
+If this computer was off at the time, a one-time reminder comes late with
+the time it was for, and a repeating one only within three hours. Each guest
+can keep 50. Revoking a guest, their leaving, or taking the bot away from them
+deletes them, and giving the bot back doesn't bring them back.
+
 Revoking a guest ends them on every device at once: a reply they're waiting
-on stops, and nothing they send is answered after. Their Private chats stay
+on stops, their reminders go, and nothing they send is answered after. Their Private chats stay
 (still Private) unless you ask for them to go too. Removing one of their
 devices keeps the guest, but stops any reply they're waiting on, on their
 other devices too. Leaving, from the guest's side, is the same as a revoke
@@ -7190,6 +7210,14 @@ that marker, `req`, `turn`, `chat`, `bot` and recognized `text` only. The
 ordinary guest turn handler enforces current access, approvals, visibility,
 caps and duplicate protection. The guest performs recognition and speech
 locally; this does not enable provider Live calls or expose owner credentials.
+
+Reminders on the lane: a welcome and a `guest.bots` reply name `reminders` in
+`features`. `guest.reminders` (`do`: `list`, `pause`, `resume` or `delete`, with
+`id`) answers with the guest's reminders and, for a Shared guest, `others`: the
+bot's scheduled jobs by name and time. A reminder that comes round goes to each
+of their devices as `guest.reminder`. `guest.send`, `guest.classic` and
+`guest.reminders` may carry the device's time zone (`zone`), which is what "at five" means. The bot's
+tool is `conduit_reminders`; it works only in a guest's turn.
 
 If you rename or delete a bot, open Multiplayer > Guests. Remove the missing
 bot from each affected guest. If it was their only bot, explicitly add a ready
