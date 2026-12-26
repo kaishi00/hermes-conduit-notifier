@@ -33,6 +33,9 @@ ROUTE_CAPABILITIES = (
     # POST /gpt-live/session takes a custom voice's ID (voice_…) as `voice`
     # (hermes-conduit-desktop#2301).
     "gpt-live-custom-voice",
+    # POST /gpt-live/session and the Watch's audio grant take billing "nous";
+    # POST /gpt-live/release ends such a call.
+    "gpt-live-nous",
     "grok-live",
     "voice-sessions",
     "voice-tags",

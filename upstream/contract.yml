@@ -220,6 +220,11 @@ notes:
     guest_voice transcribes a guest's voice message the guest's device sent no words for, with
     speech.transcription.transcriber.transcribe_audio (an older Hermes: tools.transcription_tools); a result
     without success, or no transcriber, sends the message marked as not made out, with its audio attached.
+  GPT-Live on Nous credits: >-
+    gpt_live reads speech.voice.live by name: _nous_login(read_only=) says whether the profile's Nous account may
+    pay and gives its base_url and bearer, _close_bearer the token that closes a long call, NOUS_LIVE_MODEL and
+    DEFAULT_LIVE_VOICE the defaults. Without _nous_login the billing says it needs a newer Hermes and no call
+    starts; without _close_bearer the opening token closes the call. A renamed default falls back to the plugin's.
   voice messages: >-
     POST /voice-messages writes a recording's words out with speech.voice.mode.transcribe_recording (what
     Hermes' own voice upload uses; an older Hermes: guest_voice's transcriber above). Without it, or when it
@@ -1586,6 +1591,7 @@ routes:
   - POST /feeds/{feed_id}/rotate
   - GET /gemini-live/status
   - POST /gemini-live/token
+  - POST /gpt-live/release
   - POST /gpt-live/session
   - GET /gpt-live/status
   - WS /grok-live/socket
