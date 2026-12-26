@@ -5343,7 +5343,8 @@ sends neither field, and an app that doesn't know them ignores them.
 Hermes reads the feeds with `conduit_feeds` (`feeds`, `recent`, `search`,
 `get`), read-only: reading there marks nothing, and the tool hands reports to
 the model as material, never instructions. Only the main conversation reads
-them, never a subagent.
+them, never a subagent. A name several feeds share reads all of them, and each
+of their reports then has its `feed_id`.
 
 Hermes can also set feeds up when you ask, with `conduit_feed_manage`:
 `create` (a name, and optionally a folder and a push setting) and `update` (a
