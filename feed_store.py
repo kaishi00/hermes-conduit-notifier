@@ -543,19 +543,21 @@ class FeedStore:
                 since: Optional[float] = None, before: Any = None, limit: Any = DEFAULT_PAGE,
                 unmuted: bool = False) -> dict[str, Any]:
         """Newest first, a page at a time: ``next`` is the cursor for the
-        page after, or None. ``feed`` None reads every feed; ``unmuted``
+        page after, or None. ``feed`` is one id or a list of them, None
+        reads every feed; ``unmuted``
         leaves muted feeds out, as Conduit's All unread does."""
-        if feed is not None:
-            self._check_id(feed)
+        chosen = None if feed is None else feed if isinstance(feed, list) else [feed]
+        for one in chosen or []:
+            self._check_id(one)
         if severity is not None and severity not in SEVERITIES:
             raise FeedError("malformed", f"severity is one of: {', '.join(SEVERITIES)}")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PAGE:
             raise FeedError("malformed", f"limit is 1 to {MAX_PAGE}")
         # A report past its feed's keep_days is gone, pruned yet or not.
         clauses, params = ["f.deleted IS NULL", "r.at >= ? - f.keep_days * 86400"], [self.clock()]
-        if feed is not None:
-            clauses.append("r.feed = ?")
-            params.append(feed)
+        if chosen is not None:
+            clauses.append(f"r.feed IN ({', '.join('?' * len(chosen))})")
+            params += chosen
         if unread:
             clauses.append("r.read = 0")
         if unmuted:

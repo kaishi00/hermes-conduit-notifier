@@ -48,7 +48,8 @@ SCHEMA: dict[str, Any] = {
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["feeds", "recent", "search", "get"]},
-            "feed": {"type": "string", "description": "recent, search: only this feed, by id or name from feeds."},
+            "feed": {"type": "string", "description": "recent, search: only this feed, by id or name from feeds. "
+                                                      "A name several feeds share reads them all."},
             "severity": {"type": "string", "enum": list(SEVERITIES),
                          "description": "recent, search: only reports of this severity."},
             "unread": {"type": "boolean", "description": "recent, search: only reports the user hasn't read."},
@@ -119,7 +120,7 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
     if action == "get":
         report = store.report(args.get("id"))
         body = report["body"]
-        shown = {**_report(report), "body": body[:MAX_BODY_SHOWN]}
+        shown = {**_report(report, shared=_shared(feeds)), "body": body[:MAX_BODY_SHOWN]}
         if len(body) > MAX_BODY_SHOWN:
             shown["body_truncated"] = True
         return {"ok": True, "report": shown, "note": _MATERIAL}
@@ -134,9 +135,9 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         raise FeedError("malformed", f"limit is 1 to {MAX_LIMIT}")
     severity = args.get("severity") or None
     unread = args.get("unread") is True
-    page = store.reports(feed=_feed_id(feeds, args.get("feed")), unread=unread, severity=severity,
+    page = store.reports(feed=_feed_ids(feeds, args.get("feed")), unread=unread, severity=severity,
                          query=query or None, since=_since(args.get("since"), now()), limit=limit)
-    found = [_report(report, excerpt=True) for report in page["reports"]]
+    found = [_report(report, excerpt=True, shared=_shared(feeds)) for report in page["reports"]]
     answer: dict[str, Any] = {"ok": True, "count": len(found), "reports": found, "note": _MATERIAL}
     if page["next"]:
         answer["truncated"] = True
@@ -145,15 +146,24 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
     return answer
 
 
-def _feed_id(feeds: list[dict[str, Any]], named: Any) -> str | None:
-    """The feed ``named`` means, by id or by name (case folded); None for every feed."""
+def _feed_ids(feeds: list[dict[str, Any]], named: Any) -> list[str] | None:
+    """The feeds ``named`` means: the one with that id, else every one of that
+    name (case folded), since Conduit lets feeds share one and a report in the
+    second mustn't read as nothing there. None for every feed."""
     if not isinstance(named, str) or not named.strip():
         return None
     wanted = named.strip()
-    for feed in feeds:
-        if feed["id"] == wanted or feed["name"].casefold() == wanted.casefold():
-            return feed["id"]
-    raise FeedError("not_found", "No feed by that id or name. Call feeds to see them.", 404)
+    found = ([feed["id"] for feed in feeds if feed["id"] == wanted]
+             or [feed["id"] for feed in feeds if feed["name"].casefold() == wanted.casefold()])
+    if not found:
+        raise FeedError("not_found", "No feed by that id or name. Call feeds to see them.", 404)
+    return found
+
+
+def _shared(feeds: list[dict[str, Any]]) -> set[str]:
+    """The ids of feeds whose name another feed has too."""
+    names = [feed["name"].casefold() for feed in feeds]
+    return {feed["id"] for feed, name in zip(feeds, names) if names.count(name) > 1}
 
 
 def _since(value: Any, now: datetime) -> float | None:
@@ -191,9 +201,11 @@ def _feed(feed: dict[str, Any]) -> dict[str, Any]:
     return shown
 
 
-def _report(report: dict[str, Any], *, excerpt: bool = False) -> dict[str, Any]:
+def _report(report: dict[str, Any], *, excerpt: bool = False, shared: set[str]) -> dict[str, Any]:
     shown = {"id": report["id"], "feed": report["feed_name"], "at": _iso(report["at"]), "title": report["title"],
              "severity": report["severity"], "read": report["read"]}
+    if report["feed"] in shared:
+        shown["feed_id"] = report["feed"]  # its name doesn't tell which feed it's in
     if report["by"]:
         shown["by"] = report["by"]
     if excerpt:
