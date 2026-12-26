@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.7 (2026-12-26)
+
+### Fixes
+
+- Undo on a Pulse suggestion no longer sits on "Removing…" for a week when the phone doesn't pick it up. After 15 minutes
+  the card says so, and Undo asks the same phone again.
+- A Pulse suggestion whose time has passed is no longer offered to a phone that comes back later, and a tap on Add or Not
+  now that a restart cut short no longer leaves its card stuck.
+
 ## 0.350.6 (2026-12-26)
 
 ### Fixes
