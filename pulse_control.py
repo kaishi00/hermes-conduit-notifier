@@ -596,6 +596,8 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
         if card["id"] in likes:
             entry["do_it_like"] = likes[card["id"]]
         proposal = pulse_store.proposal(card.get("proposal")) if card["kind"] == pulse_proposals.PROPOSAL else None
+        if proposal is not None and home is not None:
+            proposal = pulse_proposals.look_elsewhere(pulse_store, proposal, Path(home), now)
         if proposal is not None:
             entry["proposal"] = pulse_proposals.entry(proposal, Path(home) if home is not None else Path("."), now)
         if looks:

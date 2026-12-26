@@ -706,9 +706,14 @@ def proposed_add(args: dict[str, Any], store: PhoneStore | None = None) -> dict[
         raise PhoneError("invalid", "Only add_event and add_reminder can be suggested")
     store = store or _store()
     fields, _, device = _change_fields(store, kind, args)
-    checked = store.check_change(kind, fields, device=device["id"])
+    return naming_calendar(store.check_change(kind, fields, device=device["id"]))
+
+
+def naming_calendar(checked: dict[str, Any]) -> dict[str, Any]:
+    """A checked add (PhoneStore.check_change) with its calendar or list in
+    its fields, the phone's default when it named none."""
     # The calendar or list the suggestion names, not the phone's default when it's added.
-    key = "calendar_id" if kind == "add_event" else "list_id"
+    key = "calendar_id" if checked["kind"] == "add_event" else "list_id"
     if checked["calendar_id"] and not checked["fields"].get(key):
         checked["fields"] = {**checked["fields"], key: checked["calendar_id"]}
     return checked
@@ -751,9 +756,10 @@ def _write(store: PhoneStore, kind: str, args: dict[str, Any], session_id: Any, 
     return answer
 
 
-def nudge(change: dict[str, Any], profile: str) -> None:
+def nudge(change: dict[str, Any], profile: str, *, again: str = "") -> None:
     """Tells the phone through the relay. Never fails the tool: a phone that
-    misses it picks the change up on its next exchange."""
+    misses it picks the change up on its next exchange. ``again``: what tells
+    a repeat apart, as the relay sends an event id once a day."""
     try:
         auto = change["auto"]
         title = _AUTO_TITLES.get(change["kind"], "Hermes has a change for you") if auto else _TITLES[change["kind"]]
@@ -764,7 +770,8 @@ def nudge(change: dict[str, Any], profile: str) -> None:
             label = f"phone.auto.{change['kind']}"
         else:
             label = "phone.change"
-        client.enqueue(push_event("phone.changes", identifier=f"phone:{change['id']}", profile=profile,
+        client.enqueue(push_event("phone.changes", identifier=f"phone:{change['id']}" + (f":{again}" if again else ""),
+                                  profile=profile,
                                   profile_name=session_titles.bot_name(),
                                   title=title, title_label=label, body=change["summary"],
                                   # A run needs Conduit on screen: the user

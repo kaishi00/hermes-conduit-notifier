@@ -6097,7 +6097,22 @@ a chat they miss is read at the usual time.
   without asking" tier: the app that tapped Add applies it without the
   phone's own card, and another device asks there. A change the phone store
   refuses (409 with its code and `note`) leaves the suggestion to tap again.
-  `/dismiss` is Not now (409 `already_added` once Add was tapped). `/undo`
+- A change no phone has picked up 15 minutes after Add (the phone is off, or
+  was set up again and is a new device here) puts the card back to `waiting`,
+  with Add and Not now, and its `line` says so. The change itself still waits
+  for its phone, which gets it once if it was only offline. Add asks for the
+  same change again. When that phone has gone quiet and another one that
+  shares what the change needs has been in touch since, the `line` names that
+  phone and its calendar or list, and Add takes the old change back and asks
+  there instead: never without that tap, and the host never decides that two
+  devices are the same phone. That card's `id` is one of its own, so Add from
+  an app still showing the card without the offer asks the first phone. Not now takes the change back, so it can't
+  arrive later. A change the phone was already offered is never asked for
+  again: after two days without a word from that phone the card says
+  `failed`, with a `note` to check the phone, and still follows what the
+  phone says if it comes back.
+- `/dismiss` is Not now (409 `already_added` once Add was tapped, until the
+  card offers it again as above). `/undo`
   asks the phone to delete what it added, once (409 `already_undone` while
   that's on its way or done), which the app that tapped Undo applies the
   same way, and another device asks first.

@@ -993,8 +993,8 @@ class PhoneStore:
         """``add_change``'s checks without the write: the device the change
         would go to, its fields as the phone would get them, the summary,
         the calendar or list (its title and id, the default's when the
-        change names none) and whether it's shared, and the device's time
-        zone. Raises PhoneError as ``add_change`` would, but for a full
+        change names none) and whether it's shared, the device's time zone
+        and when it was last in touch. Raises PhoneError as ``add_change`` would, but for a full
         queue, which the write itself checks."""
         fields, target = _change_args(kind, fields, target)
         now = int(self.clock())
@@ -1009,29 +1009,46 @@ class PhoneStore:
                 calendar = _calendar_row(db, device_id, "event" if kind.endswith("_event") else "reminder",
                                          collection)
             zone = db.execute("SELECT tz FROM devices WHERE id=?", (device_id,)).fetchone()[0]
+            seen = self.last_contact(db, device_id)
         return {"kind": kind, "target": clean_target, "fields": clean_fields, "device_id": device_id,
                 "device_name": device_name, "summary": summary, "calendar": calendar["title"] if calendar else None,
                 "calendar_id": calendar["id"] if calendar else None,
-                "shared_calendar": bool(calendar and calendar["shared"]), "time_zone": zone}
+                "shared_calendar": bool(calendar and calendar["shared"]), "time_zone": zone, "device_seen": seen}
 
     def change_outcome(self, change_id: Any) -> dict[str, Any] | None:
         """How one change went, read without marking it reported (so the
         agent still sees it in ``pending``): its state ("pending", "applied",
         "edited", "dismissed", "failed", "expired" or "lost"), the phone's
-        note and the id of what it made. None when there's no such change."""
+        note and the id of what it made; when an answer first carried it to
+        the phone (``offered_at``, None while none did) and when that phone
+        was last in touch (``device_seen``). None when there's no such change."""
         if not isinstance(change_id, str) or not _CHANGE_ID.match(change_id):
             return None
         now = int(self.clock())
         with self._read() as db:
             if db is None:
                 return None
-            row = db.execute("SELECT state, note, item_id, finished_at, expires_at, kind, fields, result FROM changes"
-                             " WHERE id=?", (change_id,)).fetchone()
+            row = db.execute("SELECT state, note, item_id, finished_at, expires_at, kind, fields, result, delivered_at,"
+                             f" (SELECT {_IN_TOUCH} FROM devices WHERE devices.id=changes.device)"
+                             " FROM changes WHERE id=?", (change_id,)).fetchone()
         if row is None:
             return None
         state = "expired" if row[0] == "pending" and row[4] <= now else row[0]
         return {"state": state, "note": row[1], "item_id": row[2], "finished_at": row[3], "kind": row[5],
-                "fields": _decode(row[6], {}), "result": row[7]}
+                "fields": _decode(row[6], {}), "result": row[7], "offered_at": row[8], "device_seen": row[9] or None}
+
+    def withdraw_change(self, change_id: Any, note: str) -> bool:
+        """Takes back a change its phone was never offered, so it can't
+        arrive later: whether it did. One an answer has carried stays, as the
+        phone may have it. Under the writers' lock, as an exchange is, so
+        either the phone gets the change or this takes it back, never both."""
+        if not isinstance(change_id, str) or not _CHANGE_ID.match(change_id) or not self.path.exists():
+            return False
+        now = int(self.clock())
+        with self._write() as db:
+            return db.execute("UPDATE changes SET state='dismissed', finished_at=?, note=?, reported_at=NULL"
+                              " WHERE id=? AND state='pending' AND delivered_at IS NULL",
+                              (now, note, change_id)).rowcount > 0
 
     def changes(self, limit: int = 20, *, mark_reported: bool = True,
                 change_id: Any = None) -> list[dict[str, Any]]:
