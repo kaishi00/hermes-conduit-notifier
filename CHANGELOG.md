@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.346.1 (2026-12-26)
+
+### Fixes
+
+- A terminal that finishes while Code reconnects now shows its last output before the exit.
+
 ## 0.346.0 (2026-12-26)
 
 ### New and improved
