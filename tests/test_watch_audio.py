@@ -1711,3 +1711,47 @@ def test_a_watch_call_on_nous_credits_ends_at_its_time_limit(watch_gpt):
     kind, goodbye = LiveHelper.made[1].writes[-1]
     assert kind == "E" and json.loads(goodbye)["type"] == "session.commentary.append"
     assert len(watch_gpt.asked) == 2 and watch_gpt.released == ["olg_1", "olg_2"]
+
+
+def test_a_second_try_waits_until_the_first_session_is_closed(watch_gpt, monkeypatch):
+    # An account that may hold one session at a time answers 429 to a second.
+    from concurrent.futures import Future
+
+    order = []
+
+    class FirstNeverConnects(LiveHelper):
+        async def write(self, kind, payload):
+            if kind == "A" and len(LiveHelper.made) == 1:
+                order.append("first failed")
+                return
+            await super().write(kind, payload)
+
+        async def start(self, runtime, stun):
+            order.append(f"try {len(LiveHelper.made)}")
+            await super().start(runtime, stun)
+
+    def close_later(release_id, home):
+        future = Future()
+
+        def closed():
+            order.append(f"closed {release_id}")
+            future.set_result("closed")
+
+        asyncio.get_running_loop().call_later(0.05, closed)
+        return future
+
+    monkeypatch.setattr(api.gpt_live, "release_nous_session_later", close_later)
+    monkeypatch.setattr(api.watch_audio, "_GptLiveHelper", FirstNeverConnects)
+    monkeypatch.setattr(api.watch_audio, "WATCH_AUDIO_CONNECT_TIMEOUT_S", 0.01)
+
+    async def call():
+        bridge = watch_gpt.bridge("nous")
+        session = api.watch_audio._GptLiveWatchSession(bridge, None, {})
+        task = asyncio.ensure_future(session.run())
+        while not bridge.controls:
+            await asyncio.sleep(0.001)
+        session.stop("ended")
+        await task
+
+    _run(call())
+    assert order[:4] == ["try 1", "first failed", "closed olg_1", "try 2"]

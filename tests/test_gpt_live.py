@@ -1654,6 +1654,7 @@ def nous(hermes, openai, monkeypatch):
             20, message=getattr(api.gpt_live, name).message, path_fn=lambda: None))
     monkeypatch.setattr(api.gpt_live, "_nous_open", api.gpt_live.OrderedDict())
     monkeypatch.setattr(api.gpt_live, "_nous_ended", api.gpt_live.OrderedDict())
+    monkeypatch.setattr(api.gpt_live, "_nous_starting", set())
     monkeypatch.setattr(api.gpt_live, "release_nous_session_later", api.gpt_live.release_nous_session)
     return state
 
@@ -1782,14 +1783,62 @@ def test_conduit_can_name_the_start_it_will_hang_up(client, nous, openai):
         assert _nous_call(client, start_id=bad).status_code == 400
 
 
-def test_a_hang_up_that_beats_the_answer_still_closes_the_session(client, nous, openai):
-    # The call ended while it was connecting: Conduit never saw an answer.
-    assert client.post(f"{BASE}/gpt-live/release", json={"release_id": "start-0001"}).json()["outcome"] == "unknown"
-    assert openai.calls == []
+def test_a_hang_up_that_beats_the_answer_still_closes_the_session(client, nous, openai, monkeypatch):
+    # The call ended while the gateway was opening it: Conduit never saw an answer.
+    post = api.gpt_live._post_sdp
+
+    def hung_up_meanwhile(url, headers, body):
+        if url.endswith("/live/sessions"):
+            assert api.gpt_live.release_nous_session("start-0001") == "unknown"
+        return post(url, headers, body)
+
+    monkeypatch.setattr(api.gpt_live, "_post_sdp", hung_up_meanwhile)
     response = _nous_call(client, start_id="start-0001")
     assert response.status_code == 409 and "ended before it started" in response.json()["detail"]
+    api.gpt_live._gpt_live_release_executor.submit(lambda: None).result(5)
     assert [call[0] for call in openai.calls] == [f"{NOUS_BASE}/live/sessions", NOUS_CLOSE]
+
+
+def test_a_call_hung_up_first_opens_nothing_and_keeps_its_daily_call(client, nous, openai):
+    nous.config["voice"]["gpt_live"]["conduit_nous_daily_calls"] = 1
+    assert client.post(f"{BASE}/gpt-live/release", json={"release_id": "start-0001"}).json()["outcome"] == "unknown"
+    assert _nous_call(client, start_id="start-0001").status_code == 409
+    assert openai.calls == []
     assert _nous_call(client, start_id="start-0002").status_code == 200
+
+
+def test_one_start_id_names_one_session(client, nous, openai):
+    assert _nous_call(client, start_id="start-0001").status_code == 200
+    again = _nous_call(client, start_id="start-0001")
+    assert again.status_code == 409 and "already names a call" in again.json()["detail"]
+    assert len(openai.calls) == 1
+
+
+def test_a_release_without_profile_scoping_says_so(client, nous, monkeypatch):
+    async def refused(profile, fn, executor=None):
+        raise api.core.TokenError(503, "This Hermes version can't resolve per-profile keys")
+
+    monkeypatch.setattr(api.core, "_run_scoped", refused)
+    response = client.post(f"{BASE}/gpt-live/release", json={"release_id": "start-0001"})
+    assert response.status_code == 503 and response.headers["cache-control"] == "no-store"
+
+
+def test_a_background_close_reads_the_login_of_the_profile_that_opened_it(client, nous, openai, monkeypatch):
+    current = {"home": "/homes/dashboard"}
+    constants = sys.modules["hermes_constants"]
+
+    def override(home):
+        before, current["home"] = current["home"], home
+        return before
+
+    monkeypatch.setattr(constants, "set_hermes_home_override", override, raising=False)
+    monkeypatch.setattr(constants, "reset_hermes_home_override", lambda token: current.update(home=token), raising=False)
+    monkeypatch.setattr(api.gpt_live, "_hermes_home", lambda: "/homes/work")
+    nous.voice_live._close_bearer = lambda credential: f"token of {current['home']}"
+    assert _nous_call(client, start_id="start-0001").status_code == 200
+    assert api.gpt_live.release_nous_session("start-0001", "/homes/work") == "closed"
+    assert openai.calls[-1][1]["Authorization"] == "Bearer token of /homes/work"
+    assert current["home"] == "/homes/dashboard"
 
 
 def test_a_release_reaches_only_a_session_this_profile_opened(client, nous, openai, monkeypatch):

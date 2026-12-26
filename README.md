@@ -1228,7 +1228,8 @@ token is never returned to Conduit or logged.
   no other call becomes a Nous call. Conduit drops a call whose `auth` isn't the
   billing it asked for.
 - **Billed per second until it's closed.** Conduit names each start (`start_id`,
-  8 to 64 letters, digits or dashes; the answer repeats it as `release_id`) and
+  8 to 64 letters, digits or dashes, never used twice; the answer repeats it as
+  `release_id`) and
   sends that name to `/gpt-live/release` at hang-up. The plugin closes the
   session on the gateway, once, with the login that opened it. A call ended
   before its answer arrived, or one that starts after the request timed out, is

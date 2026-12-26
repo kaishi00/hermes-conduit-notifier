@@ -93,6 +93,8 @@ WATCH_AUDIO_MAX_MESSAGE_BYTES = 64 * 1024
 WATCH_AUDIO_MAX_LIMIT_MINUTES = 24 * 60
 # How long such a call has for its goodbye once the limit is reached.
 WATCH_AUDIO_GOODBYE_S = 8.0
+# How long a second try waits for the gateway to close the first try's session.
+WATCH_AUDIO_CLOSE_WAIT_S = 10.0
 WATCH_AUDIO_LIMIT_REACHED = "This call reached its time limit on Nous credits."
 # Conduit's own words for it on the phone (GPTLiveConversationController.timeLimitGoodbye).
 WATCH_AUDIO_LIMIT_GOODBYE = ("[Conduit: this call has reached the time limit the user set. Tell them in one short "
@@ -807,9 +809,10 @@ class _GptLiveWatchSession(_WatchAudioSession):
         runtime = self.bridge.runtime.python()
         if runtime is None:
             raise WatchAudioFailure("unavailable", self.bridge.runtime.missing_reason())
-        if self.bridge.limit_left() == 0:
-            raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
         for stun in ((), WATCH_AUDIO_STUN):
+            if self.bridge.limit_left() == 0:
+                raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
+            closing: list = []
             helper = _GptLiveHelper(self)
             self.helper = helper
             try:
@@ -830,8 +833,13 @@ class _GptLiveWatchSession(_WatchAudioSession):
                 self.live = False
                 # Before the helper's own close, which can take seconds or be cancelled.
                 while self.releases:
-                    gpt_live.release_nous_session_later(*self.releases.pop())
+                    closing.append(gpt_live.release_nous_session_later(*self.releases.pop()))
                 await helper.close()
+            # Trying again opens another session: this one's place has to be free
+            # first, on an account that may hold only so many.
+            waiting = [asyncio.wrap_future(future) for future in closing if future is not None]
+            if waiting:
+                await asyncio.wait(waiting, timeout=WATCH_AUDIO_CLOSE_WAIT_S)
         raise self._unreachable()
 
     async def _say_goodbye(self, helper: _GptLiveHelper) -> None:

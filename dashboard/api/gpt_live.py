@@ -25,7 +25,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -1086,7 +1087,10 @@ def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, An
 _nous_open: "OrderedDict[tuple, tuple]" = OrderedDict()
 # (Hermes home, release id) of hang-ups that came before their session opened.
 _nous_ended: "OrderedDict[tuple, None]" = OrderedDict()
+# (Hermes home, start id) of sessions being opened now.
+_nous_starting: set = set()
 _nous_open_lock = threading.Lock()
+GPT_LIVE_NOUS_ENDED = "The call ended before it started."
 
 
 def _hermes_home() -> str:
@@ -1108,6 +1112,35 @@ def _nous_gpt_live_session(sdp: str, history: Optional[list], live: Dict[str, An
     if daily_limit == 0:
         raise core.TokenError(403, GPT_LIVE_NOUS_NO_CALLS + " " + GPT_LIVE_NOUS_ONLY)
     credential = _nous_credentials()
+    with _nous_start(start_id):
+        return _open_nous_session(sdp, history, live, limiter_key, post, credential, daily_limit,
+                                  briefing_applied=briefing_applied, start_id=start_id)
+
+
+@contextmanager
+def _nous_start(start_id: Optional[str]):
+    """Holds ``start_id`` while its session opens: one name, one session, so a
+    hang-up always reaches it. A call already hung up never opens one."""
+    if start_id is None:
+        yield
+        return
+    key = (_hermes_home(), start_id)
+    with _nous_open_lock:
+        if key in _nous_ended:
+            raise core.TokenError(409, GPT_LIVE_NOUS_ENDED + " " + GPT_LIVE_NOUS_ONLY)
+        if key in _nous_starting or key in _nous_open:
+            raise core.TokenError(409, "This start_id already names a call. " + GPT_LIVE_NOUS_ONLY)
+        _nous_starting.add(key)
+    try:
+        yield
+    finally:
+        with _nous_open_lock:
+            _nous_starting.discard(key)
+
+
+def _open_nous_session(sdp: str, history: Optional[list], live: Dict[str, Any], limiter_key: Optional[str],
+                       post: Callable[..., tuple], credential: Any, daily_limit: int, *, briefing_applied: bool,
+                       start_id: Optional[str]) -> Dict[str, Any]:
     daily_key = limiter_key or ""
     mint = _gpt_live_nous_daily.acquire(daily_key, limit=daily_limit)
     try:
@@ -1125,7 +1158,7 @@ def _nous_gpt_live_session(sdp: str, history: Optional[list], live: Dict[str, An
     release_id = start_id or result["session"]["id"]
     if not _remember_nous_session(release_id, result["session"]["id"], credential):
         release_nous_session_later(release_id, _hermes_home())
-        raise core.TokenError(409, "The call ended before it started. " + GPT_LIVE_NOUS_ONLY)
+        raise core.TokenError(409, GPT_LIVE_NOUS_ENDED + " " + GPT_LIVE_NOUS_ONLY)
     return {**result, "release_id": release_id}
 
 
@@ -1137,7 +1170,28 @@ def _remember_nous_session(release_id: str, session_id: str, credential: Any) ->
         while len(_nous_open) > GPT_LIVE_NOUS_MAX_OPEN:
             _nous_open.popitem(last=False)
             logger.warning("GPT-Live: forgot an unclosed Nous session; the gateway settles it")
-        return _nous_ended.pop(key, False) is False
+        return key not in _nous_ended
+
+
+@contextmanager
+def _home_scope(home: Optional[str]):
+    """The scope of the profile this Hermes home belongs to, for work after its
+    request: the login read is then that profile's. None keeps the scope there is."""
+    if not home:
+        yield
+        return
+    try:
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    except ImportError:  # a Hermes without profile homes: there is only the one
+        yield
+        return
+    token = set_hermes_home_override(home)
+    try:
+        # No name: Hermes scopes to the home just set.
+        with core._profile_scope(None):
+            yield
+    finally:
+        reset_hermes_home_override(token)
 
 
 def release_nous_session(release_id: str, home: Optional[str] = None) -> str:
@@ -1159,7 +1213,8 @@ def release_nous_session(release_id: str, home: Optional[str] = None) -> str:
     fresh = getattr(_hermes_voice_live(), "_close_bearer", None)
     if callable(fresh):
         try:
-            bearer = str(fresh(credential) or "") or bearer
+            with _home_scope(home):
+                bearer = str(fresh(credential) or "") or bearer
         except Exception as exc:  # noqa: BLE001 — the opening token is still worth a try
             logger.info("GPT-Live: the current Nous login couldn't be read at hang-up: %s", type(exc).__name__)
     url = f"{credential.base_url.rstrip('/')}/live/sessions/{urllib.parse.quote(session_id, safe='')}/close"
@@ -1174,12 +1229,13 @@ def release_nous_session(release_id: str, home: Optional[str] = None) -> str:
     return "unconfirmed"
 
 
-def release_nous_session_later(release_id: str, home: str) -> None:
+def release_nous_session_later(release_id: str, home: str) -> Optional[Future]:
     """``release_nous_session`` in the background, for a caller that can't wait."""
     try:
-        _gpt_live_release_executor.submit(release_nous_session, release_id, home)
+        return _gpt_live_release_executor.submit(release_nous_session, release_id, home)
     except RuntimeError:  # the process is shutting down
         logger.info("GPT-Live: a Nous session was left for the gateway to settle")
+        return None
 
 
 async def start_gpt_live_session(profile: Optional[str], start: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
@@ -1692,6 +1748,8 @@ async def post_gpt_live_release(request: Request, response: Response, profile: O
     except HTTPException as exc:
         exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
         raise
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
     except Exception as exc:
         raise core._unexpected("release", exc, feature="GPT-Live")
     return {"ok": True, "outcome": outcome}
