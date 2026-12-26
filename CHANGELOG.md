@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.344.0 (2026-12-26)
+
+### New and improved
+
+- A guest can ask your bot to remind them of something, once or on repeat. It comes to their own phone or computer at that time where they are, never to you, and it runs nothing on your computer. They can see, pause and delete their reminders in Conduit (a Conduit update is needed for that list). Revoking a guest or taking the bot away deletes them.
+
 ## 0.343.20 (2026-12-25)
 
 ### Fixes
