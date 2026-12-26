@@ -1301,7 +1301,10 @@ def unsafe(store,con,a,w,*,after=False,shown=False):
     # that turn's report is what counts (W17, 2026-12-25).
     ran=float(w.host.partition(':')[2] or 0)
     since=max(a.get('since',a['created']),ran if ran<=a['turn'] else 0)
-    if con.execute('SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND started_at>=?',(w.ref,since)).fetchone():return 'open-step'
+    # A code cell ends with its turn, so a call in one from an earlier turn whose end was never written holds nothing back
+    # either (W100, 2026-12-26: its finished report would have).
+    if con.execute("SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND started_at>=? AND (started_at>=? OR tool_call_id NOT LIKE ?)",
+                   (w.ref,since,a['turn'],CELL+'%')).fetchone():return 'open-step'
     if con.execute("SELECT 1 FROM outbox WHERE ref=? AND kind IN ('send','user_send') AND (accepted_at=0 OR delivered_at=0) AND outcome NOT IN ('refused','cancelled')",(w.ref,)).fetchone():return 'undelivered-send'
     if con.execute("SELECT 1 FROM requests WHERE done_at=0").fetchone():return 'open-request'
     gaps=store.home/'conduit'/t._UNJOURNALED_FILE

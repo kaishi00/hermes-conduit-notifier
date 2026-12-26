@@ -8,6 +8,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
 from test_bot_work import ROOT, _hermes_bin
 
 PROBE = r"""
@@ -26,6 +27,9 @@ except ImportError:
     from tools import process_registry as pr
 reg = pr.process_registry
 seen = {}
+if not hasattr(GatewayRunner, "_watch_process"):  # before v0.23.6 nothing says who still watches a job
+    out.write_text("{}")
+    sys.exit(0)
 
 
 def case(name, ran, another):
@@ -82,6 +86,8 @@ def test_a_notice_comes_or_the_plugin_knows_it_was_lost(tmp_path: Path) -> None:
                           cwd=str(tmp_path))
     assert done.returncode == 0 and out.is_file(), done.stderr[-2000:]
     seen = json.loads(out.read_text())
+    if not seen:
+        pytest.skip("this Hermes doesn't say which jobs it still watches, so none is taken for lost")
     for name, case in seen.items():
         assert not case["early"], f"{name}: taken for lost while its watcher could still tell of it"
         assert case["told"] != case["dropped"], f"{name}: {case}"

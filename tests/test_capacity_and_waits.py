@@ -277,6 +277,22 @@ def test_a_finished_report_isnt_called_done_over_a_job_nobody_knows_of(runtime,o
     assert snapshot(on)['state']=='blocked' and not on.get('W1').closed_at and not runtime.messages[BOT_CHAT]
 
 
+@pytest.mark.parametrize('tool,call,when,held',[('terminal',rt.CELL+'4880e71d',-60,False),('terminal',rt.CELL+'4880e71d',60,True),('terminal','toolu_1',-60,True)])
+def test_a_call_an_earlier_turns_code_cell_never_closed(runtime,on,hermes,tool,call,when,held):
+    """W100 too: with the lost notice settled, its final report would have been kept back by one of these."""
+    assign(on,hermes);on.update('W1',host='1:1000.000')  # one Hermes all along
+    with on._db() as con:con.execute("INSERT INTO steps(ref,session_id,tool_call_id,tool,started_at) VALUES ('W1',?,?,?,?)",(WORKER,call,tool,snapshot(on)['turn']+when))
+    with on._db(write=False) as con:a=rt.get(con,'W1');a['created']-=120;assert rt.unsafe(on,con,a,rt.current(con,rt.get(con,'W1')),after=True)==('open-step' if held else '')
+
+
+@pytest.mark.parametrize('when,sent',[(-60,1),(0,0)])
+def test_a_restart_only_asks_about_a_cell_its_last_turn_was_in(runtime,on,home,hermes,monkeypatch,when,sent):
+    assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None)
+    with on._db() as con:con.execute("INSERT INTO steps(ref,session_id,tool_call_id,tool,started_at) VALUES ('W1',?,?,'terminal',?)",(WORKER,rt.CELL+'4880e71d',on.get('W1').turn_at+when))
+    died(runtime,on,job);new_hermes(on,hermes,monkeypatch);recover(home,on)
+    assert len(submitted_to(hermes,WORKER))==sent and on.get('W1').status==('running' if sent else 'interrupted')
+
+
 # What frees a slot
 
 @pytest.mark.parametrize('how',['told','stopped','read','lost'])
