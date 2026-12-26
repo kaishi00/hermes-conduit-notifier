@@ -218,7 +218,7 @@ def register(ctx: Any) -> None:
         logger.warning("conduit_push: pre_transcription hook unavailable; Hermes' speech to text doesn't get the "
                        "user's dictation words", exc_info=True)
     # The hooks that carry a rule are asked even while Hermes reloads its plugins (hook_gap).
-    hook_gap.install(ctx, _refuse_guests)
+    hook_gap.install(ctx, _refuse_guests, _search_unchecked)
     ctx.register_hook("pre_tool_call", hook_gap.held(_pre_tool_call))
     ctx.register_hook("post_llm_call", _post_llm_call)
     ctx.register_hook("on_session_end", _on_session_end)
@@ -3566,6 +3566,15 @@ def _guest_search(kwargs: dict[str, Any], result: Any, home: Any, profile: Any) 
             turn = guest_rules.UNKNOWN
     return guest_rules.filter_search(result, home, turn, profile=profile, lineage=lambda session_id, searched:
                                      _compaction_ancestors(session_id, home=searched, strict=True))
+
+
+def _search_unchecked(**kwargs: Any) -> str | None:
+    """The answer for a past-chat search Hermes didn't wait to have checked
+    (hook_gap): a failed one. Whose chats are in it takes the stores to tell,
+    and they may be what was slow. None for any other result."""
+    if kwargs.get("tool_name") != room_rules.SEARCH_TOOL:
+        return None
+    return json.dumps({"success": False, "error": room_rules.SEARCH_FAILED})
 
 
 def _transform_llm_output(**kwargs: Any) -> str | None:
