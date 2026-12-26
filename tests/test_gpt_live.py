@@ -473,7 +473,7 @@ def test_status_checks_credentials_without_refreshing(client, hermes):
                     "api": {"auth": "api", "model": "gpt-live-1", "voice": "marin", "enabled": False,
                             "daily_limit": api.gpt_live.GPT_LIVE_API_DAILY_CALLS, "available": False,
                             "reason": api.gpt_live.GPT_LIVE_API_OFF},
-                    "nous": {"auth": "nous", "model": "gpt-live-1.2", "voice": "cedar", "watch": True,
+                    "nous": {"auth": "nous", "model": "gpt-live-1.2", "voice": "cedar",
                              "enabled": False, "daily_limit": api.gpt_live.GPT_LIVE_NOUS_DAILY_CALLS,
                              "available": False, "reason": api.gpt_live.GPT_LIVE_NOUS_OFF}}
     assert "conduit_api_billing" in body["api"]["reason"]
@@ -1715,7 +1715,7 @@ def test_nous_credits_need_the_profiles_say(client, nous, openai, settings, allo
 def test_status_reports_nous_beside_the_subscription(client, nous):
     body = client.get(f"{BASE}/gpt-live/status").json()
     assert body["auth"] == "subscription" and body["model"] == "gpt-live-1-codex" and body["api"]["enabled"] is False
-    assert body["nous"] == {"auth": "nous", "model": "gpt-live-1.2", "voice": "gleam", "watch": True, "enabled": True,
+    assert body["nous"] == {"auth": "nous", "model": "gpt-live-1.2", "voice": "gleam", "enabled": True,
                             "daily_limit": 20, "available": True, "reason": None}
     assert nous.logins == [True]  # a status read never refreshes the login
     assert NOUS_TOKEN not in json.dumps(body)

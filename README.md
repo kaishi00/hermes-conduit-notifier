@@ -1249,7 +1249,7 @@ voice:
 The status route reports it under its own key, beside `api`:
 
 ```json
-{"nous": {"auth": "nous", "enabled": true, "available": true, "reason": null, "watch": true,
+{"nous": {"auth": "nous", "enabled": true, "available": true, "reason": null,
           "model": "gpt-live-1.2", "voice": "cedar", "daily_limit": 20}}
 ```
 

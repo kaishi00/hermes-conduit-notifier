@@ -629,9 +629,9 @@ def _codex_credentials(refresh_if_expiring: bool = True, read_only: bool = False
 
 def gpt_live_nous_status(live: Dict[str, Any]) -> Dict[str, Any]:
     """Readiness of the Nous path: the profile's switch, then Hermes' login as
-    stored. ``watch``: the Watch's bridge takes this billing too."""
+    stored."""
     model, voice = _gpt_live_nous_model_voice(live)
-    status: Dict[str, Any] = {"auth": GPT_LIVE_NOUS, "model": model, "voice": voice, "watch": True,
+    status: Dict[str, Any] = {"auth": GPT_LIVE_NOUS, "model": model, "voice": voice,
                               "enabled": _gpt_live_nous_enabled(live), "daily_limit": _gpt_live_nous_daily_calls(live)}
     if not status["enabled"]:
         return {**status, "available": False, "reason": GPT_LIVE_NOUS_OFF}
