@@ -57,12 +57,13 @@ _GUARD_FLAG = "__conduit_carried_rows__"
 # Every load's guard on duty (on_duty, notifier#1196).
 ON_DUTY = "conduit_push_carried_rows_guards"
 STATE_DB = "state.db"
-# The chat's live messages with a copy in the archive that Hermes gives the same place (display_identity).
+# The chat's live messages with a copy in the archive that Hermes gives the same place (display_identity). The unary
+# plus has SQLite start from the few live rows instead of the uid index, which holds every copy (0.3 s to 0.01 s).
 _ARCHIVED = """
-SELECT DISTINCT live.message_uid FROM messages AS live
-JOIN messages AS old ON old.session_id = live.session_id AND old.message_uid = live.message_uid
-    AND old.display_identity = live.display_identity AND old.active = 0 AND old.compacted = 1
-WHERE live.session_id = ? AND live.active = 1"""
+SELECT live.message_uid FROM messages AS live
+WHERE live.session_id = ? AND live.active = 1 AND +live.message_uid IS NOT NULL AND EXISTS (
+    SELECT 1 FROM messages AS old WHERE old.session_id = live.session_id AND old.message_uid = live.message_uid
+    AND old.display_identity = live.display_identity AND old.active = 0 AND old.compacted = 1)"""
 
 _lock = threading.Lock()
 # Hermes' archive module, its own commit, and this load's guard.
