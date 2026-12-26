@@ -3,7 +3,9 @@
 Hermes updates a plugin installed from git with a pull of whatever its branch
 follows, in a copy it then publishes, both when asked and on its nightly tick.
 Stable versions only rests on that: the branch follows a version's tag. This
-installs a plugin from a repository as Hermes does and runs both updates.
+installs a plugin from a repository as Hermes does and runs both updates. A
+host newer than its stable version is current, not a failed update (notifier
+#2029).
 """
 
 from __future__ import annotations
@@ -56,6 +58,35 @@ release("0.343.0")
 found["held"] = [update().get("unchanged"), version()]
 channel.choose({"channel": "latest"})
 found["latest"] = [update().get("ok"), version()]
+
+
+def nightly():
+    try:
+        from hermes_cli.plugins_auto_update import update_all_unattended
+    except ImportError:
+        return None
+    return [[row["status"] for row in update_all_unattended()["results"]], version()]
+
+
+# A fresh install of main's newest, then Conduit names ``stable``.
+def fresh(stable):
+    dashboard_install_plugin(f"file://{origin}", force=True, enable=False)
+    channel.choose({"channel": "latest"})  # or the later stable version chosen before stands
+    channel.choose({"channel": "stable", "version": stable})
+    asked = update()
+    return [asked.get("ok"), asked.get("unchanged"), asked.get("error"), version()]
+
+
+for number, stable in (("0.344.0", "0.343.0"), ("0.345.0", "0.345.0")):
+    release(number)
+    subprocess.run(["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "commit", "-q", "--allow-empty", "-m", "docs"], check=True)
+    found[f"newer than {stable}"] = fresh(stable)
+    release(number + "1")
+    found[f"nightly past {stable}"] = nightly()
+    found[f"asked past {stable}"] = [update().get("unchanged"), version()]
+channel.choose({"channel": "stable", "version": "0.345.01"})
+found["next stable"] = [update().get("ok"), version()]
 answer.write_text(json.dumps(found))
 """
 
@@ -77,3 +108,8 @@ def test_hermes_update_keeps_to_the_version_conduit_named(tmp_path):
     assert found["named"] == [None, True, "0.342.0"], found
     assert found["held"] == [True, "0.342.0"], found
     assert found["latest"] == [True, "0.343.0"], found
+    for stable, installed in (("0.343.0", "0.344.0"), ("0.345.0", "0.345.0")):
+        assert found[f"newer than {stable}"] == [True, True, None, installed], found
+        assert found[f"nightly past {stable}"] in (None, [["current"], installed]), found
+        assert found[f"asked past {stable}"] == [True, installed], found
+    assert found["next stable"] == [True, "0.345.01"], found

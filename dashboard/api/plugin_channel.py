@@ -6,9 +6,11 @@ own and when asked, and pull follows whatever the checkout's branch tracks. So
 "stable" makes the branch track that version's tag (``v0.340.0``, which the
 release workflow pushes with every version) in place of main: Hermes' update
 then brings the plugin up to that version and finds nothing newer until Conduit
-names a later one. A tag older than what's installed changes nothing, so it
-never downgrades. The choice is kept in the root Hermes home and put back on
-the checkout when the plugin loads, so a reinstall keeps it.
+names a later one. A host already at that version or past it follows itself
+until then, so it never downgrades and its update says current: Hermes clones
+no history, so git can't tell that an older tag is behind the checkout and
+fails the pull (notifier#2029). The choice is kept in the root Hermes home and
+put back on the checkout when the plugin loads, so a reinstall keeps it.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
@@ -35,6 +37,8 @@ NO_STORE = {"Cache-Control": "no-store"}
 CHANNEL_FILE = "update-channel.json"
 CHANNEL_MAX_BODY_BYTES = 4096
 MAIN = "refs/heads/main"
+ORIGIN = "origin"
+ITSELF = "."  # git's name for the repository it runs in
 OWN_BRANCH = "main"  # the one Hermes' clone is on; any other is the person's own
 _VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}")
 _TAG = re.compile(r"refs/tags/v[0-9]+(?:\.[0-9]+){2}")
@@ -142,33 +146,58 @@ def supported() -> bool:
     return not capabilities.is_managed() and _branch() == OWN_BRANCH and not _held_by_hermes()
 
 
-def _tracked(branch: str) -> Optional[str]:
-    found = _git("config", "--local", "--get", f"branch.{branch}.merge")
-    return found.stdout.strip() if found.returncode == 0 else None
+def _tracked(branch: str) -> Tuple[Optional[str], Optional[str]]:
+    """The remote and the ref the branch follows."""
+    found = _git("config", "--local", "--get-regexp", rf"^branch\.{re.escape(branch)}\.(remote|merge)$")
+    lines = found.stdout.splitlines() if found.returncode == 0 else []
+    kept = dict(line.split(" ", 1) for line in lines if " " in line)
+    return kept.get(f"branch.{branch}.remote"), kept.get(f"branch.{branch}.merge")
 
 
-def _track(ref: str) -> bool:
-    """Makes the checkout's branch follow ``ref``. False on a checkout this
-    leaves alone: one on a branch of the person's own."""
+def _reached(version: str) -> bool:
+    """Whether the version on disk is ``version`` or a later one. One that can't be read isn't."""
+    installed = capabilities._plugin_version()
+    return bool(installed and _VERSION.fullmatch(installed)) and parts(installed) >= parts(version)
+
+
+def _track(version: Optional[str]) -> bool:
+    """Makes the checkout's branch follow ``version``'s tag, or main for None.
+    False on a checkout this leaves alone: one on a branch of the person's own."""
     branch = _branch()
     if branch is None or not supported():
         return False
-    now = _tracked(branch)
-    if now is None or (now != MAIN and not _TAG.fullmatch(now)):
+    remote, ref = _tracked(branch)
+    if ref is None or (ref != MAIN and not _TAG.fullmatch(ref)):
         return False
-    if now == ref:
-        return True
-    done = _git("config", "--local", f"branch.{branch}.merge", ref)
-    if done.returncode != 0:
-        logger.warning("Conduit plugin: couldn't change what the plugin's checkout follows: %s", done.stderr.strip()[:300])
-    return done.returncode == 0
+    if version is not None and remote in (ORIGIN, ITSELF) and _reached(version):
+        to_remote, to_ref = ITSELF, MAIN
+    else:
+        to_remote = ORIGIN if remote == ITSELF else remote
+        to_ref = MAIN if version is None else _tag(version)
+    steps = [("remote", remote, to_remote), ("merge", ref, to_ref)]
+    # Half way, a pull must not go to the origin's main. With the remote set
+    # first on the way to itself, and last on the way back, it can't.
+    if to_remote != ITSELF:
+        steps.reverse()
+    done = []
+    for name, was, to in steps:
+        if was == to:
+            continue
+        found = _git("config", "--local", f"branch.{branch}.{name}", to)
+        if found.returncode != 0:
+            logger.warning("Conduit plugin: couldn't change what the plugin's checkout follows: %s", found.stderr.strip()[:300])
+            for back, before in reversed(done):
+                _git("config", "--local", f"branch.{branch}.{back}", before)
+            return False
+        done.append((name, was))
+    return True
 
 
 def apply() -> bool:
     """Puts what the person chose on the checkout (main while they chose nothing)."""
     with _lock:
         choice = chosen()
-        return _track(_tag(choice["version"]) if choice["channel"] == "stable" else MAIN)
+        return _track(choice["version"] if choice["channel"] == "stable" else None)
 
 
 def _published(version: str) -> bool:
@@ -222,15 +251,14 @@ def choose(body: Any) -> Dict[str, Any]:
 
 @contextlib.contextmanager
 def updating_to(version: Optional[str]) -> Iterator[Optional[str]]:
-    """What Hermes' pull follows while it runs: ``version``'s tag, or main when
-    none is named (an update asked for by a Conduit that names none means the
-    newest). The person's choice is back on the checkout after it. Yields why
+    """What Hermes' pull follows while it runs: ``version``, or main when none
+    is named (an update asked for by a Conduit that names none means the newest). The person's choice is back on the checkout after it. Yields why
     it can't go there, or None."""
     try:
         if version is not None and supported() and not _published(version):
             yield f"Plugin {version} isn't published as a version to install"
             return
-        _track(MAIN if version is None else _tag(version))
+        _track(version)
     except core.TokenError as exc:
         yield str(exc)
         return
