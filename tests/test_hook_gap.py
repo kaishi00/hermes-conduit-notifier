@@ -239,3 +239,25 @@ def test_a_search_that_wasnt_checked_fails_and_other_results_go_on():
     answer = json.loads(plugin._search_unchecked(tool_name="session_search", result='{"results": []}'))
     assert answer == {"success": False, "error": plugin.room_rules.SEARCH_FAILED}
     assert plugin._search_unchecked(tool_name="terminal", result="x") is None
+
+
+def test_every_hook_that_carries_a_rule_is_held():
+    source = open(plugin.__file__, encoding="utf-8").read()
+    for name in gap.HOOKS:
+        assert f'ctx.register_hook("{name}", hook_gap.held(' in source, name
+
+
+def test_with_the_plugin_gone_nothing_in_a_guests_turn_runs_and_the_owners_does(home, asked):  # noqa: F811
+    _starts(CHAT, "t-1")
+    ask = dict(session_id=CHAT, tool_name="web_search", args={}, task_id="", tool_call_id="c")
+    assert not _blocked(_call("web_search")) and _blocked(plugin._refuse_guests(turn_id="t-1", **ask))
+    plugin._note_sender("t-owner", ("owner", ""))
+    assert plugin._refuse_guests(turn_id="t-owner", **ask) is None
+
+
+def test_a_helper_an_earlier_load_couldnt_place_stays_held(asked):
+    plugin._child_guest_turns["kid"] = object()
+    try:
+        assert plugin._guest_child_turn(["kid"]) is plugin.guest_rules.UNKNOWN
+    finally:
+        plugin._child_guest_turns.clear()

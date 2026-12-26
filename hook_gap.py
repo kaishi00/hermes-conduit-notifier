@@ -18,7 +18,7 @@ That is no reload, and asking then would run the slow callback on the call's own
 thread, once more for every call (notifier#2005). A tool call Hermes blocked is
 left at that, and a past-chat search whose check never ended is answered by
 ``unchecked``. A turn's start is still asked: it comes once a turn, and carries a
-room's sharing rules and whether a guest may still write. It gets ``LATE_S``.
+room's sharing rules and whether a guest may still write. Each is given ``LATE_S``.
 
 Unlike the plugin's other guards this one isn't taken off when the plugin
 unloads: that is when it's needed. One serves every load in the process.

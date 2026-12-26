@@ -37,7 +37,7 @@ manager = get_plugin_manager()
 manager.discover_and_load(force=True)
 def call(name, number):
     began = time.monotonic()
-    results = manager.invoke_hook(name, tool_name="x", args={}, result="raw", session_id="s", turn_id="t",
+    results = manager.invoke_hook(name, tool_name="x", args={}, result="raw", session_id="s", turn_id=f"t-{number}",
                                   tool_call_id=f"{name}-{number}")
     return [name, number, results, time.monotonic() - began]
 names = ("pre_tool_call", "pre_llm_call", "transform_tool_result")
@@ -87,6 +87,7 @@ def test_a_rule_that_took_too_long_isnt_run_again_for_every_call(tmp_path: Any) 
             assert [result["action"] for result in results] == ["block"] and results[0]["message"] != "no", answers
         else:
             assert results == ([] if name == "pre_llm_call" else ["unchecked"]), answers
+    # The one Hermes gave up on had been asked: it isn't asked a second time.
     assert [entry[1] for entry in asked] == ["pre_tool_call-0", "pre_llm_call-0", "pre_llm_call-1", "pre_llm_call-2",
                                           "transform_tool_result-0"], asked
 
