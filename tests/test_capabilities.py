@@ -53,7 +53,7 @@ def test_every_capability_names_a_served_route_family():
     prefixes = {
         "gemini-live": "/gemini-live/", "qwen-live": "/qwen-live/", "web-search": "/web-search", "memory": "/memory/",
         "personality": "/personality", "gpt-live": "/gpt-live/",
-        "gpt-live-custom-voice": "/gpt-live/session", "grok-live": "/grok-live/",
+        "gpt-live-custom-voice": "/gpt-live/session", "gpt-live-nous": "/gpt-live/release", "grok-live": "/grok-live/",
         "voice-sessions": "/voice/sessions", "voice-tags": "/voice/tags", "voice-summary": "/voice/summary",
         "voice-chat-calls": "/voice/chat-calls",
         "voice-side-chat-recap": "/voice/sessions",

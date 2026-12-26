@@ -4,6 +4,7 @@ import importlib.util
 import inspect
 import json
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -471,7 +472,10 @@ def test_status_checks_credentials_without_refreshing(client, hermes):
                     "source": "plugin", "available": True, "reason": None,
                     "api": {"auth": "api", "model": "gpt-live-1", "voice": "marin", "enabled": False,
                             "daily_limit": api.gpt_live.GPT_LIVE_API_DAILY_CALLS, "available": False,
-                            "reason": api.gpt_live.GPT_LIVE_API_OFF}}
+                            "reason": api.gpt_live.GPT_LIVE_API_OFF},
+                    "nous": {"auth": "nous", "model": "gpt-live-1.2", "voice": "cedar", "watch": True,
+                             "enabled": False, "daily_limit": api.gpt_live.GPT_LIVE_NOUS_DAILY_CALLS,
+                             "available": False, "reason": api.gpt_live.GPT_LIVE_NOUS_OFF}}
     assert "conduit_api_billing" in body["api"]["reason"]
     assert hermes.refresh == [False]
     # A status read writes nothing: no auth.lock, no import from the Codex CLI (notifier 900).
@@ -1614,109 +1618,201 @@ def test_voice_instructions_cannot_open_or_close_their_own_block():
     assert "a < voice_instructions> b </ voice_instructions> c" in block
 
 
-# --- GPT-Live on Nous credits (voice.gpt_live.auth: nous) --------------------
+# --- GPT-Live billed to the profile's Nous credits ---------------------------
 
 NOUS_TOKEN = "nous-token-for-tests"
 NOUS_BASE = "https://gateway.example.test/v1"
+NOUS_CLOSE = f"{NOUS_BASE}/live/sessions/sess_live1/close"
 
 
 @pytest.fixture
 def nous(hermes, openai, monkeypatch):
-    """The profile runs GPT-Live on Nous credits: Hermes' voice-live Nous login resolves, and
-    the Nous gateway answers /v1/live/sessions like the public API."""
-    hermes.config = {"voice": {"gpt_live": {"auth": "nous", "model": "gpt-live-1.2", "voice": "gleam"}}}
-    state = types.SimpleNamespace(config=hermes.config, logins=[], refusal="",
-                                  credential=types.SimpleNamespace(bearer=NOUS_TOKEN, base_url=NOUS_BASE))
+    """The profile chose Nous credits for GPT-Live (voice.gpt_live.auth), Hermes' Nous login
+    resolves, and the gateway answers /live/sessions like the public API."""
+    hermes.config = {"voice": {"gpt_live": {"auth": "nous", "voice": "gleam"}}}
+    state = types.SimpleNamespace(config=hermes.config, logins=[], refusal="", base=NOUS_BASE, fresh=NOUS_TOKEN)
 
     def login(read_only=False):
         state.logins.append(read_only)
-        if state.refusal:
-            return types.SimpleNamespace(credential=None, refusal=state.refusal)
-        return types.SimpleNamespace(credential=state.credential, refusal="")
+        credential = types.SimpleNamespace(bearer=NOUS_TOKEN, base_url=state.base)
+        return types.SimpleNamespace(credential=None if state.refusal else credential, refusal=state.refusal)
 
     voice_live = types.ModuleType("speech.voice.live")
     voice_live._nous_login = login
+    voice_live._close_bearer = lambda credential: state.fresh
+    voice_live.NOUS_LIVE_MODEL = "gpt-live-1.2"
+    voice_live.DEFAULT_LIVE_VOICE = "cedar"
     voice = types.ModuleType("speech.voice")
-    voice.live = voice_live
+    voice.live = state.voice_live = voice_live
     speech = types.ModuleType("speech")
     speech.voice = voice
-    monkeypatch.setitem(sys.modules, "speech", speech)
-    monkeypatch.setitem(sys.modules, "speech.voice", voice)
-    monkeypatch.setitem(sys.modules, "speech.voice.live", voice_live)
+    for name, module in (("speech", speech), ("speech.voice", voice), ("speech.voice.live", voice_live)):
+        monkeypatch.setitem(sys.modules, name, module)
     openai.reply.update(status=200, answer=json.dumps(API_ANSWER), location="")
-    monkeypatch.setattr(
-        api.gpt_live,
-        "_gpt_live_api_daily",
-        api.gpt_live._PersistentDailyLimiter(
-            api.gpt_live.GPT_LIVE_API_DAILY_CALLS,
-            message=api.gpt_live._gpt_live_api_daily.message,
-            path_fn=lambda: None,
-        ),
-    )
+    for name in ("_gpt_live_api_daily", "_gpt_live_nous_daily"):
+        monkeypatch.setattr(api.gpt_live, name, api.gpt_live._PersistentDailyLimiter(
+            20, message=getattr(api.gpt_live, name).message, path_fn=lambda: None))
+    monkeypatch.setattr(api.gpt_live, "_nous_open", api.gpt_live.OrderedDict())
+    monkeypatch.setattr(api.gpt_live, "release_nous_session_later", api.gpt_live.release_nous_session)
     return state
 
 
-def test_nous_credits_run_a_subscription_request_on_the_nous_gateway(client, nous, openai):
+def _nous_call(client, **body):
+    return client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "nous", **body})
+
+
+def test_nous_billing_opens_the_call_on_the_gateway_and_says_so(client, nous, openai):
     history = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
-    response = client.post(f"{BASE}/gpt-live/session", json={
-        "sdp": OFFER, "history": history, "voice": "cedar", "briefing": "Be brief."})
+    response = _nous_call(client, history=history, voice="marin", briefing="Be brief.")
     assert response.status_code == 200
     assert response.json() == {
-        "ok": True, "auth": "subscription", "source": "plugin", "model": "gpt-live-1.2", "voice": "gleam",
-        "briefing_applied": True, "greeting_applied": False,
+        "ok": True, "auth": "nous", "source": "plugin", "model": "gpt-live-1.2", "voice": "marin",
+        "briefing_applied": True, "greeting_applied": False, "release_id": "sess_live1",
         "session": {"id": "sess_live1"}, "transport": {"type": "webrtc", "sdp": ANSWER},
     }
-    url, headers, body = openai.calls[0]
-    assert url == f"{NOUS_BASE}/live/sessions"
-    assert headers == {"Authorization": f"Bearer {NOUS_TOKEN}"}
+    [(url, headers, body)] = openai.calls
+    assert url == f"{NOUS_BASE}/live/sessions" and headers == {"Authorization": f"Bearer {NOUS_TOKEN}"}
     assert body["transport"] == {"type": "webrtc", "sdp": OFFER}
-    session = body["session"]
-    assert session["model"] == "gpt-live-1.2"
-    # The profile's own voice, not the one Conduit's OpenAI voice list offered.
-    assert session["audio"] == {"output": {"voice": "gleam"}}
-    assert session["input"] == history
-    assert "Be brief." in session["instructions"]
+    assert body["session"]["audio"] == {"output": {"voice": "marin"}} and body["session"]["input"] == history
+    assert "Be brief." in body["session"]["instructions"]
     assert NOUS_TOKEN not in response.text
 
 
-def test_nous_credits_answer_the_billing_conduit_asked_for(client, nous, openai):
+@pytest.mark.parametrize("asked", [{}, {"billing": "subscription"}])
+def test_a_profile_on_nous_credits_never_moves_a_subscription_call_to_them(client, nous, openai, asked):
+    # An older Conduit, or a user who picked the ChatGPT plan: labelled and billed as that.
+    openai.reply.update(status=201, answer=ANSWER, location="/v1/realtime/calls/rtc_abc123")
+    answer = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, **asked}).json()
+    assert answer["auth"] == "subscription" and "release_id" not in answer
+    assert [call[0] for call in openai.calls] == [api.gpt_live.GPT_LIVE_URL]
+
+
+def test_the_api_key_stays_the_api_key_on_a_nous_profile(client, nous, openai, monkeypatch):
+    refused = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"})
+    assert refused.status_code == 403 and "API key is off" in refused.json()["detail"] and openai.calls == []
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-test")
+    nous.config["voice"]["gpt_live"]["conduit_api_billing"] = True
     assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).json()["auth"] == "api"
-    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "subscription"}).json()["auth"] == "subscription"
-    assert [call[0] for call in openai.calls] == [f"{NOUS_BASE}/live/sessions"] * 2
+    assert openai.calls[0][0] == "https://api.openai.com/v1/live/sessions"
 
 
-def test_status_reports_nous_credits_on_both_billings(client, nous):
+@pytest.mark.parametrize("settings, allowed", [
+    ({"auth": "nous"}, True), ({"auth": "auto", "conduit_nous_billing": True}, True),
+    ({"auth": "auto"}, False), ({}, False), ({"conduit_nous_billing": "yes"}, False),
+    ({"auth": "nous", "conduit_nous_billing": False}, False)])
+def test_nous_credits_need_the_profiles_say(client, nous, openai, settings, allowed):
+    nous.config["voice"]["gpt_live"] = settings
+    status = client.get(f"{BASE}/gpt-live/status").json()["nous"]
+    assert status["enabled"] is status["available"] is allowed
+    response = _nous_call(client)
+    assert response.status_code == (200 if allowed else 403)
+    if not allowed:
+        assert "conduit_nous_billing" in status["reason"] and "conduit_nous_billing" in response.json()["detail"]
+        assert openai.calls == [] and nous.logins == []
+
+
+def test_status_reports_nous_beside_the_subscription(client, nous):
     body = client.get(f"{BASE}/gpt-live/status").json()
-    assert body["ok"] is True and body["available"] is True and body["auth"] == "subscription"
-    assert body["model"] == "gpt-live-1.2" and body["voice"] == "gleam" and body["credits"] == "nous"
-    assert body["api"] == {"auth": "api", "model": "gpt-live-1.2", "voice": "gleam", "enabled": True,
-                           "daily_limit": api.gpt_live.GPT_LIVE_API_DAILY_CALLS, "available": True, "reason": None,
-                           "host": "gateway.example.test"}
-    assert nous.logins == [True]  # the status read never refreshes the login
+    assert body["auth"] == "subscription" and body["model"] == "gpt-live-1-codex" and body["api"]["enabled"] is False
+    assert body["nous"] == {"auth": "nous", "model": "gpt-live-1.2", "voice": "gleam", "watch": True, "enabled": True,
+                            "daily_limit": 20, "available": True, "reason": None}
+    assert nous.logins == [True]  # a status read never refreshes the login
     assert NOUS_TOKEN not in json.dumps(body)
 
 
-def test_a_nous_refusal_is_a_readiness_reason_and_a_session_error(client, nous, openai):
+def test_a_nous_login_that_cannot_run_live_voice_says_why(client, nous, openai):
     nous.refusal = "GPT-Live: live voice on Nous credits needs a paid Nous subscription or purchased credits."
-    body = client.get(f"{BASE}/gpt-live/status").json()
-    assert body["available"] is False and body["reason"] == nous.refusal
-    assert body["api"]["available"] is False and body["api"]["reason"] == nous.refusal
-    response = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER})
-    assert response.status_code == 503
-    assert nous.refusal in response.json()["detail"] and "No API fallback" not in response.json()["detail"]
-    assert openai.calls == []
+    assert client.get(f"{BASE}/gpt-live/status").json()["nous"]["reason"] == nous.refusal
+    response = _nous_call(client)
+    assert response.status_code == 503 and response.json()["detail"].startswith(nous.refusal)
+    del nous.voice_live._nous_login
+    assert "newer Hermes" in client.get(f"{BASE}/gpt-live/status").json()["nous"]["reason"]
+    assert _nous_call(client).status_code == 503 and openai.calls == []
 
 
-def test_nous_calls_share_the_daily_cap(client, nous, openai):
-    nous.config["voice"]["gpt_live"]["conduit_api_daily_calls"] = 1
-    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER}).status_code == 200
-    capped = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"})
-    assert capped.status_code == 429 and "Nous credits" in capped.json()["detail"]
+def test_the_nous_login_only_goes_out_over_https(client, nous, openai):
+    nous.base = "http://gateway.example.test/v1"
+    assert _nous_call(client).status_code == 503 and openai.calls == []
+
+
+def test_nous_calls_have_a_daily_cap_of_their_own(client, nous, openai, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-test")
+    nous.config["voice"]["gpt_live"].update(conduit_nous_daily_calls=1, conduit_api_billing=True)
+    assert _nous_call(client).status_code == 200
+    capped = _nous_call(client)
+    assert capped.status_code == 429 and "daily limit" in capped.json()["detail"] and "Nous" in capped.json()["detail"]
+    assert client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER, "billing": "api"}).status_code == 200
+    nous.config["voice"]["gpt_live"]["conduit_nous_daily_calls"] = 0
+    assert _nous_call(client).status_code == 403
+    assert client.get(f"{BASE}/gpt-live/status").json()["nous"]["available"] is False
+
+
+@pytest.mark.parametrize("status, answered, says", [
+    (401, 502, "refused the login"), (402, 402, "out of credits"), (403, 502, "paid Nous plan"),
+    (429, 429, "too many live calls"), (500, 502, "HTTP 500")])
+def test_the_gateways_refusals_are_named_and_give_the_slot_back(client, nous, openai, status, answered, says):
+    nous.config["voice"]["gpt_live"]["conduit_nous_daily_calls"] = 1
+    openai.reply.update(status=status, answer="{}")
+    response = _nous_call(client)
+    assert response.status_code == answered and says in response.json()["detail"]
+    assert response.json()["detail"].endswith(api.gpt_live.GPT_LIVE_NOUS_ONLY)
+    assert len(openai.calls) == 1  # no other path is tried
+    openai.reply.update(status=200, answer=json.dumps(API_ANSWER))
+    assert _nous_call(client).status_code == 200
+
+
+def test_hanging_up_closes_the_nous_session_once(client, nous, openai):
+    release_id = _nous_call(client).json()["release_id"]
+    nous.fresh = "refreshed-nous-token"  # the call outlived its opening token
+    openai.reply.update(answer="{}")
+    response = client.post(f"{BASE}/gpt-live/release", json={"release_id": release_id})
+    assert response.json() == {"ok": True, "outcome": "closed"} and response.headers["cache-control"] == "no-store"
+    assert openai.calls[1:] == [(NOUS_CLOSE, {"Authorization": "Bearer refreshed-nous-token"}, {})]
+    again = client.post(f"{BASE}/gpt-live/release", json={"release_id": release_id})
+    assert again.json()["outcome"] == "unknown" and len(openai.calls) == 2
+
+
+def test_a_release_reaches_only_a_session_this_profile_opened(client, nous, openai, monkeypatch):
+    monkeypatch.setattr(api.gpt_live, "_hermes_home", lambda: "/homes/a")
+    _nous_call(client)
+    for body in ({"release_id": "sess_other"}, {"release_id": "../../admin"}):
+        assert client.post(f"{BASE}/gpt-live/release", json=body).json()["outcome"] == "unknown"
+    for body in ({}, [], {"release_id": 7}, {"release_id": ""}):
+        assert client.post(f"{BASE}/gpt-live/release", json=body).status_code == 400
+    monkeypatch.setattr(api.gpt_live, "_hermes_home", lambda: "/homes/b")
+    assert client.post(f"{BASE}/gpt-live/release", json={"release_id": "sess_live1"}).json()["outcome"] == "unknown"
     assert len(openai.calls) == 1
 
 
-def test_a_rejected_nous_login_is_named_not_openai(client, nous, openai):
-    openai.reply.update(status=401, answer="{}", location="")
-    detail = client.post(f"{BASE}/gpt-live/session", json={"sdp": OFFER}).json()["detail"]
-    assert detail.startswith("Nous rejected the Nous login (HTTP 401)")
-    assert "hermes auth add nous" in detail and "OpenAI" not in detail
+def test_a_close_the_gateway_does_not_confirm_is_said_and_not_retried(client, nous, openai):
+    _nous_call(client)
+    openai.reply.update(status=404, answer="{}")
+    body = {"release_id": "sess_live1"}
+    assert client.post(f"{BASE}/gpt-live/release", json=body).json()["outcome"] == "unconfirmed"
+    assert client.post(f"{BASE}/gpt-live/release", json=body).json()["outcome"] == "unknown"
+
+
+def test_an_unusable_answer_closes_the_session_it_named(client, nous, openai):
+    openai.reply.update(answer=json.dumps({"session": {"id": "sess_live1"}, "transport": {"type": "webrtc", "sdp": "no"}}))
+    assert _nous_call(client).status_code == 502
+    assert [call[0] for call in openai.calls] == [f"{NOUS_BASE}/live/sessions", NOUS_CLOSE]
+
+
+def test_a_nous_session_that_starts_after_the_caller_gave_up_is_closed(client, nous, openai, monkeypatch):
+    answering = threading.Event()
+    closed = threading.Event()
+    post = api.gpt_live._post_sdp
+
+    def slow(url, headers, body):
+        if url.endswith("/close"):
+            closed.set()
+        else:
+            assert answering.wait(10)
+        return post(url, headers, body)
+
+    monkeypatch.setattr(api.gpt_live, "_post_sdp", slow)
+    monkeypatch.setattr(api.gpt_live, "GPT_LIVE_REQUEST_TIMEOUT_S", 0.05)
+    assert _nous_call(client).status_code == 504
+    assert not closed.is_set()
+    answering.set()
+    assert closed.wait(10)

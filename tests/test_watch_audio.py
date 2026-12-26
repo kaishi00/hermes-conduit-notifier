@@ -558,7 +558,7 @@ def test_an_audio_grant_carries_the_watch_side_url_and_engines(tmp_path, monkeyp
                                  relay=relay, start=lambda g: None, start_audio=started.append)
     assert relay.requests[0][2]["audio"] is True
     assert grant["audio"] == {"url": f"wss://relay.example/v1/watch-audio/{'A' * 22}/watch", "version": 1,
-                              "engines": ["gpt_live", "grok"]}
+                              "billing": "subscription", "engines": ["gpt_live", "grok"]}
     [live] = api.watch_tools._watch_grants.all()
     assert started == [live] and live.audio.secret == api.watch_tools._unb64u(grant["key"])
     # Closing the grant stops its bridge.
@@ -1461,6 +1461,7 @@ def test_a_gpt_live_call_that_never_connects_names_the_chosen_voice():
     # Conduit issue 2388: Codex answers the offer for a voice the ChatGPT plan doesn't offer,
     # then never connects the call.
     session = api.watch_audio._GptLiveWatchSession.__new__(api.watch_audio._GptLiveWatchSession)
+    session.bridge = types.SimpleNamespace(billing="subscription")
     session.request = {"voice": "haetsal"}
     failure = session._unreachable()
     assert failure.code == "unreachable"
@@ -1574,3 +1575,139 @@ def test_watch_grok_and_local_live_report_proxy_unavailable(monkeypatch):
     with pytest.raises(api.watch_audio.WatchAudioFailure) as local_exc:
         asyncio.run(local._dial("wss://speech.example.test/realtime", ""))
     assert local_exc.value.code == "refused" and "CONDUIT_PUSH_PROXY" in str(local_exc.value)
+
+
+# --- GPT-Live on Nous credits ---------------------------------------------------
+
+
+@pytest.mark.parametrize("asked, billing, limit_s", [
+    ({}, "subscription", 0), ({"audio_billing": "nous", "audio_limit_minutes": 20}, "nous", 1200),
+    ({"audio_billing": "nous"}, "nous", 0), ({"audio_limit_minutes": 20}, "subscription", 0)])
+def test_the_grant_names_who_pays_for_the_watch_call(tmp_path, fresh_grants, asked, billing, limit_s):
+    grant = api.watch_tools.open_watch_grant({"tools": ["web_search"], "audio": True, **asked}, profile=None,
+                                             path=_pairing(tmp_path), relay=GrantRelay(), start=lambda g: None,
+                                             start_audio=lambda g: None)
+    [live] = api.watch_tools._watch_grants.all()
+    assert grant["audio"]["billing"] == live.audio.billing == billing and live.audio.limit_s == limit_s
+
+
+@pytest.mark.parametrize("asked", [{"audio_billing": "api"}, {"audio_billing": 1}, {"audio_limit_minutes": -1},
+                                   {"audio_limit_minutes": True}, {"audio_limit_minutes": 100_000}])
+def test_a_grant_refuses_a_billing_or_limit_it_does_not_know(tmp_path, fresh_grants, asked):
+    relay = GrantRelay()
+    with pytest.raises(api.core.TokenError) as raised:
+        api.watch_tools.open_watch_grant({"tools": ["web_search"], "audio": True, **asked}, profile=None,
+                                         path=_pairing(tmp_path), relay=relay, start=lambda g: None)
+    assert raised.value.status == 400 and relay.requests == []
+
+
+def test_a_nous_start_tells_the_watch_who_pays_and_which_events_it_speaks():
+    answer = {"auth": "nous", "voice": "cedar", "briefing_applied": True, "greeting_applied": False}
+    started = api.watch_audio._gpt_live_started("gpt_live", answer)
+    assert (started["billing"], started["events"], started["briefing_applied"]) == ("nous", "ga", True)
+    assert "billing" not in api.watch_audio._gpt_live_started("gpt_live", {**answer, "auth": "subscription"})
+
+
+class LiveHelper:
+    """A WebRTC helper that connects at once."""
+
+    made: list = []
+
+    def __init__(self, session):
+        self.writes, self.closed, self.reason = [], False, None
+        self.offer = asyncio.get_running_loop().create_future()
+        self.connected, self.ended = asyncio.Event(), asyncio.Event()
+        LiveHelper.made.append(self)
+
+    async def start(self, runtime, stun):
+        self.offer.set_result("v=0 offer")
+
+    async def write(self, kind, payload):
+        self.writes.append((kind, payload))
+        if kind == "A":
+            self.connected.set()
+
+    async def close(self):
+        self.closed = True
+
+
+@pytest.fixture()
+def watch_gpt(monkeypatch):
+    """GPT-Live Watch sessions with the provider and WebRTC stood in for."""
+    state = types.SimpleNamespace(asked=[], released=[], auth="nous")
+
+    def create(offer, history, **kwargs):
+        state.asked.append(kwargs)
+        release = {"release_id": f"olg_{len(state.asked)}"} if state.auth == "nous" else {}
+        return {"auth": state.auth, "transport": {"sdp": "v=0 answer"}, "voice": "cedar", "briefing_applied": True, **release}
+
+    LiveHelper.made = []
+    monkeypatch.setattr(api.gpt_live, "create_gpt_live_session", create)
+    monkeypatch.setattr(api.gpt_live, "release_nous_session_later", lambda rid, home: state.released.append(rid))
+    monkeypatch.setattr(api.watch_audio, "_GptLiveHelper", LiveHelper)
+    monkeypatch.setattr(api.watch_audio, "WATCH_AUDIO_GOODBYE_S", 0.01)
+
+    async def scoped(profile, fn, executor=None):
+        return fn()
+
+    monkeypatch.setattr(api.core, "_run_scoped", scoped)
+
+    def bridge(billing, limit_s=0):
+        made = _bridge()
+        made.runtime = types.SimpleNamespace(python=lambda: ("python", {}, (), ""))
+        made.billing, made.limit_s, made.controls = billing, limit_s, []
+
+        async def control(stream, payload):
+            made.controls.append(payload)
+
+        made.control = control
+        return made
+
+    state.bridge = bridge
+    return state
+
+
+def test_the_watch_call_is_billed_as_its_grant_says_and_closed_at_hang_up(watch_gpt):
+    async def call(bridge):
+        # What the Watch itself asks for never changes who pays.
+        session = api.watch_audio._GptLiveWatchSession(bridge, None, {"billing": "api", "voice": "marin"})
+        task = asyncio.ensure_future(session.run())
+        while not bridge.controls:
+            await asyncio.sleep(0)
+        before = list(watch_gpt.released)
+        session.stop("ended")
+        await task
+        return before
+
+    assert _run(call(watch_gpt.bridge("nous"))) == []  # open for as long as the call runs
+    assert watch_gpt.asked[0]["billing"] == "nous" and watch_gpt.released == ["olg_1"] and LiveHelper.made[0].closed
+    watch_gpt.auth = "subscription"
+    _run(call(watch_gpt.bridge("subscription")))
+    assert watch_gpt.asked[1]["billing"] == "subscription" and watch_gpt.released == ["olg_1"]
+
+
+def test_a_watch_call_on_nous_credits_ends_at_its_time_limit(watch_gpt):
+    clock = {"now": 0.0}
+    bridge = watch_gpt.bridge("nous", limit_s=60)
+    bridge.clock = lambda: clock["now"]
+
+    async def call():
+        first = api.watch_audio._GptLiveWatchSession(bridge, None, {})
+        task = asyncio.ensure_future(first.run())
+        while not bridge.controls:
+            await asyncio.sleep(0)
+        first.stop("watch_left")  # a drop: the limit runs on across the rejoin
+        await task
+        clock["now"] = 59.99
+        with pytest.raises(api.watch_audio.WatchAudioFailure) as raised:
+            await api.watch_audio._GptLiveWatchSession(bridge, None, {}).run()
+        assert raised.value.code == "time_limit"
+        clock["now"] = 61.0
+        with pytest.raises(api.watch_audio.WatchAudioFailure) as raised:
+            await api.watch_audio._GptLiveWatchSession(bridge, None, {}).run()
+        assert raised.value.code == "time_limit"
+
+    _run(call())
+    kind, goodbye = LiveHelper.made[1].writes[-1]
+    assert kind == "E" and json.loads(goodbye)["type"] == "session.commentary.append"
+    assert len(watch_gpt.asked) == 2 and watch_gpt.released == ["olg_1", "olg_2"]

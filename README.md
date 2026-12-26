@@ -1085,8 +1085,9 @@ API key. First sign in on the Hermes host with `hermes auth` and choose OpenAI C
 
 | Method | Path | Returns |
 |--------|------|---------|
-| GET | `/api/plugins/conduit_push/gpt-live/status` | `{ok, auth, available, reason, model, voice, source, api}` |
-| POST | `/api/plugins/conduit_push/gpt-live/session` | `{ok, auth, session: {id}, transport: {type, sdp}, source, voice, briefing_applied, briefing_clipped, greeting_applied}` (plus `briefing_rest` when the session took only part of the briefing, `model` on the API path, and `events: "ga"` for a call on Codex's GA endpoint, and `voice_instructions` when the session didn't take the briefing and the profile sets `voice.gpt_live.instructions`) |
+| GET | `/api/plugins/conduit_push/gpt-live/status` | `{ok, auth, available, reason, model, voice, source, api, nous}` |
+| POST | `/api/plugins/conduit_push/gpt-live/session` | `{ok, auth, session: {id}, transport: {type, sdp}, source, voice, briefing_applied, briefing_clipped, greeting_applied}` (plus `briefing_rest` when the session took only part of the briefing, `model` on the API and Nous paths, and `events: "ga"` for a call on Codex's GA endpoint, and `voice_instructions` when the session didn't take the briefing and the profile sets `voice.gpt_live.instructions`, and `release_id` on Nous credits) |
+| POST | `/api/plugins/conduit_push/gpt-live/release` | `{ok, outcome}` for `{"release_id": ...}`: ends a call on Nous credits. `outcome` is `closed`, `unconfirmed` (the gateway settles it itself) or `unknown` (not an open call of this profile) |
 
 The session route takes `{"sdp": "<WebRTC offer>", "history": [...], "voice": "cove", "briefing": "..."}` (history
 optional, last 40 items kept; voice optional and, when given, used instead of `subscription_voice`: a built-in voice's name, or the ID of a custom voice made in your OpenAI account (`voice_…`, capability `gpt-live-custom-voice`), which API-billed calls run on `gpt-live-1.1` unless `model` is set; briefing optional, up to 65,536 characters (32,768 before 0.52.1), so the model has Conduit's rules before it speaks: on the API path it's added to the session instructions; on the subscription (0.164.5+) it's the first seeded item, a developer message, because gpt-live-1-codex doesn't read the instructions, and Codex allows the seeded items (briefing and history together) 8,192 estimated tokens, so the history keeps its newest turns within about 2,000 of them and what Hermes remembers is cut first, then the persona (`briefing_clipped` says so), then the history goes; when Conduit's rules and the call's own blocks still don't fit, the session takes as much of them as fits, from the start, with the language rule, and `briefing_rest` holds the rest, for Conduit to send after the start; `briefing_applied` is false when the briefing isn't in the session, and Conduit then sends it whole as context after the start; greeting optional: absent, the model is told to stay silent until the user speaks; `""` or text (up to 200 characters), Conduit opens the call with its own greeting turn; call_opening optional (0.17.1+): `true` for a call Hermes placed, which Conduit opens with its own turn saying why it rang. `greeting_applied` is always false since 0.130.4: the model no longer speaks first from its instructions (it stays silent until the session idles out), so Conduit's speakable turn is every call's opening) and returns the SDP answer plus the `voice` it used. The plugin posts the
@@ -1207,29 +1208,55 @@ the top-level fields the subscription's:
          "model": "gpt-live-1", "voice": "marin", "daily_limit": 20, "host": "api.openai.com"}}
 ```
 
-The Apple Watch's GPT-Live bridge always uses the subscription.
+The Apple Watch's GPT-Live bridge never uses the API key.
 
-### GPT-Live on Nous credits (`voice.gpt_live.auth: nous`)
+### GPT-Live on Nous credits (`billing: "nous"`)
 
-A profile whose `voice.gpt_live.auth` is `nous` — the setting Hermes' own voice
-layer reads for GPT-Live on Nous credits (Hermes Mobile, CLI) — runs every
-Conduit GPT-Live call through Hermes' Nous login instead of a ChatGPT plan or an
-OpenAI API key. The plugin resolves the login with Hermes'
-`speech.voice.live._nous_login` (paid Nous plan: the same entitlement check and
-token refresh Hermes uses) and opens the session on the Nous gateway's
-`POST {origin}/v1/live/sessions`, with the profile's own `model` and `voice`
-(`gpt-live-1.2`, `gleam` unless set). The bearer never leaves the host.
+The third billing: the call runs on the profile's Nous credits, through the Nous
+tool gateway Hermes itself uses for GPT-Live. It needs a Hermes with that route
+and a paid Nous login on the host (`hermes auth add nous`). The plugin reads the
+login with Hermes' own `speech.voice.live._nous_login` (its entitlement check and
+token refresh) and sends the offer to the gateway's `POST /v1/live/sessions`. The
+token is never returned to Conduit or logged.
 
-Conduit knows only two billings and drops a call whose answer names another
-`auth`, so the answer echoes the billing Conduit asked for — its ChatGPT-plan
-pick and its API-key pick both run the same Nous route — while the call is
-billed to Nous credits. Both status blocks report the route's readiness and
-`credits: "nous"` says which route it is. Calls share the same per-day cap as
-the API path (`voice.gpt_live.conduit_api_daily_calls`, default 20; `0` turns
-them off). The Apple Watch's GPT-Live bridge asks for the subscription and is
-routed the same way. Conduit's own picker and call badge only know the two
-billings, so they still read "ChatGPT plan" or "API key" on this profile even
-though the call is billed to Nous credits.
+- **Only when Conduit asks and the profile allows it.** A request must say
+  `"billing": "nous"`, and the profile must either have chosen Nous credits for
+  GPT-Live in Hermes (`voice.gpt_live.auth: nous`) or set
+  `voice.gpt_live.conduit_nous_billing: true` (`false` turns it off either way).
+  A request that names no billing, or another one, never spends Nous credits.
+- **No fallback, and `auth` says `"nous"`.** A failed Nous call is an error, and
+  no other call becomes a Nous call. Conduit drops a call whose `auth` isn't the
+  billing it asked for.
+- **Billed per second until it's closed.** The session answer carries a
+  `release_id`. Conduit sends it at hang-up, and the plugin closes the session on
+  the gateway, once, with the login that opened it. A close that never comes (a
+  crash, no network) is settled by the gateway's own sweep, a few minutes later.
+  A call that starts after Conduit gave up waiting is closed at once.
+- **A daily cap of its own.** `voice.gpt_live.conduit_nous_daily_calls` (default
+  20; `0` allows none) counts apart from the API key's.
+- **Model and voice** are `voice.gpt_live.model` and `voice.gpt_live.voice`, else
+  Hermes' defaults for Nous (`gpt-live-1.2`, `cedar`).
+
+```yaml
+voice:
+  gpt_live:
+    conduit_nous_billing: true     # not needed with auth: nous
+    conduit_nous_daily_calls: 20   # per profile per day
+```
+
+The status route reports it under its own key, beside `api`:
+
+```json
+{"nous": {"auth": "nous", "enabled": true, "available": true, "reason": null, "watch": true,
+          "model": "gpt-live-1.2", "voice": "cedar", "daily_limit": 20}}
+```
+
+The Apple Watch's bridge uses the ChatGPT subscription unless the iPhone's grant
+says `"audio_billing": "nous"`; the grant's answer repeats the billing, the Watch
+is told it when the call starts, and this host closes the session itself. There
+`audio_limit_minutes` (0 for none) ends the call on this host, reconnects
+included. Guests' Live calls stay on the OpenAI API key: this host holds and ends
+them over OpenAI's own socket to the call, which the Nous gateway doesn't offer.
 
 ## Grok Live on a SuperGrok subscription
 

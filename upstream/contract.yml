@@ -1563,6 +1563,7 @@ routes:
   - POST /feeds/{feed_id}/rotate
   - GET /gemini-live/status
   - POST /gemini-live/token
+  - POST /gpt-live/release
   - POST /gpt-live/session
   - GET /gpt-live/status
   - WS /grok-live/socket

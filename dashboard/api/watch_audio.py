@@ -62,7 +62,8 @@ router = core.router
 # from Hermes with its own turn (notifier #541), and events "ga" for a session
 # on Codex's GA endpoint, whose events the Watch then speaks, appending the
 # briefing itself (Conduit issue 2236), and voice_instructions, the profile's
-# own, which the Watch sends with that briefing (Conduit issue 4846); for Local Live session_id, the call's chat, and
+# own, which the Watch sends with that briefing (Conduit issue 4846), and
+# billing "nous" for a call on the profile's Nous credits; for Local Live session_id, the call's chat, and
 # resumed), "ended" (reason) and
 # "error" (code, message). The Watch waits for "started" before it sends
 # audio or events. It owns the conversation, as the phone does: it speaks each
@@ -88,6 +89,14 @@ _WATCH_AUDIO_SALT = b"conduit-watch-audio-v1"
 _WATCH_AUDIO_AAD_TAG = "conduit-watch-audio/1"
 # The relay's bound on one message (relay/src/watch-audio.mjs MAX_MESSAGE_BYTES).
 WATCH_AUDIO_MAX_MESSAGE_BYTES = 64 * 1024
+# The longest time limit a grant may set for a call on Nous credits, in minutes.
+WATCH_AUDIO_MAX_LIMIT_MINUTES = 24 * 60
+# How long such a call has for its goodbye once the limit is reached.
+WATCH_AUDIO_GOODBYE_S = 8.0
+WATCH_AUDIO_LIMIT_REACHED = "This call reached its time limit on Nous credits."
+# Conduit's own words for it on the phone (GPTLiveConversationController.timeLimitGoodbye).
+WATCH_AUDIO_LIMIT_GOODBYE = ("[Conduit: this call has reached the time limit the user set. Tell them in one short "
+                             "sentence that the call is ending now, then say goodbye.]")
 # What fits in one sealed message: the type, counter and tag go around it.
 WATCH_AUDIO_MAX_PLAIN_BYTES = WATCH_AUDIO_MAX_MESSAGE_BYTES - 1 - 8 - 16
 # Streams one grant may open: a call and its rejoins.
@@ -784,6 +793,8 @@ class _GptLiveWatchSession(_WatchAudioSession):
         self.answer: Dict[str, Any] = {}
         self.live = False
         self.held: list = []
+        # Nous sessions this call opened, closed on the gateway as each ends.
+        self.releases: list = []
 
     async def forward(self, kind: int, plain: bytes) -> None:
         if not self.live:
@@ -796,6 +807,8 @@ class _GptLiveWatchSession(_WatchAudioSession):
         runtime = self.bridge.runtime.python()
         if runtime is None:
             raise WatchAudioFailure("unavailable", self.bridge.runtime.missing_reason())
+        if self.bridge.limit_left() == 0:
+            raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
         for stun in ((), WATCH_AUDIO_STUN):
             helper = _GptLiveHelper(self)
             self.helper = helper
@@ -803,7 +816,11 @@ class _GptLiveWatchSession(_WatchAudioSession):
                 await helper.start(runtime, stun)
                 if await self._connect(helper, retry=not stun):
                     await self._started(helper)
-                    await _first_done(None, self.stopping.wait(), helper.ended.wait())
+                    self.bridge.start_limit()
+                    await _first_done(self.bridge.limit_left(), self.stopping.wait(), helper.ended.wait())
+                    if not self.stopping.is_set() and not helper.ended.is_set():
+                        await self._say_goodbye(helper)
+                        raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
                     if helper.ended.is_set() and not self.stopping.is_set():
                         self.reason = helper.reason or "GPT-Live ended the call"
                     return
@@ -811,8 +828,16 @@ class _GptLiveWatchSession(_WatchAudioSession):
                     return
             finally:
                 self.live = False
+                # Before the helper's own close, which can take seconds or be cancelled.
+                while self.releases:
+                    gpt_live.release_nous_session_later(*self.releases.pop())
                 await helper.close()
         raise self._unreachable()
+
+    async def _say_goodbye(self, helper: _GptLiveHelper) -> None:
+        await helper.write("E", json.dumps({"type": "session.commentary.append", "content": WATCH_AUDIO_LIMIT_GOODBYE,
+                                            "delegation_id": None}).encode("utf-8"))
+        await _first_done(WATCH_AUDIO_GOODBYE_S, self.stopping.wait(), helper.ended.wait())
 
     def _unreachable(self) -> "WatchAudioFailure":
         """The call never connected. Codex answers the offer for a voice the ChatGPT plan
@@ -822,7 +847,7 @@ class _GptLiveWatchSession(_WatchAudioSession):
             voice = gpt_live._clean_voice(self.request.get("voice"))
         except core.TokenError:
             voice = None
-        if voice:
+        if voice and self.bridge.billing == "subscription":
             message += (f". If your ChatGPT plan doesn't offer the voice {voice if voice.startswith('voice_') else voice.capitalize()}, "
                         "pick another in GPT-Live's settings")
         return WatchAudioFailure("unreachable", message)
@@ -840,11 +865,11 @@ class _GptLiveWatchSession(_WatchAudioSession):
         request = self.request
         profile = self.profile
         try:
-            answer = await asyncio.wait_for(core._run_scoped(profile, lambda: gpt_live.create_gpt_live_session(
+            # Who pays is the grant's, which the iPhone set: never what the Watch says.
+            answer = await gpt_live.start_gpt_live_session(profile, lambda: self._opened(gpt_live.create_gpt_live_session(
                 offer, request.get("history"), limiter_key=core._limiter_key(profile), voice=request.get("voice"),
                 briefing=request.get("briefing"), greeting=request.get("greeting"),
-                call_opening=request.get("call_opening")), gpt_live._gpt_live_executor),
-                timeout=gpt_live.GPT_LIVE_REQUEST_TIMEOUT_S)
+                call_opening=request.get("call_opening"), billing=self.bridge.billing)))
         except asyncio.TimeoutError:
             raise WatchAudioFailure("unreachable", "GPT-Live timed out starting the call")
         except core.TokenError as exc:
@@ -863,6 +888,12 @@ class _GptLiveWatchSession(_WatchAudioSession):
             logger.info("GPT-Live for the Watch didn't connect with host candidates; trying STUN")
             return False
         raise self._unreachable()
+
+    def _opened(self, answer: Dict[str, Any]) -> Dict[str, Any]:
+        """Runs in the profile's scope, whose home closes the session again."""
+        if answer.get("release_id"):
+            self.releases.append((answer["release_id"], gpt_live._hermes_home()))
+        return answer
 
     async def _started(self, helper: _GptLiveHelper) -> None:
         await self.bridge.control(self.stream, _gpt_live_started(self.engine, self.answer))
@@ -891,7 +922,9 @@ def _gpt_live_started(engine: str, answer: Dict[str, Any]) -> Dict[str, Any]:
         "briefing_applied": bool(answer.get("briefing_applied")),
         "greeting_applied": bool(answer.get("greeting_applied")),
         # Codex's GA endpoint: the Watch speaks the GA events and appends the briefing.
-        **({"events": "ga"} if answer.get("events") == "ga" else {}),
+        # A call on Nous credits speaks them too, and an older Watch reads only this field.
+        **({"events": "ga"} if answer.get("events") == "ga" or answer.get("auth") == gpt_live.GPT_LIVE_NOUS else {}),
+        **({"billing": gpt_live.GPT_LIVE_NOUS} if answer.get("auth") == gpt_live.GPT_LIVE_NOUS else {}),
         # The profile's voice instructions the session didn't take: sent with that briefing (Conduit issue 4846).
         **({"voice_instructions": answer["voice_instructions"]}
            if isinstance(answer.get("voice_instructions"), str) and answer["voice_instructions"] else {}),
@@ -1268,8 +1301,14 @@ class _WatchAudioBridge:
     def __init__(self, grant: watch_tools._WatchGrant, secret: bytes, *, runtime: Optional[_WatchAudioRuntime] = None,
                  connect: Optional[Callable[[str, str], Any]] = None,
                  slots: Optional[_WatchAudioSlots] = None, clock: Callable[[], float] = time.monotonic,
-                 presence: Optional[Callable[[Optional[str], int], Any]] = None) -> None:
+                 presence: Optional[Callable[[Optional[str], int], Any]] = None,
+                 billing: str = "subscription", limit_minutes: int = 0) -> None:
         self.grant = grant
+        # Who pays for the grant's GPT-Live calls, and for Nous credits how
+        # long the call may run, its rejoins included (0: no limit).
+        self.billing = billing
+        self.limit_s = limit_minutes * 60 if billing == gpt_live.GPT_LIVE_NOUS else 0
+        self.limit_ends: Optional[float] = None
         self.secret = secret
         self.runtime = runtime or _watch_audio_runtime
         self.connect = connect or _connect_watch_audio_relay
@@ -1298,6 +1337,15 @@ class _WatchAudioBridge:
         # Local Live's chats, by the id the Watch resumes them with: they
         # outlive a stream, and end with the grant.
         self.call_chats: Dict[str, "watch_local_live._WatchCallChat"] = {}
+
+    def start_limit(self) -> None:
+        """The first session's start begins the call's time limit."""
+        if self.limit_s and self.limit_ends is None:
+            self.limit_ends = self.clock() + self.limit_s
+
+    def limit_left(self) -> Optional[float]:
+        """Seconds the call may still run, or None without a limit (or before it began)."""
+        return None if self.limit_ends is None else max(0.0, self.limit_ends - self.clock())
 
     def watch_url(self) -> str:
         return _watch_audio_ws_url(self.grant.relay_url, self.grant.grant_id, "watch")
