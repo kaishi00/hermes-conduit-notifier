@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.347.0 (2026-12-26)
+
+### New and improved
+
+- Ask Hermes to set up an Inbox feed for you: it can make one with a folder and push setting, or rename, move, mute or unmute one. Each change waits for your yes in the chat.
+- Hermes can file its own reports in an Inbox feed you let it use, from a chat or a scheduled job, so each kind of report has its own unread count, folder and notifications. Every feed starts with this off. You allow it once per feed and can take it back at any time, and its reports are marked as Hermes' own.
+
 ## 0.346.1 (2026-12-26)
 
 ### Fixes
