@@ -182,6 +182,11 @@ GOOD = {
     protocol.BOTS: {"req": "req-0001"},
     protocol.CLASSIC: {"req": "req-0001", "turn": "turn-0001", "chat": "new", "bot": "rei", "text": "hi",
                        "classic": "a" * 64},
+    protocol.LIVE: {"req": "req-0001", "call": "call-0001", "bot": "rei", "classic": "a" * 64, "sdp": "v=0\r\n"},
+    protocol.LIVE_ON: {"req": "req-0001", "call": "call-0001"},
+    protocol.LIVE_END: {"req": "req-0001", "call": "call-0001"},
+    protocol.LIVE_TURN: {"req": "req-0001", "turn": "turn-0001", "chat": "new", "bot": "rei", "text": "hi",
+                         "classic": "a" * 64, "call": "call-0001", "delegation": "item_1"},
     protocol.CHATS: {"req": "req-0001", "bot": "rei"},
     protocol.PAGE: {"req": "req-0001", "chat": "sess_1", "before": 20},
     protocol.SEND: {"req": "req-0001", "turn": "turn-0001", "chat": "new", "bot": "rei", "text": "hi",
@@ -416,3 +421,13 @@ def test_bot_avatar_is_an_offer_and_revision():
 def test_a_welcome_names_the_owners_features():
     body = protocol.welcome_body("req_00000110", "g_mei", "Eric", "tok", [])
     assert body["features"] == ["files", "push", "reminders"]
+
+
+@pytest.mark.parametrize("kind, change", [
+    (protocol.LIVE, {"sdp": "offer"}), (protocol.LIVE, {"sdp": "v=0" + "a" * protocol.MAX_SDP}),
+    (protocol.LIVE, {"classic": "A" * 64}), (protocol.LIVE, {"call": "x"}), (protocol.LIVE, {"bot": ""}),
+    (protocol.LIVE_ON, {"call": None}), (protocol.LIVE_TURN, {"delegation": "a b"}), (protocol.LIVE_TURN, {"call": None}),
+    (protocol.LIVE_TURN, {"files": []}), (protocol.LIVE_TURN, {"retry_of": "turn-0000"}), (protocol.LIVE_TURN, {"voice": None})])
+def test_live_call_bodies_are_held_to_their_shape(kind, change):
+    with pytest.raises(envelope.EnvelopeError):
+        protocol.parse_request(kind, {**GOOD[kind], **change})

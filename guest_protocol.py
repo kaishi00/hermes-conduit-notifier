@@ -27,7 +27,7 @@ Reminders (stage 5). ``guest.reminders`` lists a guest's own reminders (and,
 for a Shared guest, the bot's scheduled jobs by name), or pauses, resumes or
 deletes one of theirs (``do`` and ``id``). A reminder that comes round goes to
 each of the guest's devices as a ``guest.reminder``. The device's time zone
-rides on both this request and ``guest.send`` (``zone``), since "at five" means
+rides on this request and on every message (``zone``), since "at five" means
 five where the guest is.
 """
 
@@ -67,11 +67,18 @@ ATTACH = "guest.attach"
 FILE = "guest.file"
 CHUNK = "guest.chunk"
 PUSH = "guest.push"
+# Stage 4B: a Live call (guest_live.py). LIVE starts one, LIVE_ON is its device's check-in, LIVE_TURN is what the
+# voice handed over, as a turn; LIVE_OVER tells the device the host ended it.
+LIVE = "guest.live"
+LIVE_ON = "guest.live.on"
+LIVE_END = "guest.live.end"
+LIVE_TURN = "guest.live.turn"
+LIVE_OVER = "guest.live.over"
 # Stage 5: a guest's reminders, asked for and coming round.
 REMINDERS = "guest.reminders"
 REMINDER = "guest.reminder"
 KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, CLASSIC, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH,
-                              REMINDERS})
+                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS})
 
 TURN_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 # The chat id is the Hermes session id.
@@ -118,6 +125,9 @@ _JOIN_FIELDS = (
     ("seal", _B64U_KEY, "43 base64url characters"),
     ("token", re.compile(r"^[\x21-\x7e]{1,512}\Z"), "1 to 512 printable ASCII characters"),
 )
+# A WebRTC offer, and the id OpenAI gives a handover.
+MAX_SDP = 64 * 1024
+_DELEGATION = re.compile(r"^[\x21-\x7e]{1,256}\Z")
 _SHORT_ESCAPES = frozenset('"\\\b\f\n\r\t')
 
 
@@ -441,8 +451,8 @@ def done_parts(turn_id: str, first_n: int, text: str, usage: dict, files: Any = 
     return parts
 
 
-def bot_body(bot_id: str, name: str, avatar: Any = None) -> dict:
-    """A bot on the wire: ``id`` is the profile name."""
+def bot_body(bot_id: str, name: str, avatar: Any = None, live: bool = False) -> dict:
+    """A bot on the wire: ``id`` is the profile name; ``live`` when it takes Live calls."""
     if not isinstance(bot_id, str) or not _BOT_ID.match(bot_id) or not isinstance(name, str):
         raise _malformed("a bot has an id (a profile name) and a name")
     body = {"id": bot_id, "name": name}
@@ -451,6 +461,8 @@ def bot_body(bot_id: str, name: str, avatar: Any = None) -> dict:
                 or not 1 <= len(avatar["revision"]) <= 128):
             raise _malformed("a bot's avatar is an offer and a revision")
         body["avatar"] = {"file": offer_id(avatar.get("file")), "revision": avatar["revision"]}
+    if live:
+        body["live"] = True
     return body
 
 
@@ -484,6 +496,15 @@ def revoked_body() -> dict:
     return {}
 
 
+def live_over_id(call: str) -> str:
+    """The envelope id of the notice that the host ended a Live call."""
+    return f"l.{_turn_id(call)}"
+
+
+def live_over_body(call: str, reason: str) -> dict:
+    return {"call": _turn_id(call), "reason": _code(reason)}
+
+
 def _string(body: dict, key: str, limit: int = 2048) -> str:
     value = body.get(key)
     if not isinstance(value, str) or not 1 <= len(value) <= limit:
@@ -495,6 +516,14 @@ def _bot(value: Any) -> str:
     if not isinstance(value, str) or not _BOT_ID.match(value):
         raise _malformed("bot is 1 to 64 letters, digits, _ . or -")
     return value
+
+
+def _marker(body: dict) -> str:
+    """A call's grant marker (guest_handlers._classic_marker)."""
+    marker = body.get("classic")
+    if not isinstance(marker, str) or not _DIGEST.match(marker):
+        raise _malformed("classic is the call's grant marker")
+    return marker
 
 
 def _int_from(value: Any, low: int, name: str) -> int:
@@ -510,7 +539,7 @@ def parse_request(kind: str, body: Any) -> dict:
     if not isinstance(body, dict):
         raise _malformed(f"a {kind} body is a JSON object")
     out: dict = {"req": _turn_id(body.get("req"))}
-    if kind in (SEND, CLASSIC, REMINDERS):
+    if kind in (SEND, CLASSIC, LIVE_TURN, REMINDERS):
         zone = body.get("zone")
         if isinstance(zone, str) and _ZONE_TEXT.match(zone):
             out["zone"] = zone  # one this host doesn't know is passed over, never a refusal
@@ -536,14 +565,27 @@ def parse_request(kind: str, body: Any) -> dict:
         out["chat"] = chat
         if body.get("before") is not None:
             out["before"] = _int_from(body["before"], 0, "before")
-    elif kind in (SEND, CLASSIC):
-        if kind == CLASSIC:
-            marker = body.get("classic")
-            if not isinstance(marker, str) or not _DIGEST.match(marker) or any(
-                    key in body for key in ("files", "voice", "retry_of")):
-                raise _malformed("a Classic turn needs its grant marker and text only")
-            out["classic"] = marker
+    elif kind == LIVE:
+        out["call"] = _turn_id(body.get("call"))
+        out["bot"] = _bot(body.get("bot"))
+        out["classic"] = _marker(body)
+        out["sdp"] = _string(body, "sdp", MAX_SDP)
+        if not out["sdp"].startswith("v=0"):
+            raise _malformed("sdp is a WebRTC offer")
+    elif kind in (LIVE_ON, LIVE_END):
+        out["call"] = _turn_id(body.get("call"))
+    elif kind in (SEND, CLASSIC, LIVE_TURN):
+        if kind != SEND:
+            if any(key in body for key in ("files", "voice", "retry_of")):
+                raise _malformed("a call's turn needs its grant marker and text only")
+            out["classic"] = _marker(body)
             out["bot"] = _bot(body.get("bot"))
+        if kind == LIVE_TURN:
+            out["call"] = _turn_id(body.get("call"))
+            delegation = body.get("delegation")
+            if not isinstance(delegation, str) or not _DELEGATION.match(delegation):
+                raise _malformed("delegation is 1 to 256 printable ASCII characters")
+            out["delegation"] = delegation
         out["turn"] = _turn_id(body.get("turn"))
         out["chat"] = _chat_id(body.get("chat"))
         if body.get("files") is not None:

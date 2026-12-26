@@ -1159,7 +1159,8 @@ choose:
   or `"auth": "subscription"`. Conduit drops the call before any audio when it
   doesn't match what it asked for.
 - **A daily cap.** A profile may start `voice.gpt_live.conduit_api_daily_calls`
-  API-billed calls per day (default 20; `0` turns API calls off, a 403). A
+  API-billed calls per day (default 20; `0` turns API calls off, a 403; for
+  guests' Live calls only a number you set yourself counts, see Guests). A
   call OpenAI refuses or never answers (a rejected key, an outage) gives its
   slot back; once OpenAI has said yes, the slot stays counted even if its
   answer turns out unusable or is cut off mid-read, since a billed session may have started.
@@ -7211,12 +7212,46 @@ ordinary guest turn handler enforces current access, approvals, visibility,
 caps and duplicate protection. The guest performs recognition and speech
 locally; this does not enable provider Live calls or expose owner credentials.
 
+Guest Live calls run on this host's OpenAI API key. The owner turns them on per
+bot with the existing `voice.gpt_live.conduit_api_billing` (`GET /guests/live?bots=`
+and `POST /guests/live` with `bot` and `enabled` read and set it), so it also
+allows the owner's own API-billed calls. `guest.bots` marks a bot that takes them
+with `live`. How a call works:
+
+- `guest.live` carries the guest device's WebRTC offer and the `classic` marker.
+  This host creates the call at OpenAI, attaches its own control connection, and
+  only then answers with OpenAI's SDP: a call it can't end is never handed over.
+  The guest gets no key, and OpenAI refuses any event the guest's device sends.
+  The owner's ChatGPT sign-in is never used for a guest, and only OpenAI's own
+  API is.
+- What the voice hands over comes back as `guest.live.turn` and runs as an
+  ordinary guest turn: the guest's tools, Shared or Private rules, daily
+  messages and approvals, which only a tap on the guest's screen answers. Its
+  reply is read out through the control connection. One call keeps to one chat.
+- The call ends when the guest hangs up, loses the bot or the device, changes
+  between Shared and Private, or when Live calls are turned off; when the device
+  misses its check-ins (`guest.live.on`); and when this host stops. One OpenAI
+  didn't confirm closed, or a crash left open, is closed again until OpenAI
+  confirms it (for up to a day). OpenAI may finish a sentence it's
+  already saying; Conduit on the guest's device cuts the sound at once.
+- There's no Conduit limit on a call's length or number, only a guard of ten
+  starts a minute per guest against a device that asks in a loop. A
+  `conduit_api_daily_calls` you set yourself also counts guests' calls; its
+  built-in default doesn't. Silence puts a call on OpenAI's cheaper standby.
+- `/guests` adds `call_seconds` and `call_cost_usd` to a guest's usage: OpenAI's
+  own count of the voice, at $0.05 a minute, so standby makes the bill lower.
+  The bot's work on a request is in its turns. Set a spending limit in your
+  OpenAI account for a hard ceiling.
+- What's said isn't kept or logged here; the requests and replies are, as chat.
+  OpenAI's terms ask for a parent's or guardian's consent under 18, and allow no
+  personal data of children under 13 without zero data retention.
+
 Reminders on the lane: a welcome and a `guest.bots` reply name `reminders` in
 `features`. `guest.reminders` (`do`: `list`, `pause`, `resume` or `delete`, with
 `id`) answers with the guest's reminders and, for a Shared guest, `others`: the
 bot's scheduled jobs by name and time. A reminder that comes round goes to each
-of their devices as `guest.reminder`. `guest.send`, `guest.classic` and
-`guest.reminders` may carry the device's time zone (`zone`), which is what "at five" means. The bot's
+of their devices as `guest.reminder`. `guest.send`, `guest.classic`,
+`guest.live.turn` and `guest.reminders` may carry the device's time zone (`zone`), which is what "at five" means. The bot's
 tool is `conduit_reminders`; it works only in a guest's turn.
 
 If you rename or delete a bot, open Multiplayer > Guests. Remove the missing

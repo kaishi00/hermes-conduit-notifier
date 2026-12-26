@@ -335,6 +335,8 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         accept(loop, peer, request, existing)
         answer_existing(loop, peer, existing)
         return None
+    if "call" in request and not loop.calls.takes_turn(guest, peer, request):
+        return refused(request, "call_ended")  # what a call handed over runs only while that call is on
     if request["text"].startswith("/"):
         return refused(request, "slash_refused")
     if guest.cap_per_day is not None and ledger.usage_today(guest.id)["turns"] >= guest.cap_per_day:
@@ -458,6 +460,9 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
             ledger.set_upload_chat(entry["upload"], turn.chat_id)  # who else may be shown it (a Shared chat's guests)
         except Exception as exc:  # noqa: BLE001 - the turn runs; the upload just isn't offered to others
             logger.info("A guest upload's chat not noted (%s)", type(exc).__name__)
+    if "call" in request and not loop.calls.bind(request, turn.id, turn.chat_id):
+        _drop_begun(loop, turn, "call_ended", forgotten=False)
+        return refused(request, "call_ended")
     accept(loop, peer, request, turn)
     loop.start_turn(guest, peer, turn, endpoint, message)
     return None
@@ -726,7 +731,7 @@ welcome_id = guest_protocol.welcome_id
 
 
 def bot_list(home: Any, bots: tuple[str, ...], *, guest: Optional[guest_records.Guest] = None,
-             files: Any = None) -> list[dict]:
+             files: Any = None, live: Any = None) -> list[dict]:
     """The guest's bots on the wire: each profile id and the name Conduit
     shows for it (``session_titles``), and, for a guest with ``files`` (their
     GuestFiles), the bot's picture as an offer and its revision. An invite's
@@ -741,7 +746,8 @@ def bot_list(home: Any, bots: tuple[str, ...], *, guest: Optional[guest_records.
                 revision = guest_files.picture_revision(profile_home)
                 if entry is not None and revision is not None:
                     avatar = {"file": entry["file"], "revision": revision}
-            listed.append(guest_protocol.bot_body(bot, session_titles._bot_name(profile_home), avatar))
+            listed.append(guest_protocol.bot_body(bot, session_titles._bot_name(profile_home), avatar,
+                                                  live=live is not None and live(bot)))
         except Exception as exc:  # noqa: BLE001 - one bot's unreadable profile never hides the rest
             logger.info("A guest's bot left out of their list (%s)", type(exc).__name__)
     return listed
@@ -947,7 +953,8 @@ def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         if bot not in guest.live_bots:
             return refused(request, "stale_bot" if bot in guest.stale_bots else "not_yours")
         extra["classic"] = _classic_marker(guest, peer.id, bot)
-    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.live_bots, guest=guest, files=loop.files),
+    body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.live_bots, guest=guest, files=loop.files,
+                                                                                          live=loop.calls.ready),
                                                       "features": list(guest_protocol.FEATURES), **extra})
     if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
         return refused(request, "too_large")
@@ -1007,7 +1014,11 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
         loop.reminders.store.forget_guest(guest_id)
     except sqlite3.Error as exc:
         logger.warning("A revoked guest's reminders not deleted yet (%s)", type(exc).__name__)
-    loop.end_guest_turns(guest_id)
+    calls = loop.calls.end_for(guest_id, "revoked")
+    try:
+        loop.end_guest_turns(guest_id)  # before the wait: a running turn is stopped at once
+    finally:
+        loop.calls.wait_closed(calls)
     _forget_pushes(guest)  # the record goes below, and every pairing with it
     for device in guest.devices:
         _tell_revoked(loop, device.id)
@@ -1076,8 +1087,12 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
             return
         raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
     loop.records.remove_device(guest_id, device_id)
+    calls = loop.calls.end_for(guest_id, "revoked", device_id)
     _forget_pushes(guest, device_id)
-    loop.end_guest_turns(guest_id)
+    try:
+        loop.end_guest_turns(guest_id)
+    finally:
+        loop.calls.wait_closed(calls)
     _tell_revoked(loop, device_id)
     loop.lane.forget(device_id)
     logger.info("A guest's device was removed")

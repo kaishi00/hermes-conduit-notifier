@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import secrets
 import sqlite3
@@ -55,7 +56,7 @@ KEEP_DAYS = 30
 REPLY_KEEP_DAYS = 7
 HOOK_BUSY_MS = 1000
 FILE_NAME = "turns.db"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 _DAY = 86400
 
 
@@ -160,6 +161,18 @@ CREATE TABLE IF NOT EXISTS offers (
 CREATE INDEX IF NOT EXISTS offers_path ON offers (guest, path, size, mtime_ns);
 """
 
+# v8: guests' Live calls (guest_live): when, how long OpenAI counted, and how each ended. Nothing said.
+_SCHEMA_V8 = """
+CREATE TABLE IF NOT EXISTS calls (
+    id TEXT PRIMARY KEY, guest_id TEXT NOT NULL, device_id TEXT NOT NULL, profile TEXT NOT NULL,
+    session TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, seconds INTEGER NOT NULL DEFAULT 0, reason TEXT
+);
+CREATE INDEX IF NOT EXISTS calls_guest ON calls (guest_id, started_at);
+"""
+# OpenAI's price for a GPT-Live audio minute, in dollars (2026-12-25). Time on standby costs less, so what this makes
+# is the most a call's voice cost; the bot's own model is counted with its turns.
+CALL_MINUTE_USD = 0.05
+
 _TURN_COLUMNS_BASE = ("id, guest_id, chat_id, profile, run_id, state, last_n, text, failure, "
                       "retry_of, started_at, ended_at, usage, prompt_sha")
 _TURN_COLUMNS = _TURN_COLUMNS_BASE + ", extras"
@@ -189,6 +202,10 @@ def _turn_columns(connection: sqlite3.Connection) -> str:
 
 # The rows that belong to one turn, dropped with it.
 _TURN_TABLES = ("tools", "batches", "turn_sessions", "prompts")
+
+
+def _has_calls(connection: sqlite3.Connection) -> bool:
+    return getattr(connection, "schema_version", 0) >= 8
 
 
 def _migrate(connection: sqlite3.Connection) -> None:
@@ -237,6 +254,11 @@ def _migrate(connection: sqlite3.Connection) -> None:
         if "profile_identity" not in {row[1] for row in connection.execute("PRAGMA table_info(chats)")}:
             connection.execute("ALTER TABLE chats ADD COLUMN profile_identity TEXT")
         connection.execute("PRAGMA user_version=7")
+    if version < 8:
+        for statement in _SCHEMA_V8.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.execute("PRAGMA user_version=8")
 
 
 def _turn(connection: sqlite3.Connection, row: tuple) -> Turn:
@@ -341,6 +363,7 @@ class Ledger:
                     for table in _TURN_TABLES:
                         connection.execute(f"DELETE FROM {table} WHERE turn_id=?", (turn_id,))
                     connection.execute("DELETE FROM turns WHERE id=?", (turn_id,))
+                connection.execute("DELETE FROM calls WHERE started_at<?", (now - KEEP_DAYS * _DAY,))
                 connection.execute("DELETE FROM replies WHERE at<?", (now - REPLY_KEEP_DAYS * _DAY,))
                 connection.execute("DELETE FROM offers WHERE at<?", (now - KEEP_DAYS * _DAY,))
                 connection.execute("DELETE FROM upload_failures WHERE at<?", (now - KEEP_DAYS * _DAY,))
@@ -695,6 +718,12 @@ class Ledger:
                 return total
             rows = connection.execute("SELECT usage FROM turns WHERE guest_id=? AND started_at>=?",
                                       (guest_id, int(since.timestamp()))).fetchall()
+            if _has_calls(connection):
+                seconds = connection.execute(
+                    "SELECT COALESCE(SUM(seconds), 0) FROM calls WHERE guest_id=? AND started_at>=?",
+                    (guest_id, int(since.timestamp()))).fetchone()[0]
+                if seconds:
+                    total.update(call_seconds=seconds, call_cost_usd=math.ceil(seconds / 60 * CALL_MINUTE_USD * 100 - 1e-6) / 100)
         for (raw,) in rows:
             try:
                 usage = json.loads(raw or "{}")
@@ -706,6 +735,52 @@ class Ledger:
             total["input_tokens"] += _tokens(usage, "input_tokens", "prompt_tokens")
             total["output_tokens"] += _tokens(usage, "output_tokens", "completion_tokens")
         return total
+
+    # Live calls -----------------------------------------------------------------------
+
+    def begin_call(self, call_id: str, guest_id: str, device_id: str, profile: str) -> bool:
+        """Notes a call before OpenAI is asked for it; False when there was one by this id."""
+        with self._write() as connection:
+            return connection.execute(
+                "INSERT OR IGNORE INTO calls (id, guest_id, device_id, profile, started_at) VALUES (?,?,?,?,?)",
+                (call_id, guest_id, device_id, profile, self._now())).rowcount == 1
+
+    def set_call_session(self, call_id: str, session: str) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE calls SET session=? WHERE id=?", (session, call_id))
+
+    def note_call(self, call_id: str, seconds: int) -> None:
+        with self._write() as connection:
+            connection.execute("UPDATE calls SET seconds=? WHERE id=? AND ended_at IS NULL", (seconds, call_id))
+
+    def end_call(self, call_id: str, reason: str, seconds: Optional[int] = None) -> None:
+        """Ends a call once; without ``seconds``, the last noted count stands."""
+        with self._write() as connection:
+            connection.execute("UPDATE calls SET ended_at=?, reason=?, seconds=COALESCE(?, seconds) "
+                               "WHERE id=? AND ended_at IS NULL", (self._now(), reason, seconds, call_id))
+
+    def leave_call(self, call_id: str, reason: str, seconds: Optional[int] = None) -> None:
+        """A call that's over here but OpenAI didn't confirm closed: it stays among ``open_calls``."""
+        with self._write() as connection:
+            connection.execute("UPDATE calls SET reason=?, seconds=COALESCE(?, seconds) WHERE id=? AND ended_at IS NULL",
+                               (reason, seconds, call_id))
+
+    def call(self, call_id: str) -> Optional[dict]:
+        rows = self._call_rows("id=?", (call_id,))
+        return rows[0] if rows else None
+
+    def open_calls(self) -> list[dict]:
+        return self._call_rows("ended_at IS NULL", ())
+
+    def _call_rows(self, where: str, values: tuple) -> list[dict]:
+        with self._read() as connection:
+            if connection is None or not _has_calls(connection):
+                return []
+            rows = connection.execute("SELECT id, guest_id, device_id, profile, session, seconds, reason, ended_at, "
+                                      "started_at "
+                                      f"FROM calls WHERE {where} ORDER BY started_at", values).fetchall()
+        return [{"id": r[0], "guest": r[1], "device": r[2], "bot": r[3], "session": r[4], "seconds": r[5],
+                 "reason": r[6], "ended_at": r[7], "started_at": r[8]} for r in rows]
 
     # Uploads ------------------------------------------------------------------------
 
@@ -841,6 +916,8 @@ class Ledger:
             connection.execute("DELETE FROM turns WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM replies WHERE guest_id=?", (guest_id,))
             connection.execute("DELETE FROM allows WHERE guest_id=?", (guest_id,))
+            # One still open stays until it's closed at OpenAI (guest_live.Calls.recover).
+            connection.execute("DELETE FROM calls WHERE guest_id=? AND ended_at IS NOT NULL", (guest_id,))
             connection.execute("DELETE FROM offers WHERE guest=?", (guest_id,))
             connection.execute("DELETE FROM upload_failures WHERE guest=?", (guest_id,))
             if chats:

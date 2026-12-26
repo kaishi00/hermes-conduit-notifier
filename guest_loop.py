@@ -112,7 +112,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
-from . import (guest_admissions, guest_chats, guest_desk, guest_files, guest_handlers, guest_lane, guest_ledger,
+from . import (guest_admissions, guest_chats, guest_desk, guest_files, guest_handlers, guest_lane, guest_ledger, guest_live,
                guest_protocol, guest_records, guest_reminders, guest_stream, guest_turns, room_envelope, room_links,
                room_mailbox, room_rules)
 
@@ -151,7 +151,8 @@ REQUEST_POLL_S = 1.0
 INVITE_SWEEP_S = 3600.0
 _GUEST_ID = guest_records.ID
 # Answered with how things stand now, never from the reply cache: asking twice changes nothing more.
-_CURRENT = frozenset({guest_protocol.BOTS, guest_protocol.REMINDERS})
+_CURRENT = frozenset({guest_protocol.BOTS, guest_protocol.REMINDERS, guest_protocol.LIVE, guest_protocol.LIVE_ON,
+                      guest_protocol.LIVE_END})
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
 # Failures of this side's stream (guest_turns), not the run's: the run is stopped so nothing more of it runs.
@@ -310,6 +311,8 @@ class GuestLoop:
         self.ledger = ledger if ledger is not None else guest_ledger.Ledger(self.root, clock=clock)
         # Guests' uploads, in chunks, and the files they've finished (stage 3).
         self.files = guest_files.GuestFiles(self.root, self.ledger, clock=clock)
+        # The Live calls this process holds (stage 4B).
+        self.calls = guest_live.Calls(self)
         # Guests' reminders, fired from the watcher while this loop holds the lease (stage 5).
         self.reminders = guest_reminders.Clockwork(self)
         # The pumps of the turns this process is running, by turn id (Task 7's Reconnect).
@@ -401,6 +404,7 @@ class GuestLoop:
         go at its next batch (its run stopped, nothing more sent, ended lost);
         one with nothing more to send closes as it would. An envelope a read
         brings back after this is let go unhandled."""
+        self.calls.end_all("host_stopped")
         with self._lock:
             self._stopped.set()
             thread = self._thread
@@ -514,6 +518,8 @@ class GuestLoop:
             generation = self._lease_gen
         if not self._recovered:
             self._recover(generation)
+        elif self.calls.recovery_due():
+            self.run_chore("live-calls", self._recover_calls)
         if self._swept_at is None or time.monotonic() - self._swept_at >= INVITE_SWEEP_S:
             self._swept_at = time.monotonic()
             self.sweep_invite_senders()
@@ -794,7 +800,7 @@ class GuestLoop:
         except Exception:  # noqa: BLE001 - records that can't be read are never "nothing to do"
             return True
         try:
-            return self.ledger.has_live_turns()
+            return self.ledger.has_live_turns() or bool(self.ledger.open_calls())
         except Exception:  # noqa: BLE001 - a ledger that can't be read is never "nothing to do"
             return True
 
@@ -916,6 +922,7 @@ class GuestLoop:
         except Exception as exc:  # noqa: BLE001 - the watcher tries again
             logger.warning("The guest lane couldn't take a revoke handed to it (%s)", type(exc).__name__)
         self.finish_revokes()
+        self.run_chore("live-calls", self._recover_calls)
         try:
             orphans = self.ledger.orphaned(alive=self._pool.alive())
         except guest_ledger.LedgerReadError as exc:
@@ -933,6 +940,12 @@ class GuestLoop:
                 self._recovered = complete
         if orphans:
             logger.info("Guest lane ended %d turns a restart left running as lost", len(orphans))
+
+    def _recover_calls(self) -> None:
+        try:
+            self.calls.recover()
+        except Exception as exc:  # noqa: BLE001 - the next lease tries again
+            logger.warning("Guests' Live calls left open weren't closed (%s)", type(exc).__name__)
 
     def _end_lost(self, turn: guest_ledger.Turn) -> None:
         if not self._settle_lost_runs(turn.profile, self._guest_ids(turn.guest_id), turn.chat_id) \
@@ -1069,6 +1082,7 @@ class GuestLoop:
         try:
             self._serve(guest, turn, endpoint, message, audience, stop)
         finally:
+            self.calls.turn_ended(turn.id)
             with self._lock:
                 if self._audiences.get(turn.id) is audience:
                     del self._audiences[turn.id]
@@ -1263,6 +1277,7 @@ class GuestLoop:
             choices = _guest_choices(data, patterns)
             ledger.open_prompt(turn.id, request_id, "approval", patterns, choices)
             ledger.waiting(turn.id)
+            self.calls.asked(turn.id)
             pump.prompt(request_id, "approval", _approval_text(data), choices,
                         after=lambda: guest_handlers.push_close(self, guest.id, turn, "approval.needed", ""))
             logger.info("Guest turn waits on its guest's answer to an approval")
