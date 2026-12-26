@@ -357,6 +357,45 @@ def test_a_hosted_gateway_is_never_re_exec_ed_while_it_drains(monkeypatch, tmp_p
     assert execs == [True]
 
 
+def _two_gateways(monkeypatch, tmp_path, other_state, own_state):
+    """Another home's gateway listed before the one hosting this dashboard."""
+    own = _fake_gateway_state(monkeypatch, tmp_path, own_state)
+    other = {"gateway_state": other_state, "pid": os.getpid() + 1, "start_time": 3}
+    records = {tmp_path / "other" / "gateway_state.json": other, tmp_path / "gateway_state.json": own}
+    monkeypatch.setattr(sys.modules["gateway.status"], "read_runtime_status", records.get)
+    monkeypatch.setattr(api.self_update, "_gateway_homes", lambda: [tmp_path / "other", tmp_path])
+
+
+@pytest.mark.parametrize("other_state, own_state, re_execs", [
+    ("running", "draining", False),  # its own drain holds it, whatever the other gateway does
+    ("draining", "running", True),  # another gateway's drain doesn't
+])
+def test_only_its_own_gateways_drain_holds_a_hosted_dashboard(monkeypatch, tmp_path, other_state, own_state, re_execs):
+    _, scheduled, execs = _run_hosted_update(monkeypatch, tmp_path, limit=0.0)
+    _two_gateways(monkeypatch, tmp_path, other_state, own_state)
+    scheduled.pop(0)[1]()
+    assert (execs == [True]) is re_execs and len(scheduled) == (0 if re_execs else 1)
+
+
+def test_a_drain_longer_than_the_wait_still_leaves_time_to_exit(monkeypatch, tmp_path):
+    clock = types.SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(api.self_update, "time", types.SimpleNamespace(
+        monotonic=lambda: clock.now, time=time.time, sleep=time.sleep))
+    _, scheduled, execs = _run_hosted_update(monkeypatch, tmp_path, after_state="draining")
+    limit = api.self_update.SELF_UPDATE_GATEWAY_LIMIT_S
+    clock.now += limit * 3
+    scheduled.pop(0)[1]()
+    # Its shutdown is done, and the process is about to exit.
+    sys.modules["gateway.status"].read_runtime_status(tmp_path / "gateway_state.json")["gateway_state"] = "stopped"
+    clock.now += 2
+    scheduled.pop(0)[1]()
+    assert execs == [] and len(scheduled) == 1
+    # It never exited: the fallback.
+    clock.now += limit
+    scheduled.pop(0)[1]()
+    assert execs == [True]
+
+
 def test_a_hosted_restart_whose_detection_fails_re_execs_as_before(monkeypatch, tmp_path):
     for start_time, own_start in ((7, 8), (None, 7), (7, None)):
         root = tmp_path / f"case-{start_time}-{own_start}"
@@ -407,7 +446,7 @@ def test_a_hosted_gateway_update_stays_pending_while_it_drains_and_the_new_boot_
     # The old process still draining reads the job as under way, not failed.
     assert api.self_update.self_update_status(path, notify=lambda job: None)["step"] == "restarting_dashboard"
     # The new boot (new boot_id, new pid) loads the updated plugin and finishes the job.
-    job.update(boot_id="old-boot", pid=os.getpid() + 100000, version=api.capabilities.LOADED_VERSION)
+    job.update(boot_id="old-boot", pid=2**31, version=api.capabilities.LOADED_VERSION)
     path.write_text(json.dumps(job))
     notified = []
     done = api.self_update.finish_self_update_after_restart(path, notified.append, delay=0)

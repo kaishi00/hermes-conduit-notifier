@@ -240,6 +240,20 @@ def test_a_gateway_hosted_dashboard_does_not_re_exec_while_its_gateway_drains(mo
     assert api.self_update._self_restart_scheduled is True
 
 
+def test_a_gateway_hosted_dashboard_does_not_re_exec_as_its_drained_gateway_exits(monkeypatch, tmp_path):
+    record = _fake_gateway_state(monkeypatch, tmp_path, "draining")
+    execs, scheduled = [], []
+    monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+    api.self_update.self_restart(lambda delay, fn: scheduled.append(fn), homes=lambda: [tmp_path])
+    scheduled.pop(0)()
+    record["gateway_state"] = "stopped"
+    scheduled.pop(0)()
+    assert execs == [] and len(scheduled) == 1
+    monkeypatch.setattr(api.self_update, "SELF_UPDATE_GATEWAY_LIMIT_S", 0.0)
+    scheduled.pop(0)()
+    assert execs == [True]
+
+
 def test_another_processs_draining_gateway_does_not_hold_this_dashboards_restart(monkeypatch, tmp_path):
     _fake_gateway_state(monkeypatch, tmp_path, "draining", pid=os.getpid() + 1, start_time=7)
     execs, scheduled = [], []

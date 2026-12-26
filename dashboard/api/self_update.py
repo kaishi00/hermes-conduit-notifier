@@ -257,36 +257,25 @@ def _relaunch_on_windows(command: List[str]) -> None:
             errors.close()
 
 
-def _wait_for_gateway_to_stop(gateway_restarted_self: bool, since: Optional[float]) -> bool:
-    """Whether this process must wait instead of re-execing: it is the gateway a self-update just
-    restarted (its replacement loads the new plugin), or /self/restart finds it draining as a
-    gateway. Never re-exec while it drains, and wait a bounded time for it to stop before
-    re-execing as before; a drain can legitimately last long."""
-    if not gateway_restarted_self:
-        return _gateway_draining_self()
-    if _gateway_draining():
-        return True
-    return since is not None and time.monotonic() - since < SELF_UPDATE_GATEWAY_LIMIT_S
-
-
 def _restart_when_idle(schedule: Callable[[float, Callable[[], None]], Any],
                        homes: Callable[[], List[Path]],
-                       gateway_restarted_self: bool = False,
                        gateway_wait_from: Optional[float] = None) -> None:
-    """Re-execs once no chat turn runs here: one may have started since the request. When this
-    process is the gateway a self-update restarted, its replacement loads the new plugin: let it
-    stop instead, re-execing only if it stays up past a bounded wait."""
+    """Re-execs once no chat turn runs here: one may have started since the request.
+
+    Never while this process is a gateway that is draining: its state says so until its shutdown
+    is done, and a drain can legitimately last long. gateway_wait_from: since when this process
+    should be stopping by itself, as the gateway a self-update restarted, whose replacement loads
+    the new plugin. It re-execs only if it is still up SELF_UPDATE_GATEWAY_LIMIT_S after that, or
+    after its drain was last seen."""
     global _self_restart_scheduled
     try:
-        if gateway_restarted_self and gateway_wait_from is None:
+        draining = _gateway_draining_self()
+        if draining:
             gateway_wait_from = time.monotonic()
-        if _running_turns(os.getpid(), homes(), _own_start_time()):
-            schedule(SELF_RESTART_RECHECK_S, lambda: _restart_when_idle(
-                schedule, homes, gateway_restarted_self, gateway_wait_from))
-            return
-        if _wait_for_gateway_to_stop(gateway_restarted_self, gateway_wait_from):
-            schedule(SELF_RESTART_RECHECK_S, lambda: _restart_when_idle(
-                schedule, homes, gateway_restarted_self, gateway_wait_from))
+        stopping = draining or (gateway_wait_from is not None
+                                and time.monotonic() - gateway_wait_from < SELF_UPDATE_GATEWAY_LIMIT_S)
+        if stopping or _running_turns(os.getpid(), homes(), _own_start_time()):
+            schedule(SELF_RESTART_RECHECK_S, lambda: _restart_when_idle(schedule, homes, gateway_wait_from))
             return
         _reexec()
     except Exception:
@@ -1348,7 +1337,6 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
             job.update(step="done", loaded_version=capabilities.LOADED_VERSION, finished_at=time.time())
             return
         gateway_restarted_self = _gateway_listed_self(gateways_before)
-        gateway_wait_from = time.monotonic() if gateway_restarted_self else None
         if gateway_restarted_self:
             logger.warning("Conduit plugin: the gateway hosts this dashboard; its restart loads plugin %s, "
                            "so this process is not re-execing while it stops", job["version"])
@@ -1374,8 +1362,8 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
         if already:
             return
         # It checks again for a turn started meanwhile.
-        schedule(SELF_RESTART_DELAY_S, lambda: _restart_when_idle(
-            schedule, homes, gateway_restarted_self, gateway_wait_from))
+        gateway_wait_from = time.monotonic() if gateway_restarted_self else None
+        schedule(SELF_RESTART_DELAY_S, lambda: _restart_when_idle(schedule, homes, gateway_wait_from))
         claimed_restart = False
         return
     except Exception as exc:  # noqa: BLE001 — the job says how it ended, whatever ended it
