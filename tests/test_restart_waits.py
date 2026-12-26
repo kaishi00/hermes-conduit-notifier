@@ -241,6 +241,56 @@ def test_recovery_waits_for_this_bots_own_session_host(on,hermes,home,monkeypatc
     assert len(tries)==3
 
 
+class Gateway:
+    """Hermes' gateway as it starts: its object first, then its loop, then what the last process left, then it runs."""
+    _gateway_loop=None;_running=False
+    def loop(self):self._gateway_loop=SimpleNamespace(is_closed=lambda:False)
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    here=Gateway();monkeypatch.setitem(work.sys.modules,'gateway.run_api',SimpleNamespace(_ACTIVE_RUNNER=here));return here
+
+
+def test_work_is_carried_on_only_once_a_starting_gateway_takes_messages(runtime,home,on,hermes,monkeypatch,gateway):
+    """2026-12-25 and 26: ten workstreams were each refused ("The gateway's loop isn't running") and stayed interrupted."""
+    gateway.loop();gateway._running=True
+    assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None)
+    died(runtime,on,job);new_hermes(on,hermes,monkeypatch)
+    gateway._gateway_loop=None;gateway._running=False
+    for _ in ('no loop yet','a loop, still taking back the last process'):
+        work._sweep(home,on)
+        assert not submitted_to(hermes,WORKER) and not lines(on) and not on.outbox_rows('W1','continue')
+        assert on.get('W1').status=='running' and str(home) not in work._swept  # as it was, for the next look
+        gateway.loop()
+    gateway._running=True;work._sweep(home,on);work._sweep(home,on)
+    assert len(submitted_to(hermes,WORKER))==1 and on.get('W1').status=='running' and str(home) in work._swept
+
+
+def test_recovery_starts_nothing_before_the_gateway_takes_messages(on,hermes,home,monkeypatch,gateway):
+    looks=[];monkeypatch.setattr(work.work_broker,'server',lambda:hermes)  # its chats can be read all along
+    def slept(_):
+        looks.append('look')
+        assert len(looks)<9
+        if len(looks)==2:gateway.loop()
+        if len(looks)==4:gateway._running=True
+    monkeypatch.setattr(work,'time',SimpleNamespace(**{**vars(time),'sleep':slept}))
+    monkeypatch.setattr(work,'_sweep_once',lambda *a:looks.append('sweep') or True);monkeypatch.setattr(work,'_swept',set())
+    before=set(work.threading.enumerate());work.start_recovery(home)
+    for t in set(work.threading.enumerate())-before:t.join(5)
+    assert looks==['look']*4+['sweep']
+
+
+@pytest.mark.parametrize('here,takes',[
+    ('dashboard',True),('older',True),('no loop',False),('starting',False),('running',True),('its loop closed',False)])
+def test_when_a_gateway_takes_messages(monkeypatch,here,takes):
+    g={'dashboard':None,'older':SimpleNamespace()}.get(here,Gateway())
+    if here in ('starting','running','its loop closed'):g.loop();g._running=here!='starting'
+    if here=='its loop closed':g._gateway_loop=SimpleNamespace(is_closed=lambda:True)
+    monkeypatch.setitem(work.sys.modules,'gateway.run_api',SimpleNamespace(_ACTIVE_RUNNER=g))
+    assert work.work_broker.takes_messages() is takes
+
+
 def test_restart_now_is_noted_where_every_bot_reads_it(tmp_path,monkeypatch):
     s=work.work_store;root=tmp_path/'root';bot=root/'profiles'/'nahida';bot.mkdir(parents=True);monkeypatch.setattr(s,'host_root',lambda h:root)
     asked=lambda chat='c1',began=1.0:s.restart_asked(bot,chat,began)

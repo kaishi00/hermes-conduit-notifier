@@ -663,7 +663,9 @@ notes:
     looked (NousResearch/hermes-agent#156310) is known by its absence from the process registry's _running,
     _finished and pending_watchers and from the gateway runner's _live_process_watchers, and its workstream goes
     on with that said; without any of them it's never taken for lost. upstream/test_lost_notice.py runs the real
-    registry and watcher. work_decision asks the bot's
+    registry and watcher. After a restart, work is carried on once the gateway runner in gateway.run_api has its
+    _gateway_loop and is _running, since before that it refuses every message; a runner without them counts as
+    ready. upstream/test_restart_carry_on.py kills a real gateway and holds its start open. work_decision asks the bot's
     conduit_work_watch helper which workstreams should hear about a finding, with
     agent.auxiliary_client._resolve_task_provider_model and resolve_provider_client for a model picked from
     Hermes' providers; without them that model is reported as unavailable and nothing is passed on by itself.

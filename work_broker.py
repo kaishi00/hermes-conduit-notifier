@@ -128,6 +128,18 @@ def _gateway_runs_here() -> bool:
     return getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None) is not None
 
 
+def takes_messages() -> bool:
+    """Whether the gateway in this process has finished starting. Its session
+    authority is there well before: until its loop runs it refuses every
+    message, and then it first takes back the last process's jobs and turns.
+    True where no gateway runs here, or an older one doesn't say."""
+    gateway = getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None)
+    if gateway is None or not hasattr(gateway, "_gateway_loop"):
+        return True
+    loop = gateway._gateway_loop
+    return loop is not None and not loop.is_closed() and getattr(gateway, "_running", True) is not False
+
+
 def _session_model(opened: Any) -> dict:
     """The model a reopened session is on, from the authority's snapshot or
     a resume's ``info``, or a live TUI session's agent: {"model",

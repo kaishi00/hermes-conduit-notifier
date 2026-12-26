@@ -5103,7 +5103,11 @@ def _sweep(home: Path, store: work_store.Store, broker: Optional[work_broker.Bro
 
 
 def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broker.Broker]) -> bool:
-    """False when the session host can't be read yet (tried again later)."""
+    """False when the session host can't be read, or can't take a message, yet (tried again later)."""
+    if not work_broker.takes_messages():
+        # Nothing is settled on a gateway that's still starting: it would refuse both the message that carries the work
+        # on and the one that tells the Bot Chat it couldn't (ten workstreams, 2026-12-25 and 26).
+        return False
     try:
         broker = broker or work_broker.Broker(home)
         read_at = time.time()
@@ -5946,7 +5950,7 @@ def start_recovery(home: Optional[Path] = None) -> None:
         logger.debug("conduit_push: couldn't retire workstream turn markers at load", exc_info=True)
     def run() -> None:
         deadline = time.monotonic() + RECOVERY_WAIT_S
-        while work_broker.server() is None:
+        while work_broker.server() is None or not work_broker.takes_messages():
             if time.monotonic() > deadline:
                 return
             time.sleep(RECOVERY_POLL_S)
