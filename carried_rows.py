@@ -1,4 +1,4 @@
-"""The messages a compaction keeps are stored once, not again as history.
+"""The messages a compaction keeps are archived once, not at every compaction.
 
 A compaction in place archives the rows of the context it was given and
 stores what the engine returned as the chat's new context. A row the engine
@@ -13,12 +13,17 @@ page the chat opens on (Eric, 2026-12-26).
 
 ``install`` wraps Hermes' ``commit_compaction``, reached by name in
 ``agent.conversation_compression_archive`` as the commit does. When the
-engine marked nothing, the rows of its answer that carry a ``message_uid``
-are named as carried (``carried_messages``, Hermes' own way for kept rows
-that aren't the chat's end). Hermes checks each one inside the commit against
-the stored row with that uid: its text, tools and every field the model reads
-have to be the same, else the old row stays in the archive as history. So a
-row the engine changed, or one that was never stored, is left as it was.
+engine marked nothing, the rows of its answer whose message already has a copy
+in the archive are named as carried (``carried_messages``, Hermes' own way
+for kept rows that aren't the chat's end). Hermes checks each one inside the
+commit against the stored row with that uid: its text, tools and every field
+the model reads have to be the same, else the old row goes to the archive as
+history. So a row the engine changed, or one that was never stored, is left
+as it was.
+
+A message's first archived copy has to stay: Hermes places a message by the
+first of its copies that the chat shows. With none left, a message kept from
+before one that was summarized would show after it.
 
 Copies already stored stay; this only stops new ones.
 """
@@ -28,7 +33,10 @@ from __future__ import annotations
 import functools
 import importlib
 import logging
+import sqlite3
 import threading
+from contextlib import closing
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 try:
@@ -48,30 +56,47 @@ FUNCTION = "commit_compaction"
 _GUARD_FLAG = "__conduit_carried_rows__"
 # Every load's guard on duty (on_duty, notifier#1196).
 ON_DUTY = "conduit_push_carried_rows_guards"
+STATE_DB = "state.db"
+# The chat's live messages with a copy in the archive that Hermes gives the same place (display_identity).
+_ARCHIVED = """
+SELECT DISTINCT live.message_uid FROM messages AS live
+JOIN messages AS old ON old.session_id = live.session_id AND old.message_uid = live.message_uid
+    AND old.display_identity = live.display_identity AND old.active = 0 AND old.compacted = 1
+WHERE live.session_id = ? AND live.active = 1"""
 
 _lock = threading.Lock()
 # Hermes' archive module, its own commit, and this load's guard.
 _installed: Optional[tuple[Any, Callable[..., Any], Callable[..., Any]]] = None
 
 
-def carried(compacted: Any, options: dict[str, Any]) -> Optional[list]:
+def archived(db_path: Path, session_id: str) -> set[str]:
+    """The uids of the chat's live messages that the archive already has a copy of."""
+    with closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)) as conn:
+        return {row[0] for row in conn.execute(_ARCHIVED, (session_id,))}
+
+
+def carried(compacted: Any, options: dict[str, Any], in_archive: Callable[[], set[str]]) -> Optional[list]:
     """The rows to name as carried for this commit, or None to leave it as Hermes has it: its own compressor
-    marked the rows it kept (``tail_count``), or no row names a stored one."""
+    marked the rows it kept (``tail_count``), or no row of the answer has a copy in the archive."""
     if options.get("tail_count") or not isinstance(compacted, list):
+        return None
+    rows = [row for row in compacted
+            if isinstance(row, dict) and isinstance(row.get("message_uid"), str) and row["message_uid"]]
+    if not rows:
         return None
     named = list(options.get("carried_messages") or ())
     # A row named twice would be the same claim twice; the first one stands.
     held = {row.get("message_uid") for row in named if isinstance(row, dict)}
-    kept = [row for row in compacted
-            if isinstance(row, dict) and isinstance(row.get("message_uid"), str) and row["message_uid"]
-            and row["message_uid"] not in held]
+    copied = in_archive()
+    kept = [row for row in rows if row["message_uid"] in copied and row["message_uid"] not in held]
     return named + kept if kept else None
 
 
 def _guard(own: Callable[..., Any]) -> Callable[..., Any]:
     def commit(session_db: Any, persistence: Any, session_id: Any, compacted_messages: Any, **options: Any) -> Any:
         try:
-            rows = carried(compacted_messages, options)
+            rows = carried(compacted_messages, options, lambda: archived(
+                Path(persistence.scope.profile_dir) / STATE_DB, str(session_id)))
         except Exception:  # noqa: BLE001 - the compaction goes on as Hermes has it
             logger.debug("conduit_push: couldn't name the rows a compaction kept", exc_info=True)
             rows = None

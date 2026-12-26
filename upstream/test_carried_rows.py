@@ -1,7 +1,8 @@
 """A context engine's kept messages are stored once (carried_rows, Eric 2026-12-26).
 
 Runs Hermes' own compaction commit on a real store, with an engine's answer that marks no row as kept, as
-LCM-X's doesn't, three times over: what the chat shows stays the same, and the archive holds each message once.
+LCM-X's doesn't, several times over: what the chat shows stays the same, in the same order, and the archive
+holds each message once.
 """
 
 from __future__ import annotations
@@ -54,14 +55,16 @@ def _held(handle: Any) -> list[dict]:
         SID, ConversationRequest(include_row_ids=True))]
 
 
-def _compact(handle: Any, change: Any = None) -> None:
-    """One pass, as Hermes commits it: the engine drops the oldest message and returns the rest behind its summary."""
+def _compact(handle: Any, change: Any = None, drop: Any = None) -> None:
+    """One pass, as Hermes commits it: the engine drops a message, the oldest unless *drop* names another, and
+    returns the rest behind its summary."""
     from agent import conversation_compression_archive as archive
 
     held = _held(handle)
     # LCM-X returns some rows without the store's own marks (_row_id), so the uid alone has to do.
     kept = [{key: value for key, value in row.items() if not key.startswith("_")}
-            for row in held if row["content"] != SUMMARY][1:]
+            for row in held if row["content"] != SUMMARY]
+    kept = kept[1:] if drop is None else [row for row in kept if row["content"] != drop]
     if change is not None:
         change(kept)
     covered, unresolved = archive.held_archive_coverage(held)
@@ -98,10 +101,24 @@ def test_a_kept_message_is_not_archived_again(db, tmp_path) -> None:
     finally:
         module.uninstall()
     assert _shown(db) == before
-    # Kept by every pass: only live. Summarized by one: in the archive once.
-    assert _archived(tmp_path, "line 11") == 0
+    # In the archive once, whether every pass kept it or one summarized it.
+    assert _archived(tmp_path, "line 11") == 1
     assert _archived(tmp_path, "ask 0") == 1
     assert [row["content"] for row in _held(db)] == [SUMMARY, *(f"line {n}" for n in range(12))]
+
+
+def test_a_message_dropped_from_the_middle_keeps_its_place(db, tmp_path) -> None:
+    """LCM-X keeps the user's older ask and drops what came after it: the chat still reads in its order."""
+    module = _load()
+    before = _shown(db)
+    assert module.install()
+    try:
+        _compact(db, drop="line 3")
+        _compact(db, drop="line 7")
+    finally:
+        module.uninstall()
+    assert _shown(db) == before
+    assert _archived(tmp_path, "line 11") == 1
 
 
 def test_a_message_the_engine_changed_keeps_its_archived_copy(db, tmp_path) -> None:
@@ -112,11 +129,12 @@ def test_a_message_the_engine_changed_keeps_its_archived_copy(db, tmp_path) -> N
 
     assert module.install()
     try:
+        _compact(db)
         _compact(db, shorten)
     finally:
         module.uninstall()
-    assert _archived(tmp_path, "line 5") == 1
-    assert _archived(tmp_path, "line 6") == 0
+    assert _archived(tmp_path, "line 5") == 2
+    assert _archived(tmp_path, "line 6") == 1
 
 
 def test_hermes_stores_what_an_engine_keeps_once(db, tmp_path, known_failure: Any) -> None:
@@ -124,4 +142,4 @@ def test_hermes_stores_what_an_engine_keeps_once(db, tmp_path, known_failure: An
     for _ in range(3):
         _compact(db)
     copies = _archived(tmp_path, "line 11")
-    known_failure(copies == 0, "kept rows archived again", f"{copies} archived copies after 3 compactions")
+    known_failure(copies <= 1, "kept rows archived again", f"{copies} archived copies after 3 compactions")
