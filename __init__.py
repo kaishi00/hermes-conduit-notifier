@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
+from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, carried_rows, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_manage_tool, feed_tool, forks, guest_admissions, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
@@ -176,6 +176,10 @@ def register(ctx: Any) -> None:
         carried_display.start_repair([Path(get_hermes_home())])
     except Exception:  # noqa: BLE001 — new compactions are still put right
         logger.warning("conduit_push: carried rows' display repair didn't start", exc_info=True)
+    # What a context engine keeps through a compaction is stored once: each
+    # LCM-X compaction archived another copy of the whole chat, until a Bot
+    # Chat took 20 seconds to open (carried_rows).
+    carried_rows.install()
     # A summary that runs into compaction's deadline no longer puts the
     # chat's helper models on hold for ten minutes, and a helper on hold
     # isn't called missing (helper_holds).
@@ -1692,6 +1696,7 @@ def _unload() -> None:
     hidden_silence.uninstall()
     dictation_vocabulary.uninstall()
     carried_display.uninstall()
+    carried_rows.uninstall()
     helper_holds.uninstall()
     helper_routes.uninstall()
     cron_recovery_scope.uninstall()
