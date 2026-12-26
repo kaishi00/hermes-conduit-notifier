@@ -24,8 +24,8 @@ def _load() -> Any:
     return module
 
 
-def _announced(engine: Any) -> list[tuple[str, str]]:
-    """The status edges a client gets for one automatic compaction that commits."""
+def _announced(commit_status: str) -> list[tuple[str, str]]:
+    """The status edges a client gets for one automatic compaction of an engine that keeps the line back."""
     from agent import conversation_compression as compression
 
     if not hasattr(compression, "_announce_compression_start"):
@@ -35,33 +35,35 @@ def _announced(engine: Any) -> list[tuple[str, str]]:
     def callback(kind: str, text: Any) -> None:
         edges.append((compression.compaction_status_kind(kind, text), str(text)))
 
-    agent = SimpleNamespace(context_compressor=engine, session_id="chat", model="m", status_callback=callback,
+    agent = SimpleNamespace(context_compressor=SimpleNamespace(emit_automatic_compaction_status=False),
+                            session_id="chat", model="m", status_callback=callback,
                             _emit_status=lambda text: callback("lifecycle", text))
-    lifecycle = compression._announce_compression_start(
-        agent, message_count=3, approx_tokens=1000, focus_topic=None, force=False, deferred=False)
-    lifecycle.commit_status = "committed"
-    lifecycle.complete()
-    return edges
-
-
-def test_a_silent_engines_compaction_shows_and_ends() -> None:
-    from agent import conversation_compression as compression
-
-    silent = SimpleNamespace(emit_automatic_compaction_status=False)
-    assert _announced(silent) == []
     module = _load()
     assert module.install()
     try:
-        edges = _announced(silent)
+        lifecycle = compression._announce_compression_start(
+            agent, message_count=3, approx_tokens=1000, focus_topic=None, force=False, deferred=False)
+        lifecycle.commit_status = commit_status
+        lifecycle.complete()
+        lifecycle.complete()
     finally:
         module.uninstall()
+    return edges
+
+
+# "aborted" is also how a pass ends that left the chat as it was, as LCM-X's catching up on old messages does.
+@pytest.mark.parametrize("commit_status", ["committed", "aborted"])
+def test_a_silent_engines_compaction_shows_and_ends(commit_status: str) -> None:
+    from agent import conversation_compression as compression
+
+    edges = _announced(commit_status)
     assert [kind for kind, _ in edges] == ["compacting", "compacted"]
-    # Word for word Hermes' own line, which it keeps out of the messaging chats.
     assert edges[0][1] == str(compression.COMPACTION_STATUS)
 
 
-def test_messaging_chats_never_get_the_line() -> None:
-    from agent.conversation_compression import COMPACTION_STATUS
-    from gateway import run
+def test_messaging_chats_dont_get_the_lines() -> None:
+    from agent.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
+    from gateway.run import _prepare_gateway_status_message
 
-    assert run._TELEGRAM_NOISY_STATUS_RE.search(str(COMPACTION_STATUS))
+    for line in (COMPACTION_STATUS, COMPACTION_DONE_STATUS):
+        assert _prepare_gateway_status_message("telegram", "lifecycle", line) is None

@@ -7,11 +7,14 @@ and LCM-X does, counting its compactions as silent upkeep. But the reply waits
 for them: Herta's Bot Chat sat for up to three minutes at a time with nothing
 on screen, and looked stuck (Eric, 2026-12-26).
 
-``install`` wraps the function that asks the engine for the line, reached by
-name in ``agent.conversation_compression``, where a compaction that runs is
-announced. When the engine has nothing to say, Hermes' own line goes out, word
-for word: Hermes keeps that wording out of the messaging chats it answers
-(``_TELEGRAM_NOISY_STATUS_RE``). A line of the engine's own stands.
+``install`` wraps the function that announces a compaction, reached by name in
+``agent.conversation_compression``; every automatic one goes through it. When
+the engine kept the line back, Hermes' own goes out, word for word: Hermes
+leaves that wording out of the messaging chats it answers, unless the owner
+asked for it (``compression.progress_notices``). A line of the engine's own
+stands. The end is then always told too: Hermes says nothing when a pass left
+the chat as it was, which is how LCM-X's catching up on old messages ends, and
+"Compressing…" would stay until the model's first word.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ except ImportError:  # this file loaded on its own, by path (tests, the upstream
 logger = logging.getLogger(__name__)
 
 COMPRESSION = "agent.conversation_compression"
-FUNCTION = "automatic_compaction_status_message"
+FUNCTION = "_announce_compression_start"
 _GUARD_FLAG = "__conduit_compacting_shown__"
 # Every load's guard on duty (on_duty, notifier#1196).
 ON_DUTY = "conduit_push_compacting_shown_guards"
@@ -45,14 +48,22 @@ _lock = threading.Lock()
 _installed: Optional[tuple[Any, Callable[..., Any], Callable[..., Any]]] = None
 
 
-def _guard(own: Callable[..., Any]) -> Callable[..., Any]:
-    def status(*args: Any, **context: Any) -> Any:
-        # The default is Hermes' own object: its type marks it as progress (CompactionProgressText).
-        return own(*args, **context) or context.get("default_message")
+def _guard(own: Callable[..., Any], compression: Any) -> Callable[..., Any]:
+    def announce(agent: Any, *args: Any, **options: Any) -> Any:
+        lifecycle = own(agent, *args, **options)
+        try:
+            if not lifecycle.status_emitted:
+                # Hermes' own object: its type marks it as progress (CompactionProgressText).
+                agent._emit_status(compression.COMPACTION_STATUS)
+                lifecycle.status_emitted = True
+                lifecycle.complete = functools.partial(lifecycle.complete, force_terminal=True)
+        except Exception:  # noqa: BLE001 - the compaction goes on, unseen as before
+            logger.warning("conduit_push: couldn't show that a chat compacts", exc_info=True)
+        return lifecycle
 
-    functools.update_wrapper(status, own)
-    setattr(status, _GUARD_FLAG, True)
-    return status
+    functools.update_wrapper(announce, own)
+    setattr(announce, _GUARD_FLAG, True)
+    return announce
 
 
 def install() -> bool:
@@ -65,7 +76,7 @@ def install() -> bool:
         try:
             compression = importlib.import_module(COMPRESSION)
         except Exception:  # noqa: BLE001 - not in Hermes' process (tests, the relay), or an older Hermes
-            logger.debug("conduit_push: no Hermes compaction status to guard", exc_info=True)
+            logger.debug("conduit_push: no Hermes compaction to announce", exc_info=True)
             return False
         own = getattr(compression, FUNCTION, None)
         # A guard an earlier load of the plugin left behind wraps Hermes' own.
@@ -74,7 +85,7 @@ def install() -> bool:
         if not callable(own):
             logger.info("conduit_push: this Hermes has no %s, so a silent engine's compactions don't show", FUNCTION)
             return False
-        guard = _guard(own)
+        guard = _guard(own, compression)
         on_duty.put_on(ON_DUTY, compression, FUNCTION, guard)
         _installed = (compression, own, guard)
         return True
