@@ -172,7 +172,8 @@ def test_a_wait_is_one_wherever_the_marker_stands(runtime,on,hermes,said):
 @pytest.mark.parametrize('said',['I answer [SILENT] when nothing changed.','I end with [SILENT]','`[SILENT]`\nis the marker.'])
 def test_a_sentence_about_it_is_still_a_report(runtime,on,hermes,said):
     assign(on,hermes);launch(runtime,NAMES[0],61);end(runtime,said,None)
-    assert snapshot(on)['state']=='blocked' and on.get('W1').last_result==said
+    line,=alerts(on)  # heard as a report, not kept as a silent wait
+    assert snapshot(on)['state']=='waiting' and on.get('W1').last_result==said and 'reports, and goes on by itself' in line
 
 
 def test_it_makes_no_wait_of_nothing(runtime,on,hermes):

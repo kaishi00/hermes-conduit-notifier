@@ -134,6 +134,7 @@ def interrupted(store,w):
     with store._db() as con:
         a=rt.get(con,w.ref)
         if not a or not rt.current(con,a) or a['state'] not in ('working','waiting','recovering'):return False
-        if not con.execute("SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND (tool='execute_code' OR tool_call_id LIKE 'cell-child:%')",(w.ref,)).fetchone():return False
+        # Only its last turn can have been cut off in a cell; what an earlier one left unwritten was over with that turn.
+        if not con.execute("SELECT 1 FROM steps WHERE ref=? AND ended_at=0 AND started_at>=? AND (tool='execute_code' OR tool_call_id LIKE 'cell-child:%')",(w.ref,w.turn_at)).fetchone():return False
         rt.save(con,a,'blocked','cell-result-missing')
         return True

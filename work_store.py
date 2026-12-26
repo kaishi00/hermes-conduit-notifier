@@ -377,8 +377,30 @@ CALL_VIA = ("phone", "watch")
 _FROM_CALL = "COALESCE(json_extract(requested_by, '$.by'), '') IN ('phone', 'watch')"
 # A workstream at work, a call's job's too: closed or not, its session is still at it.
 _AT_WORK = "kind = 'workstream' AND status IN ('starting', 'running', 'needs_you')"
-# A workstream holding one of its bot's running slots (a call's job holds none).
-_RUNNING = f"{_AT_WORK} AND NOT ({_FROM_CALL})"
+# One whose turn is over, whatever its card says, with a job of its own nobody has accounted for: that job's end starts it
+# again without asking, so it keeps its slot (Eric, 2026-12-26). Records that can't be read count as such a job, so a
+# damaged or older one never shows a slot free that isn't. Read from the records alone: the apps' process has no jobs.
+_GOES_ON = ("kind = 'workstream' AND closed_at = 0 AND status IN ('waiting', 'ready', 'done', 'failed', 'interrupted') "
+            "AND COALESCE((SELECT CASE WHEN NOT json_valid(m.value) THEN work.status != 'done' "
+            "WHEN COALESCE(json_extract(m.value, '$.state'), '') IN ('stopped', 'resolved') THEN 0 "
+            "WHEN COALESCE(json_type(m.value, '$.jobs'), '') != 'object' THEN work.status != 'done' "
+            "WHEN json_extract(m.value, '$.uncertain') THEN 1 "
+            "ELSE EXISTS (SELECT 1 FROM json_each(m.value, '$.jobs') j WHERE CASE WHEN j.type != 'object' THEN 1 "
+            "ELSE NOT (COALESCE(json_extract(j.value, '$.seen'), 0) OR COALESCE(json_extract(j.value, '$.refused'), 0)) END) END "
+            "FROM meta m WHERE m.key = 'assignment:v1:' || work.ref), status = 'waiting')")
+# A workstream holding one of its bot's running slots (a call's job holds none). What a start is refused by and what the
+# apps show are both this.
+_HOLDS = f"(({_AT_WORK}) OR ({_GOES_ON})) AND NOT ({_FROM_CALL})"
+
+
+def _room(con: sqlite3.Connection, limit: int, ref: str = "", *, back: bool = False, nudge: bool = False) -> bool:
+    """Whether a new workstream, or ``ref``, may run now. One that holds a slot already goes on in it, also when the bot
+    is over its limit, but not for a ``nudge``: what another workstream tells it can wait. ``back``: a restart cut it off,
+    so it had a slot; others that merely go on by themselves don't keep it out, since nothing new started meanwhile."""
+    held = f"{_AT_WORK} AND NOT ({_FROM_CALL})" if back else _HOLDS
+    if con.execute(f"SELECT COUNT(*) FROM work WHERE {held} AND ref != ?", (ref,)).fetchone()[0] < limit:
+        return True
+    return bool(ref and not nudge and con.execute(f"SELECT 1 FROM work WHERE ref = ? AND {_HOLDS}", (ref,)).fetchone())
 
 
 @dataclass
@@ -981,8 +1003,7 @@ class Store:
                 if kept is not None:
                     return _work(kept)
             if running_limit is not None:
-                running = con.execute(f"SELECT COUNT(*) AS n FROM work WHERE {_RUNNING}").fetchone()["n"]
-                if running >= running_limit:
+                if not _room(con, running_limit):
                     return None
             counter = f"next_{letter}"
             row = con.execute("SELECT value FROM meta WHERE key = ?", (counter,)).fetchone()
@@ -1167,18 +1188,51 @@ class Store:
         if not self.path.is_file():
             return 0
         with self._db(write=False) as con:
-            row = con.execute(f"SELECT COUNT(*) AS n FROM work WHERE {_AT_WORK if calls else _RUNNING}").fetchone()
+            row = con.execute(f"SELECT COUNT(*) AS n FROM work WHERE {_AT_WORK if calls else _HOLDS}").fetchone()
         return int(row["n"])
 
-    def reopen(self, ref: str, *, running_limit: int, if_open: bool = False) -> bool:
+    def slots(self) -> dict[str, str]:
+        """The workstreams that hold a slot, and what each does in it: working, waiting (it goes on by itself: a job, an
+        answer or its agents), needs_you, or unclear, when its records can't tell."""
+        out: dict[str, str] = {}
+        if not self.path.is_file():
+            return out
+        with self._db(write=False) as con:
+            for ref, status, kept, held in con.execute(
+                    "SELECT ref, status, (SELECT value FROM meta WHERE key = 'assignment:v1:' || work.ref), "
+                    f"(SELECT value FROM meta WHERE key = 'held:' || work.ref) FROM work WHERE {_HOLDS} ORDER BY created_at"):
+                try:
+                    assignment = json.loads(kept) if kept else {}
+                    state = assignment.get("state") or ""
+                    jobs = any(not (job.get("seen") or job.get("refused")) for job in (assignment.get("jobs") or {}).values())
+                except (ValueError, AttributeError):
+                    state, jobs = "", False
+                if status == "needs_you":
+                    out[ref] = "needs_you"
+                elif status in ("starting", "running"):
+                    # ``held``: its turn ended and it waits for its agents or a job (work_tool._keep_held).
+                    out[ref] = "waiting" if state in ("waiting", "recovering") or held else "working"
+                else:
+                    out[ref] = "waiting" if jobs else "unclear"
+        return out
+
+    def capacity(self, slots: Optional[dict[str, str]] = None) -> dict[str, int]:
+        """How much more this bot can take, by the count a start is refused by: ``free`` is how many it could start now.
+        ``working``, ``waiting``, ``needs_you`` and ``unclear`` add up to ``held``. ``slots``: those just read."""
+        limit = self.max_running()
+        doing = list((self.slots() if slots is None else slots).values())
+        return {"limit": limit, "held": len(doing), "free": max(0, limit - len(doing)),
+                **{one: doing.count(one) for one in ("working", "waiting", "needs_you", "unclear")}}
+
+    def reopen(self, ref: str, *, running_limit: int, if_open: bool = False, back: bool = False, nudge: bool = False) -> bool:
         """An idle workstream back to running, if the bot has a slot for it,
         counted in the same transaction (as ``add`` does). ``if_open``: not
-        one that's been closed (a send reopens it; recovery doesn't)."""
+        one that's been closed (a send reopens it; recovery doesn't).
+        ``back`` and ``nudge``: as in ``_room``."""
         with self._db() as con:
             # A call's job holds no slot, so the limit never keeps it waiting.
             mine = con.execute(f"SELECT {_FROM_CALL} FROM work WHERE ref = ?", (ref,)).fetchone()
-            running = con.execute(f"SELECT COUNT(*) FROM work WHERE {_RUNNING} AND ref != ?", (ref,)).fetchone()[0]
-            if running >= running_limit and not (mine and mine[0]):
+            if not (mine and mine[0]) and not _room(con, running_limit, ref, back=back, nudge=nudge):
                 return False
             changed = con.execute("UPDATE work SET status = 'running', closed_at = 0, resolved_by = '', error = '', "
                                   "updated_at = ? "
@@ -1420,7 +1474,7 @@ class Store:
                     if (not assignment or assignment['state'] not in ('working','waiting','recovering')
                             or work_runtime.current(con,assignment)!=owner or not ask or not edge
                             or edge[0]!=work_passive.edge(_work(ask),owner)
-                            or assignment['scope']!=work_runtime.token(owner.goal,owner.title,owner.cwd,owner.repo)):
+                            or not work_runtime.same_task(self.home,assignment,owner)):
                         return False
                 from . import work_worker_ask
                 if (owner.error or owner.progress.get('ready') or owner.progress.get('screen')

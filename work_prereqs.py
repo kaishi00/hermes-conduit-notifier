@@ -80,7 +80,7 @@ def defer(home,kwargs):
             a=rt.get(con,w.ref)
             if (not a or not a.get('exit_only') or a['state'] not in ('waiting','recovering') or a['intent']
                     or time.time()>=a['until'] or rt.current(con,a)!=w or w.error or w.progress.get('ready') or w.progress.get('screen')
-                    or a.get('uncertain') or a['scope']!=rt.token(w.goal,w.title,w.cwd,w.repo)
+                    or a.get('uncertain') or not rt.same_task(home,a,w)
                     or a['frontier']!=rt.frontier(con,w) or rt.pending_asks(con,a)
                     or rt.held(con,w)):return False
             selected=choose(home,a,route,ids)

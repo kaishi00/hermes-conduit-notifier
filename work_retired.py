@@ -34,7 +34,7 @@ def cancellation(db,con,a,name,entry,until):
 def proof(home,con,a,w,began):
     if (not w or w.status not in ('running','interrupted') or w.session_id!=a['session'] or w.closed_at or w.reopened_at or a['state'] not in ('working','blocked')
             or w.coordinator!=a['chat'] or began>=a['until'] or a.get('uncertain')
-            or rt.token(w.goal,w.title,w.cwd,w.repo)!=a['scope']):return {}
+            or not rt.same_task(home,a,w)):return {}
     sid=a['session']
     send=con.execute("""SELECT o.* FROM outbox o JOIN events e ON e.ref=o.ref AND e.source='outbox:'||o.id
           WHERE o.ref=? AND o.kind='send' AND o.target=? AND o.own=0 AND (e.who='coordinator' OR e.who GLOB 'W[0-9]*') AND e.kind='sent'
@@ -79,7 +79,7 @@ def reconcile(home,con,a,w,began):
     reg=rt.registry()
     if (not reg or not w or w.session_id!=a['session'] or w.status not in ('running','interrupted') or w.closed_at or w.reopened_at or began>=a['until'] or a.get('uncertain')
             or a['state'] not in ('working','blocked') or w.coordinator!=a['chat']
-            or rt.token(w.goal,w.title,w.cwd,w.repo)!=a['scope'] or not any(not e['seen'] for e in a['jobs'].values())):return
+            or not rt.same_task(home,a,w) or not any(not e['seen'] for e in a['jobs'].values())):return
     try:matches=proof(home,con,a,w,began)
     except (ValueError,AttributeError,IndexError,TypeError,KeyError,sqlite3.Error):matches={}
     for name,entry in a['jobs'].items():

@@ -313,7 +313,7 @@ def answer_route(store,e):
         current=work_store._work(con.execute('SELECT * FROM work WHERE ref=?',(w.ref,)).fetchone())
         current_ask=work_store._work(con.execute('SELECT * FROM work WHERE ref=?',(ask.ref,)).fetchone())
         if (current != w or current_ask != ask or not enabled(store.home)
-                or con.execute(f'SELECT COUNT(*) FROM work WHERE {work_store._RUNNING}').fetchone()[0] >= store.max_running()):
+                or not work_store._room(con,store.max_running(),w.ref)):
             return 'judgment'
         if not con.execute("INSERT OR IGNORE INTO events(ref,kind,who,source,at,key) "
                            "VALUES (?,'dependency_ready','plugin',?,?,?)",

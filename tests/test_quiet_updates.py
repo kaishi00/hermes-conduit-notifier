@@ -32,8 +32,9 @@ def test_what_needs_the_coordinator_still_reaches_it(runtime,on,home,hermes,woke
     if case=='job-lost':
         assert call('work_progress',{'assignment':'waiting'},WORKER)['ok'];runtime.jobs.clear()
     end(runtime,SAID,{'no-wait-said':None,'job-lost':None,'blocked':'blocked','ready':None}.get(case,'waiting'),failed=case=='failed-turn')
-    assert rt.state(on,'W1')==('needs_input' if case=='ready' else 'blocked')
+    assert rt.state(on,'W1')=={'ready':'needs_input','no-wait-said':'waiting'}.get(case,'blocked')
     assert [sid for sid,_ in woken]==[BOT_CHAT]
+    if case=='no-wait-said':assert SAID in woken[0][1] and 'needs judgment' not in woken[0][1]
 
 
 @pytest.mark.parametrize('case',['own','waits-on-user','asked-by-coordinator'])
