@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.345.0 (2026-12-26)
+
+### New and improved
+
+- Guests can make Live calls with a bot you share, once you turn them on for it. Calls run on your own OpenAI API key, which
+  never leaves your Hermes, and end when you take back access. Each guest's call time and highest voice cost show in Guests.
+
 ## 0.344.0 (2026-12-26)
 
 ### New and improved
