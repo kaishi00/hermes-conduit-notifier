@@ -477,7 +477,8 @@ def _state(proposal: dict, home: Path, now: float) -> tuple[str, str]:
         undone = phone.change_outcome(proposal["undo_id"])
         if undone is None and (proposal["undo_at"] or 0) >= now - STALE_S:
             return "removing", ""  # on its way to the phone store
-        if undone is not None and undone["state"] in ("pending", "applied") and not _undo_stalled(proposal, undone, now):
+        if undone is not None and undone["state"] in ("pending", "applied") \
+                and not _undo_stalled(proposal, undone, now):
             return ("removing" if undone["state"] == "pending" else "removed"), ""
     note = LOST_NOTE if outcome["state"] == "lost" else outcome["note"] or ""
     return _OUTCOMES.get(outcome["state"], "adding"), note if outcome["state"] in ("edited", "failed", "lost") else ""
