@@ -1120,3 +1120,32 @@ def test_every_offer_of_a_suggestion_has_an_id_no_earlier_one_had(live, handset,
         at += 2000
         control.add_proposal(live.store, kept["id"], live.home, now=at)  # the first phone again: the offer goes
     assert ids == sorted(set(ids)) and all(one % proposals.OFFER_IDS == kept["id"] for one in ids)
+
+
+def test_an_add_tapped_at_the_last_minute_has_its_fifteen_minutes(live, handset, monkeypatch):
+    follow_up_turn(live)
+    suggest(live, {"action": "add_reminder", "title": "Call the bank", "due": TOMORROW.isoformat()})
+    deliver(live)
+    [kept] = live.store.proposals()
+    tapped = kept["expires_at"] - 60
+    entry = control.add_proposal(live.store, kept["id"], live.home, now=tapped)
+    proposals.settle(live.store, live.home, tapped + 300)
+    assert shown(live, kept["id"], tapped + 300, monkeypatch)["state"] == "adding"
+    assert states(handset) == {entry["change_id"]: "waiting"}  # the tap's own phone, seconds away, still gets it
+    proposals.settle(live.store, live.home, tapped + proposals.UNCLAIMED_S)
+    assert handset.waiting() == [] and states(handset) == {entry["change_id"]: "dismissed"}
+    assert shown(live, kept["id"], tapped + proposals.UNCLAIMED_S, monkeypatch)["state"] == "expired"
+
+
+def test_a_stalled_undo_keeps_what_the_phone_changed(live, handset, monkeypatch):
+    kept, entry = added(live, handset)
+    handset.answer(entry["change_id"], "edited", item_id="e_nopa", note="Moved to 20:00")
+    handset.share(events=[_event("e_nopa", title="Dinner at Nopa", start=TOMORROW.isoformat(),
+                                 end=(TOMORROW + timedelta(hours=2)).isoformat())])
+    now = datetime.now(timezone.utc).timestamp()
+    undone = control.undo_proposal(live.store, kept["id"], live.home, now=now)
+    assert undone["state"] == "removing" and "note" not in undone
+    card = shown(live, kept["id"], now + 1800, monkeypatch)
+    assert (card["state"], card["note"]) == ("changed", "Moved to 20:00")
+    assert card["line"].endswith(proposals.UNDO_UNCLAIMED)
+    assert control.undo_proposal(live.store, kept["id"], live.home, now=now + 1800)["state"] == "removing"

@@ -427,17 +427,18 @@ def entry(proposal: dict, home: Path, now: float) -> dict[str, Any]:
     Undo), with the change's id once it's asked for, which the app that
     tapped Add applies without the phone's own card. "waiting" again for a
     change no phone came for, its line saying so and what Add does now;
-    "added" again, the same way, for an Undo no phone came for."""
+    "added" or "changed" again, the same way, for an Undo no phone came for."""
     state, note = _state(proposal, home, now)
     answer: dict[str, Any] = {"id": proposal["id"], "kind": proposal["kind"], "line": proposal["line"],
                               "state": state, "expires_at": proposal["expires_at"]}
     if state == WAITING and note:
         shown = proposal["offer"] or proposal
         answer["id"], answer["line"] = shown["id"], f"{shown['line']}. {note}"
-    elif note in (UNDO_UNCLAIMED, UNDO_QUIET):
-        answer["line"] = f"{proposal['line']}. {note}"
     elif note:
         answer["note"] = note
+    waits = _undo_waits(proposal, home, now) if state in ("added", "changed") else ""
+    if waits:
+        answer["line"] = f"{proposal['line']}. {waits}"
     for key in ("change_id", "undo_id"):
         if proposal[key]:
             answer[key] = proposal[key]
@@ -476,10 +477,7 @@ def _state(proposal: dict, home: Path, now: float) -> tuple[str, str]:
         undone = phone.change_outcome(proposal["undo_id"])
         if undone is None and (proposal["undo_at"] or 0) >= now - STALE_S:
             return "removing", ""  # on its way to the phone store
-        waits = _undo_waits(proposal, undone, now) if undone is not None else ""
-        if waits:
-            return _OUTCOMES[outcome["state"]], waits
-        if undone is not None and undone["state"] in ("pending", "applied"):
+        if undone is not None and undone["state"] in ("pending", "applied") and not _undo_stalled(proposal, undone, now):
             return ("removing" if undone["state"] == "pending" else "removed"), ""
     note = LOST_NOTE if outcome["state"] == "lost" else outcome["note"] or ""
     return _OUTCOMES.get(outcome["state"], "adding"), note if outcome["state"] in ("edited", "failed", "lost") else ""
@@ -493,7 +491,14 @@ def _unclaimed(proposal: dict, outcome: dict, now: float) -> bool:
         and (proposal["decided_at"] or 0) <= now - UNCLAIMED_S
 
 
-def _undo_waits(proposal: dict, undone: dict, now: float) -> str:
+def _undo_waits(proposal: dict, home: Path, now: float) -> str:
+    """What an added suggestion's card says about its Undo (_undo_stalled)."""
+    phone = _phone(proposal["profile"], home) if proposal["undo_id"] else None
+    undone = phone.change_outcome(proposal["undo_id"]) if phone is not None else None
+    return _undo_stalled(proposal, undone, now) if undone is not None else ""
+
+
+def _undo_stalled(proposal: dict, undone: dict, now: float) -> str:
     """What the card says when Undo's delete still waits for its phone and
     can be asked for again: the phone never came for it (UNCLAIMED_S), or got
     it and went quiet (QUIET_S). "" otherwise."""
@@ -526,6 +531,7 @@ def finish(pulse_store: store.PulseStore, proposal: dict, home: Path, now: float
         return proposal
     if outcome["state"] == "dismissed":
         return _taken_back(pulse_store, proposal, outcome["note"], now)
+    # Not before its phone had UNCLAIMED_S to come, for an Add tapped in the last minutes.
     if proposal["expires_at"] <= now and _unclaimed(proposal, outcome, now) \
             and phone.withdraw_change(proposal["change_id"], EXPIRED_NOTE):
         return _taken_back(pulse_store, proposal, EXPIRED_NOTE, now)
@@ -742,7 +748,7 @@ def undo(pulse_store: store.PulseStore, proposal_id: Any, home: Path, now: float
     undo_id = proposal["undo_id"]
     if undo_id:
         undone = phone.change_outcome(undo_id)
-        if undone is not None and _undo_waits(proposal, undone, now):
+        if undone is not None and _undo_stalled(proposal, undone, now):
             return _undo_again(pulse_store, proposal, phone, outcome["item_id"], home, now)
         if (undone is None and (proposal["undo_at"] or 0) >= now - STALE_S) \
                 or (undone is not None and undone["state"] in ("pending", "applied")):
