@@ -132,16 +132,8 @@ def _start_watching() -> None:
 
 
 def push_level(feed: Dict[str, Any], severity: str) -> Optional[str]:
-    """How a feed's new report reaches the phone: None for no push (a muted
-    or Off feed, and Badge only, where the Inbox's count says it), else the
-    interruption level. A critical report notifies on a Badge only feed too."""
-    if feed.get("muted") or feed.get("push") == "off":
-        return None
-    if feed.get("push") == "time-sensitive":
-        return "time-sensitive"
-    if feed.get("push") == "notify" or severity == "critical":
-        return "active"
-    return None
+    """How a feed's new report reaches the phone (feed_push)."""
+    return core._plugin_package_module("feed_push").push_level(feed, severity)
 
 
 def on_report(profile: str, result: Dict[str, Any]) -> None:
@@ -149,8 +141,7 @@ def on_report(profile: str, result: Dict[str, Any]) -> None:
     profile's pairings, when the feed's setting sends one. Never raises
     into the listener."""
     feed, report = result["feed"], result["report"]
-    level = push_level(feed, report["severity"])
-    if level is None:
+    if push_level(feed, report["severity"]) is None:
         return
     try:
         with core._profile_scope(profile):
@@ -158,13 +149,8 @@ def on_report(profile: str, result: Dict[str, Any]) -> None:
             if not client.load_state():
                 return
             events = sys.modules[f"{client.__package__}.events"]
-            event = events.push_event(
-                "feed.report", identifier=events.event_id("feed-report", feed["id"], result["id"]),
-                profile=profile, profile_name=self_update._bot_name(client), title=feed["name"],
-                body=report["title"], title_label="feed.report", level=level,
-                feed={"id": feed["id"], "report": result["id"], "name": feed["name"],
-                      "severity": report["severity"]})
-            client.enqueue(event)
+            client.enqueue(core._plugin_package_module("feed_push").event(
+                events, feed, result["id"], report, profile=profile, profile_name=self_update._bot_name(client)))
     except Exception as exc:  # noqa: BLE001 — the report is filed; the Inbox shows it either way
         logger.warning("conduit_push: couldn't send a feed report's push (%s)", type(exc).__name__)
 

@@ -144,6 +144,12 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  Inbox feed changes: >-
+    approval.prompt.request_elicitation_consent (tools.approval_prompt on Hermes 0.22) feeds
+    feed_manage_tool._confirmed: the yes conduit_feed_manage waits for before it makes or changes an Inbox feed,
+    asked even with approvals off. Renamed or gone, every change is refused with a pointer to Conduit's Inbox, and
+    nothing is changed; filing a report in a feed the user allowed needs no prompt and goes on. If it stopped
+    asking and answered "accept" by itself, feeds would change without a yes: upstream/test_feed_manage.py holds that.
   guest approval ownership: >-
     When run.started has not bound a guest run, the plugin holds owner notifications. It uses
     approval.gate.get_pending_gateway_approval to pin and recheck the request before releasing a
@@ -1165,6 +1171,8 @@ imports:
     optional: ["get_pending_gateway_approval", "list_gateway_approvals"]
   approval.human_wait:
     optional: ["activity_heartbeat", "human_wait_window"]
+  approval.prompt:
+    optional: ["request_elicitation_consent"]
   bots.live_delivery:
     optional: ["*"]
   cron:
@@ -1317,6 +1325,8 @@ imports:
     optional: ["_get_approval_timeout"]
   tools.approval_context:
     optional: ["_get_approval_timeout"]
+  tools.approval_prompt:
+    optional: ["request_elicitation_consent"]
   tools.bot_desktop:
     optional: ["placement", "runtime"]
   tools.bot_live_delivery:
@@ -1396,6 +1406,7 @@ module_paths:
   - approval/context
   - approval/gate
   - approval/human_wait
+  - approval/prompt
   - bots/live_delivery
   - cron
   - cron/executions
@@ -1467,6 +1478,7 @@ module_paths:
   - tools
   - tools/approval
   - tools/approval_context
+  - tools/approval_prompt
   - tools/bot_desktop
   - tools/bot_live_delivery
   - tools/calls
@@ -1496,9 +1508,12 @@ module_paths:
 # The plugin's routes under /api/plugins/conduit_push/, from dashboard/.
 routes:
   - GET /artifacts
+  - POST /artifacts/files/check
+  - POST /artifacts/files/delete
   - DELETE /artifacts/pins
   - GET /artifacts/pins
   - POST /artifacts/pins
+  - POST /artifacts/removed
   - GET /boards/card-state
   - POST /boards/card-state
   - GET /boards/checklists

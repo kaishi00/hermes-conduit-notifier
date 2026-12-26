@@ -1353,3 +1353,100 @@ def test_hosted_uppercase_repository_folder_and_ssh_duplicate_sidecars_are_refus
     (tree / "docs" / "conduit-phone.sqlite3-shm").write_text("shm-bytes\n")
     copied = ssh(tree).duplicate(str(tree.resolve()), str((tree / "docs").resolve()))["entry"]
     assert sorted(os.listdir(copied["path"])) == ["guide.md"]
+
+
+# --- A link is the link (Hermes' resolver answers its target) ----------------------
+
+
+def _as_hermes_reads(tree):
+    return wf.LocalWorkspace(lambda raw: os.path.realpath(os.path.expanduser(raw)))
+
+
+def test_deleting_moving_and_duplicating_a_link_leave_its_file_alone(tree):
+    folder, root = _as_hermes_reads(tree), str(tree)
+    kept = (tree / "notes.txt").read_text()
+    for name in ("gone.txt", "moved.txt", "copied.txt"):
+        (tree / name).symlink_to(tree / "notes.txt")
+    folder.delete(root, str(tree / "gone.txt"))
+    folder.move(root, str(tree / "moved.txt"), str(tree / "docs"), "moved.txt")
+    folder.duplicate(root, str(tree / "copied.txt"))
+    assert not (tree / "gone.txt").is_symlink() and not (tree / "moved.txt").is_symlink()
+    assert (tree / "docs" / "moved.txt").is_symlink() and (tree / "copied copy.txt").is_symlink()
+    assert (tree / "notes.txt").read_text() == kept and not (tree / "notes.txt").is_symlink()
+    # A plain file goes as before.
+    folder.delete(root, str(tree / "notes.txt"))
+    assert not (tree / "notes.txt").exists()
+
+
+def test_a_path_hermes_reads_as_another_file_deletes_nothing(tree):
+    folder = wf.LocalWorkspace(lambda raw: str(tree / "notes.txt") if raw.startswith("/box/") else raw)
+    with pytest.raises(wf.WorkspaceError) as exc:
+        folder.delete(str(tree), "/box/other.txt")
+    assert exc.value.status == 409 and (tree / "notes.txt").exists()
+
+
+# --- Artifacts: Delete from Host on an SSH machine --------------------------------
+
+
+def _agreed(checked):
+    return [{"id": file["id"], "version": file["version"]} for file in checked if "version" in file]
+
+
+@pytest.mark.parametrize("shell", [_LocalShell, _BsdShell])
+def test_ssh_checks_and_deletes_artifacts_as_this_host_does(tree, shell):
+    remote, real = wf.SshWorkspace(shell(tree)), tree.resolve()
+    odd = tree / "it's $(a) \"b\" \t c.txt"
+    odd.write_text("12345")
+    (tree / "link.txt").symlink_to(tree / "notes.txt")
+    (tree / "dangling.txt").symlink_to(tree / "nowhere")
+    (tree / wf.SAVED_COPIES_DIR).mkdir()
+    (tree / wf.SAVED_COPIES_DIR / "a.txt").write_text("copy")
+    ids = [str(tree / name) for name in (odd.name, "link.txt", "dangling.txt", "docs", ".env", "gone.txt",
+                                         f"{wf.SAVED_COPIES_DIR}/a.txt", "nofolder/x.txt")] + ["relative.txt"]
+    checked = remote.check_artifacts(ids)["files"]
+    assert [file["id"] for file in checked] == ids
+    assert [file.get("refused") for file in checked] == [None, None, None, "not_file", "protected", "gone",
+                                                         "saved_copy", "gone", "failed"]
+    assert checked[0]["path"] == str(real / odd.name) and checked[0]["size"] == 5 and checked[0]["link"] is False
+    assert checked[1]["path"] == str(real / "link.txt") and checked[1]["link"] is True
+    done = remote.delete_artifacts(_agreed(checked))["results"]
+    assert [result["status"] for result in done] == ["deleted"] * 3
+    assert not odd.exists() and not (tree / "link.txt").is_symlink() and (tree / "notes.txt").exists()
+    assert (tree / ".env").exists() and (tree / "docs").is_dir() and (tree / wf.SAVED_COPIES_DIR / "a.txt").exists()
+
+
+def test_ssh_keeps_a_file_replaced_before_or_during_the_delete(tree):
+    remote = ssh(tree)
+    first, second = tree / "a.txt", tree / "b.txt"
+    first.write_text("one")
+    second.write_text("two")
+    agreed = _agreed(remote.check_artifacts([str(first), str(second)])["files"])
+    (tree / "new").write_text("one")
+    os.replace(tree / "new", first)
+    execute = remote._fs._execute
+
+    def racing(command, **kwargs):
+        if "rm -f" in command:
+            (tree / "new").write_text("two")
+            os.replace(tree / "new", second)
+        return execute(command, **kwargs)
+
+    remote._fs._execute = racing
+    assert [result["status"] for result in remote.delete_artifacts(agreed)["results"]] == ["changed", "changed"]
+    assert first.exists() and second.exists()
+
+
+def test_an_ssh_machine_that_never_answers_leaves_the_result_unknown(tree):
+    remote = ssh(tree)
+    (tree / "a.txt").write_text("one")
+    agreed = _agreed(remote.check_artifacts([str(tree / "a.txt")])["files"])
+    execute = remote._fs._execute
+
+    def lost(command, **kwargs):
+        answer = execute(command, **kwargs)
+        if "rm -f" in command:
+            raise TimeoutError
+        return answer
+
+    remote._fs._execute = lost
+    assert remote.delete_artifacts(agreed)["results"] == [{"id": str(tree / "a.txt"), "status": "unknown"}]

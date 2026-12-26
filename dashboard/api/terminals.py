@@ -299,10 +299,6 @@ async def terminal_socket(ws: WebSocket) -> None:
         await ws.send_json({"type": "hello", "terminal": terminal.row(), "start": start, "end": end})
         if missed:
             await ws.send_json({"type": "output", "b64": base64.b64encode(missed).decode("ascii"), "end": end})
-        if terminal.exit_code is not None:
-            await ws.send_json({"type": "exit", "code": terminal.exit_code, "end": end})
-            await refuse(1000, "Ended")
-            return
 
         async def send() -> None:
             while True:
@@ -317,6 +313,16 @@ async def terminal_socket(ws: WebSocket) -> None:
                     return
                 await ws.send_json({"type": "output", "b64": base64.b64encode(chunk).decode("ascii"),
                                     "end": chunk_end})
+
+        if terminal.exit_code is not None:
+            # Only an exit at the replay boundary can skip the queue. If the reader
+            # advanced after watch(), it queued the remaining bytes before the exit.
+            if terminal.end == end:
+                await ws.send_json({"type": "exit", "code": terminal.exit_code, "end": end})
+                await refuse(1000, "Ended")
+            else:
+                await send()
+            return
 
         async def receive() -> None:
             while True:

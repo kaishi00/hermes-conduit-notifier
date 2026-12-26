@@ -111,8 +111,8 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
     feeds = store.feeds()
     if not feeds:
         return {"ok": False, "error": "no_feeds",
-                "note": "This Hermes profile has no Inbox feeds yet. The user adds one in Conduit's Inbox, then "
-                        "points a script or service at its address."}
+                "note": "This Hermes profile has no Inbox feeds yet. The user adds one in Conduit's Inbox, or asks you "
+                        "to (conduit_feed_manage), then points a script or service at its address."}
     if action == "feeds":
         return {"ok": True, "feeds": [_feed(feed) for feed in feeds],
                 "note": "Unread counts are what the user hasn't opened in Conduit. Reading here changes nothing."}
@@ -183,6 +183,8 @@ def _feed(feed: dict[str, Any]) -> dict[str, Any]:
         shown["group"] = feed["group"]
     if feed["muted"]:
         shown["muted"] = True
+    if feed["hermes_reports"]:
+        shown["hermes_reports"] = True
     if feed["latest"]:
         shown["latest"] = {"title": feed["latest"]["title"], "severity": feed["latest"]["severity"],
                            "at": _iso(feed["latest"]["at"])}
@@ -192,6 +194,8 @@ def _feed(feed: dict[str, Any]) -> dict[str, Any]:
 def _report(report: dict[str, Any], *, excerpt: bool = False) -> dict[str, Any]:
     shown = {"id": report["id"], "feed": report["feed_name"], "at": _iso(report["at"]), "title": report["title"],
              "severity": report["severity"], "read": report["read"]}
+    if report["by"]:
+        shown["by"] = report["by"]
     if excerpt:
         body = report["body"]
         if body:

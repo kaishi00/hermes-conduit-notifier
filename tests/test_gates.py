@@ -47,6 +47,7 @@ health = _load("conduit_push.health_tool", ROOT / "health_tool.py")
 location = _load("conduit_push.location_tool", ROOT / "location_tool.py")
 inbox = _load("conduit_push.inbox_tool", ROOT / "inbox_tool.py")
 feeds = _load("conduit_push.feed_tool", ROOT / "feed_tool.py")
+feed_manage = _load("conduit_push.feed_manage_tool", ROOT / "feed_manage_tool.py")
 maps = _load("conduit_push.maps_tool", ROOT / "maps_tool.py")
 pc = _load("conduit_push.pc_control_tool", ROOT / "pc_control_tool.py")
 studio = _load("conduit_push.studio_tool", ROOT / "studio_tool.py")
@@ -79,6 +80,7 @@ def test_the_phone_tools_are_listed_before_a_device_shares_anything():
                 "skill_path": ROOT / "skills" / "conduit-location.md"}, ["conduit_location"]),
     (inbox, {"is_child": lambda _: False}, ["conduit_inbox"]),
     (feeds, {"is_child": lambda _: False}, ["conduit_feeds"]),
+    (feed_manage, {"is_child": lambda _: False}, ["conduit_feed_manage"]),
     (maps, {"is_child": lambda _: False, "profile": lambda: "default"}, ["conduit_maps"]),
     (pc, {"is_child": lambda _: False}, ["conduit_user_computer"]),
     (studio, {}, ["conduit_studio"]),

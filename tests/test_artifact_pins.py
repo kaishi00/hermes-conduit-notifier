@@ -203,6 +203,182 @@ def test_routes_save_list_note_and_unsave(client, tmp_path):
     assert client.get(f"{BASE}/artifacts/pins").json()["pins"] == []
 
 
+# --- Remove from Artifacts and Delete from Host ----------------------------------
+
+
+def _follows_links(path, profile_home=None):
+    """As Hermes' own _agent_fs_path answers: a link's path is its target's."""
+    return pathlib.Path(path).expanduser().resolve()
+
+
+def _check(client, *paths, **params):
+    answer = client.post(f"{BASE}/artifacts/files/check", json={"ids": [str(path) for path in paths]}, params=params)
+    assert answer.status_code == 200, answer.text
+    return answer.json()["files"]
+
+
+def _delete(client, files):
+    answer = client.post(f"{BASE}/artifacts/files/delete",
+                         json={"files": [{"id": file["id"], "version": file["version"]} for file in files]})
+    assert answer.status_code == 200, answer.text
+    return [result["status"] for result in answer.json()["results"]]
+
+
+def test_removing_from_artifacts_touches_only_its_own_list(client, tmp_path):
+    original = tmp_path / "page.html"
+    original.write_text("<p>hi</p>")
+    saved = client.post(f"{BASE}/artifacts/pins", json={"item": _file_row(original)}).json()["pin"]
+    url = "https://example.com"
+
+    answer = client.post(f"{BASE}/artifacts/removed", json={"remove": [str(original), url]})
+    assert answer.json() == {"ok": True, "changed": 2} and answer.headers["cache-control"] == "no-store"
+    assert original.read_text() == "<p>hi</p>"
+    assert pathlib.Path(saved["kept_path"]).is_file()
+    assert [pin["path"] for pin in client.get(f"{BASE}/artifacts/pins").json()["pins"]] == [str(original)]
+
+    store = pins.RemovedStore(tmp_path / "home")
+    assert set(store.view()) == {str(original), url}
+    assert store.path.stat().st_mode & 0o777 == 0o600
+    assert client.post(f"{BASE}/artifacts/removed", json={"restore": [url, "/never/removed"]}).json()["changed"] == 1
+    assert set(store.view()) == {str(original)}
+
+
+@pytest.mark.parametrize("body", [
+    {}, [], {"remove": []}, {"remove": "/a"}, {"remove": [""]}, {"remove": [7]}, {"remove": ["/a\x00b"]},
+    {"remove": ["/a"], "restore": ["/a"]}, {"remove": [f"/{n}" for n in range(201)]},
+])
+def test_a_bad_removal_changes_nothing(client, tmp_path, body):
+    assert client.post(f"{BASE}/artifacts/removed", json=body).status_code == 400
+    assert pins.RemovedStore(tmp_path / "home").view() == {}
+
+
+def test_removals_stop_at_the_limit_and_a_corrupt_file_hides_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(pins, "MAX_REMOVED", 2)
+    store = pins.RemovedStore(tmp_path, clock=Clock())
+    store.change({"remove": ["/a", "/b"]})
+    with pytest.raises(pins.PinError) as exc:
+        store.change({"remove": ["/c"]})
+    assert exc.value.code == "too_many" and set(store.view()) == {"/a", "/b"}
+    assert store.change({"remove": ["/a"]}) == {"changed": 0}  # again: only its time moves
+    store.path.write_text("{not json")
+    assert store.view() == {}
+
+
+def test_delete_from_host_deletes_the_file_and_leaves_its_saved_copy(client, tmp_path):
+    original, other = tmp_path / "page.html", tmp_path / "other.html"
+    original.write_text("<p>hi</p>")
+    other.write_text("mine")
+    kept = pathlib.Path(client.post(f"{BASE}/artifacts/pins", json={"item": _file_row(original)}).json()["pin"]["kept_path"])
+
+    checked = _check(client, original)
+    assert checked[0]["path"] == str(original.resolve())
+    assert checked[0]["size"] == 9 and checked[0]["link"] is False
+    assert original.exists()  # a check changes nothing
+    assert _delete(client, checked) == ["deleted"]
+    assert not original.exists() and other.read_text() == "mine"
+
+    row = client.get(f"{BASE}/artifacts/pins").json()["pins"][0]
+    assert row["exists"] is False and row["kept_path"] == str(kept) and kept.read_text() == "<p>hi</p>"
+    assert _delete(client, checked) == ["gone"]
+
+
+@pytest.mark.parametrize("change", ["edited", "replaced"])
+def test_a_file_that_changed_since_the_check_stays(client, tmp_path, change):
+    file, fine = tmp_path / "a.txt", tmp_path / "b.txt"
+    file.write_text("one")
+    fine.write_text("two")
+    checked = _check(client, file, fine)
+    if change == "edited":
+        info = file.stat()
+        file.write_text("ONE")  # the same length, its old date put back
+        os.utime(file, ns=(info.st_atime_ns, info.st_mtime_ns))
+    else:
+        (tmp_path / "new.txt").write_text("one")
+        os.replace(tmp_path / "new.txt", file)
+    # And one that can't go never stops the rest.
+    assert _delete(client, checked) == ["changed", "deleted"]
+    assert file.exists() and not fine.exists()
+
+
+def test_a_link_goes_itself_though_hermes_reads_it_as_its_target(client, tmp_path, monkeypatch):
+    _hermes_file_routes(monkeypatch, agent_fs_path=_follows_links)
+    secret, real = tmp_path / ".env", tmp_path / "real.txt"
+    secret.write_text("TOKEN=1")
+    real.write_text("keep me")
+    links = [tmp_path / name for name in ("note.txt", "link.txt", "dangling.txt")]
+    for link, target in zip(links, (secret, real, tmp_path / "gone.txt")):
+        link.symlink_to(target)
+
+    checked = _check(client, *links)
+    assert [file["path"] for file in checked] == [str(tmp_path.resolve() / link.name) for link in links]
+    assert all(file["link"] is True and "size" not in file for file in checked)
+    assert _delete(client, checked) == ["deleted"] * 3
+    assert not any(link.is_symlink() for link in links)
+    assert secret.read_text() == "TOKEN=1" and real.read_text() == "keep me"
+
+
+def test_what_a_delete_refuses(client, tmp_path):
+    folder, secret = tmp_path / "dir", tmp_path / ".env"
+    folder.mkdir()
+    secret.write_text("TOKEN=1")
+    original = tmp_path / "a.txt"
+    original.write_text("a")
+    kept = client.post(f"{BASE}/artifacts/pins", json={"item": _file_row(original)}).json()["pin"]["kept_path"]
+    paths = [folder, secret, kept, tmp_path / "gone.txt", "relative.txt"]
+    refused = ["not_file", "protected", "saved_copy", "gone", "failed"]
+    assert [file["refused"] for file in _check(client, *paths)] == refused
+    # Asked for anyway, without a check.
+    assert _delete(client, [{"id": str(path), "version": "1:2:3"} for path in paths]) == refused
+    assert folder.is_dir() and secret.exists() and pathlib.Path(kept).is_file()
+
+
+def test_a_hosted_installs_folder_holds(client, tmp_path, monkeypatch):
+    allowed, outside = tmp_path / "files", tmp_path / "elsewhere"
+    (allowed / ".git").mkdir(parents=True)
+    outside.mkdir()
+    (allowed / ".git" / "HEAD").write_text("ref")
+    (allowed / "in.txt").write_text("in")
+    (outside / "out.txt").write_text("out")
+    (outside / "link.txt").symlink_to(allowed / "in.txt")  # leads in, but sits outside
+    _hermes_file_routes(monkeypatch, locked_root=str(allowed), agent_fs_path=_follows_links)
+    checked = _check(client, allowed / ".git" / "HEAD", outside / "out.txt", outside / "link.txt", allowed / "in.txt")
+    assert [file.get("refused") for file in checked] == ["protected", "outside", "outside", None]
+    assert _delete(client, checked[3:]) == ["deleted"]
+    assert (outside / "link.txt").is_symlink() and (outside / "out.txt").exists()
+
+
+def test_a_sandboxes_file_is_deleted_where_the_host_keeps_it(client, tmp_path, monkeypatch):
+    mount = tmp_path / "mount"
+    (mount / "out").mkdir(parents=True)
+    (mount / "out" / "report.pdf").write_text("pdf")
+    (mount / "real.pdf").write_text("keep")
+    (mount / "out" / "link.pdf").symlink_to("../real.pdf")
+
+    def agent_fs_path(path, profile_home=None):
+        text = str(path)
+        return pathlib.Path(str(mount) + text[len("/workspace"):]).resolve() if text.startswith("/workspace") \
+            else pathlib.Path(text).resolve()
+
+    _hermes_file_routes(monkeypatch, agent_fs_path=agent_fs_path)
+    checked = _check(client, "/workspace/out/report.pdf", "/workspace/out/link.pdf")
+    assert [file["path"] for file in checked] == [str(mount.resolve() / "out" / name) for name in ("report.pdf", "link.pdf")]
+    assert _delete(client, checked) == ["deleted", "deleted"]
+    assert (mount / "real.pdf").read_text() == "keep" and os.listdir(mount / "out") == []
+
+
+@pytest.mark.parametrize("route, body", [
+    ("check", {}), ("check", {"ids": []}), ("check", {"ids": "/a"}), ("check", {"ids": [f"/{n}" for n in range(101)]}),
+    ("delete", {"files": [{"id": "/a"}]}), ("delete", {"files": [{"id": "/a", "version": "x; rm"}]}),
+    ("delete", {"files": ["/a"]}), ("delete", []),
+])
+def test_a_bad_delete_is_refused(client, route, body):
+    assert client.post(f"{BASE}/artifacts/files/{route}", json=body).status_code == 400
+
+
+def test_capabilities_list_both_acts():
+    assert {"artifact-remove", "artifact-delete"} <= set(api.capabilities.ROUTE_CAPABILITIES)
+
+
 def test_route_refuses_a_bad_row(client):
     answer = client.post(f"{BASE}/artifacts/pins", json={"item": {"kind": "nope"}})
     assert answer.status_code == 400
