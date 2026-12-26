@@ -218,7 +218,7 @@ def register(ctx: Any) -> None:
         logger.warning("conduit_push: pre_transcription hook unavailable; Hermes' speech to text doesn't get the "
                        "user's dictation words", exc_info=True)
     # The hooks that carry a rule are asked even while Hermes reloads its plugins (hook_gap).
-    hook_gap.install(ctx, _refuse_guests)
+    hook_gap.install(ctx, _refuse_guests, _search_unchecked)
     ctx.register_hook("pre_tool_call", hook_gap.held(_pre_tool_call))
     ctx.register_hook("post_llm_call", _post_llm_call)
     ctx.register_hook("on_session_end", _on_session_end)
@@ -3562,6 +3562,20 @@ def _guest_search(kwargs: dict[str, Any], result: Any, home: Any, profile: Any) 
             turn = guest_rules.UNKNOWN
     return guest_rules.filter_search(result, home, turn, profile=profile, lineage=lambda session_id, searched:
                                      _compaction_ancestors(session_id, home=searched, strict=True))
+
+
+def _search_unchecked(**kwargs: Any) -> str | None:
+    """The answer for a past-chat search Hermes didn't wait to have checked
+    (hook_gap): a failed one, when it can hold what _transform_tool_result
+    takes out. None for any other result. Reads no store: that may be what
+    was slow."""
+    if kwargs.get("tool_name") != room_rules.SEARCH_TOOL:
+        return None
+    try:
+        open_ = not room_rules.mentions_rooms(kwargs.get("result")) and not _guest_ledger_exists(get_hermes_home())
+    except Exception:  # noqa: BLE001 — there may be guests
+        open_ = False
+    return None if open_ else json.dumps({"success": False, "error": room_rules.SEARCH_FAILED})
 
 
 def _transform_llm_output(**kwargs: Any) -> str | None:
