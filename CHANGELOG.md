@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.345.2 (2026-12-26)
+
+### Fixes
+
+- Updating the plugin from Conduit on a Hermes whose gateway hosts the dashboard no longer interrupts the gateway's shutdown, so its shutdown messages are delivered and its cleanup finishes.
+
 ## 0.345.1 (2026-12-26)
 
 ### Fixes
