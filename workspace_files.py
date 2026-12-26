@@ -27,6 +27,7 @@ import binascii
 import errno
 import os
 import posixpath
+import re
 import secrets
 import shlex
 import shutil
@@ -80,12 +81,50 @@ SEARCH_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 RECENT_LIMIT = 40
 SAVE_MAX_BYTES = 8 * 1024 * 1024
 UPLOAD_MAX_BYTES = 25 * 1024 * 1024
+# Artifacts' Delete from Host: files one request checks or deletes, and the
+# folder Saved keeps its copies in, which only Remove from Saved clears.
+ARTIFACT_FILES_MAX = 100
+SAVED_COPIES_DIR = "conduit-saved-artifacts"
+# A file's version as a check gave it: opaque to Conduit, sent back as is.
+_VERSION_RE = re.compile(r"[0-9A-Za-z:._+-]{1,200}")
 
 
 class WorkspaceError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+class _Refused(Exception):
+    """Why one artifact's file can't be deleted; ``code`` is a short word."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _is_saved_copy(path: str) -> bool:
+    return SAVED_COPIES_DIR in path.replace("\\", "/").split("/")
+
+
+def _artifact_ids(ids: Any) -> List[str]:
+    if not isinstance(ids, list) or not ids or not all(isinstance(raw, str) and raw for raw in ids):
+        raise WorkspaceError(400, "ids must be the artifacts' paths")
+    if len(ids) > ARTIFACT_FILES_MAX:
+        raise WorkspaceError(400, f"At most {ARTIFACT_FILES_MAX} files at a time")
+    return list(dict.fromkeys(ids))
+
+
+def _artifact_versions(files: Any) -> Dict[str, str]:
+    """The files to delete, each with the version its check gave: without
+    one, nothing says which file the user agreed to."""
+    if not isinstance(files, list) or not all(isinstance(file, dict) for file in files):
+        raise WorkspaceError(400, "files must be the checked files")
+    _artifact_ids([file.get("id") for file in files])
+    for file in files:
+        if not isinstance(file.get("version"), str) or not _VERSION_RE.fullmatch(file["version"]):
+            raise WorkspaceError(400, "Each file needs the version its check gave")
+    return {file["id"]: file["version"] for file in files}
 
 
 def is_sensitive_name(name: str) -> bool:
@@ -195,6 +234,32 @@ class LocalWorkspace:
         if not os.path.isabs(host):
             raise WorkspaceError(400, "Paths must be absolute")
         return os.path.normpath(host)
+
+    def _named(self, raw: Any) -> str:
+        """The entry ``raw`` names, a link as the link itself: its folder's
+        real path and its own name. Hermes' resolver follows a link to the
+        file it leads to, so what removes or moves an entry asks here, never
+        ``_host``, or a link's delete would take the file behind it."""
+        host = self._host(raw)
+        text = os.path.normpath(os.path.expanduser(_path_text(raw)))
+        name = os.path.basename(text)
+        real = os.path.realpath(host)
+        folders = [os.path.dirname(text)] if os.path.isabs(text) else []
+        try:
+            # A sandbox's path: the folder where the host keeps it.
+            folders.append(str(self._resolve(os.path.dirname(text))))
+        except Exception:  # noqa: BLE001 - a folder Hermes can't place names nothing
+            pass
+        for folder in folders:
+            entry = os.path.join(os.path.realpath(folder), name)
+            if os.path.lexists(entry) and os.path.realpath(entry) == real:
+                return entry
+        entry = os.path.join(os.path.realpath(os.path.dirname(host)), os.path.basename(host))
+        if os.path.basename(host) != name and os.path.lexists(entry):
+            # Hermes followed something to another file, and the entry it
+            # started from can't be told: never act on the other file.
+            raise WorkspaceError(409, "Conduit can't tell which file this path names")
+        return entry
 
     def root(self, raw: Any) -> str:
         host = self._host(raw)
@@ -437,8 +502,7 @@ class LocalWorkspace:
             raise WorkspaceError(400, "The workspace folder itself can't be moved")
         # A link (checked above to lead inside) moves as the link, as
         # duplicate and delete treat it, never what it points to.
-        host = self._host(path)
-        link = os.path.join(os.path.realpath(os.path.dirname(host)), os.path.basename(host))
+        link = self._named(path)
         if os.path.islink(link) and self._inside(root, link):
             source = link
         target = self._new(root, folder, name)
@@ -538,8 +602,7 @@ class LocalWorkspace:
         if source == root:
             raise WorkspaceError(400, "The workspace folder itself can't be duplicated")
         # A link (checked above to lead inside) is copied as the link, beside it.
-        host = self._host(path)
-        link = os.path.join(os.path.realpath(os.path.dirname(host)), os.path.basename(host))
+        link = self._named(path)
         if os.path.islink(link) and self._inside(root, link):
             source = link
         folder = os.path.dirname(source)
@@ -580,14 +643,13 @@ class LocalWorkspace:
     def delete(self, root_raw: Any, path: Any) -> Dict[str, Any]:
         root = self.root(root_raw)
         # The link itself, not what it points to: a symlink is removed, never its target.
-        host = self._host(path)
-        parent = os.path.realpath(os.path.dirname(host))
-        target = os.path.join(parent, os.path.basename(host))
+        target = self._named(path)
+        parent = os.path.dirname(target)
         if target == root or os.path.realpath(target) == root:
             raise WorkspaceError(400, "The workspace folder itself can't be deleted")
         if not self._inside(root, parent) or not self._inside(root, target):
             raise WorkspaceError(403, "That's outside this workspace")
-        if self._sensitive(target) or self._sensitive(host):
+        if self._sensitive(target) or self._sensitive(_path_text(path)):
             raise WorkspaceError(403, "Conduit doesn't touch files that hold keys or passwords")
         if not os.path.lexists(target):
             raise WorkspaceError(404, "That file is no longer there")
@@ -627,6 +689,81 @@ class LocalWorkspace:
             if temp is not None and os.path.lexists(temp):
                 os.unlink(temp)
         return {"entry": self._entry(target)}
+
+    # Artifacts: Delete from Host. An artifact is known by its path alone, so
+    # there is no root to keep to; a hosted install's folder still holds.
+
+    def _artifact(self, raw: str) -> tuple:
+        """An artifact's own entry on this host and its lstat, or _Refused."""
+        try:
+            target = self._named(raw)
+        except WorkspaceError:
+            raise _Refused("failed")
+        except Exception as exc:  # noqa: BLE001 - Hermes' own refusal of a path it can't place
+            raise _Refused("gone" if getattr(exc, "status_code", None) == 404 else "failed")
+        if self._boundary is not None and not self._inside(self._boundary, os.path.dirname(target)):
+            raise _Refused("outside")
+        # Before it's looked for, so the answer never says a secret is there.
+        if self._sensitive(target) or self._sensitive(_path_text(raw)):
+            raise _Refused("protected")
+        if _is_saved_copy(target):
+            raise _Refused("saved_copy")
+        try:
+            info = os.lstat(target)
+        except (FileNotFoundError, NotADirectoryError):
+            raise _Refused("gone")
+        except PermissionError:
+            raise _Refused("no_access")
+        except (OSError, ValueError):
+            raise _Refused("failed")
+        if not stat_module.S_ISREG(info.st_mode) and not stat_module.S_ISLNK(info.st_mode):
+            raise _Refused("not_file")
+        return target, info
+
+    def check_artifacts(self, ids: Any) -> Dict[str, Any]:
+        """What Delete from Host would remove, for Conduit to show before it
+        asks: each file's real path, size and version, or why it stays."""
+        files: List[Dict[str, Any]] = []
+        for raw in _artifact_ids(ids):
+            try:
+                target, info = self._artifact(raw)
+            except _Refused as exc:
+                files.append({"id": raw, "refused": exc.code})
+                continue
+            link = stat_module.S_ISLNK(info.st_mode)
+            files.append({"id": raw, "path": target, "link": link, "version": _version(info),
+                          **({} if link else {"size": info.st_size})})
+        return {"files": files}
+
+    def delete_artifacts(self, files: Any) -> Dict[str, Any]:
+        """Deletes the files a check named, each only while it is still the
+        file that check saw. One that can't go never stops the rest."""
+        results = []
+        for raw, version in _artifact_versions(files).items():
+            try:
+                target, _ = self._artifact(raw)
+                # With the Folder's saves of it, so neither lands in between.
+                with _file_lock(target):
+                    _, info = self._artifact(raw)
+                    if _version(info) != version:
+                        raise _Refused("changed")
+                    os.unlink(target)
+                status = "deleted"
+            except _Refused as exc:
+                status = exc.code
+            except FileNotFoundError:
+                status = "gone"
+            except PermissionError:
+                status = "no_access"
+            except OSError:
+                status = "failed"
+            results.append({"id": raw, "status": status})
+        return {"results": results}
+
+
+def _version(info: os.stat_result) -> str:
+    """Which file this is, as ``_changed`` tells one from another."""
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
 
 def _write_temp(folder: str, data: bytes) -> str:
@@ -778,6 +915,10 @@ rec() {
 }
 '''
 _ERROR = "__CONDUIT_FS_ERROR__:"
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
 class SshWorkspace:
@@ -1258,3 +1399,113 @@ class SshWorkspace:
         self._write(root, target, data, create=False, overwrite=overwrite)
         return {"entry": self._entry(target)}
 
+    # Artifacts: Delete from Host, as on this host: every path in one step, base64
+    # on stdin, so any name survives and a page of files is one round trip.
+
+    _ARTIFACTS = (
+        'tab=$(printf \'\\t\')\n'
+        'plain() { printf \'%s\' "$1" | { base64 -d 2>/dev/null || base64 -D; } && printf x; }\n'
+        'coded() { printf \'%s\' "$1" | base64 | tr -d \'\\r\\n\'; }\n'
+        # GNU stat, else BSD's; neither follows a link.
+        'version() { { stat -c \'%d:%i:%s:%y:%z\' -- "$1" 2>/dev/null || stat -f \'%d:%i:%z:%Fm:%Fc\' -- "$1" 2>/dev/null; }'
+        ' | tr \' \' _; }\n'
+        # Sets $r, the entry itself in its real folder, and $k, a link or a file.
+        'entry() { d=$(dirname -- "$1"); [ -d "$d" ] || { k=gone; return 1; };'
+        ' d=$(cd "$d" 2>/dev/null && pwd -P) || { k=no_access; return 1; };'
+        ' r="${d%/}/$(basename -- "$1")";'
+        ' if [ -L "$r" ]; then k=l; elif [ ! -e "$r" ]; then k=gone; return 1;'
+        ' elif [ -f "$r" ]; then k=f; else k=not_file; return 1; fi; }\n')
+
+    def _artifact_paths(self, ids: List[str]) -> tuple:
+        """Each id's path there, and why the others are refused unasked."""
+        paths: Dict[str, str] = {}
+        refused: Dict[str, str] = {}
+        for raw in ids:
+            try:
+                if not raw.startswith(("/", "~/")):
+                    raise _Refused("failed")
+                path = self._norm(raw)
+                path.encode("utf-8")
+                if self._sensitive(path):
+                    raise _Refused("protected")
+                paths[raw] = path
+            except _Refused as exc:
+                refused[raw] = exc.code
+            except (WorkspaceError, UnicodeEncodeError):
+                refused[raw] = "failed"
+        return paths, refused
+
+    def check_artifacts(self, ids: Any) -> Dict[str, Any]:
+        wanted = _artifact_ids(ids)
+        paths, refused = self._artifact_paths(wanted)
+        answers: Dict[str, Dict[str, Any]] = {}
+        if paths:
+            encoded = {_b64(path): path for path in paths.values()}
+            lines = self._run(self._ARTIFACTS + 'while IFS= read -r l; do [ -n "$l" ] || continue;'
+                              ' p=$(plain "$l") || continue; p=${p%x};'
+                              ' if entry "$p"; then v=$(version "$r"); s=${v#*:*:}; s=${s%%:*};'
+                              ' printf \'%s\\t%s\\t%s\\t%s\\t%s\\n\' "$l" "$k" "$(coded "$r")" "$s" "$v";'
+                              ' else printf \'%s\\t%s\\n\' "$l" "$k"; fi; done',
+                              stdin="".join(f"{line}\n" for line in encoded))
+            for line in lines:
+                parts = line.split("\t")
+                if parts[0] not in encoded:
+                    continue
+                answers[encoded[parts[0]]] = self._checked(parts)
+        files = []
+        for raw in wanted:
+            found = answers.get(paths[raw], {"refused": "failed"}) if raw in paths else {"refused": refused[raw]}
+            files.append({"id": raw, **found})
+        return {"files": files}
+
+    def _checked(self, parts: List[str]) -> Dict[str, Any]:
+        if len(parts) != 5:
+            code = parts[1] if len(parts) == 2 else ""
+            return {"refused": code if code in {"gone", "not_file", "no_access"} else "failed"}
+        try:
+            real = base64.b64decode(parts[2], validate=True).decode("utf-8")
+        except (ValueError, binascii.Error):
+            return {"refused": "failed"}
+        if self._sensitive(real):
+            return {"refused": "protected"}
+        if _is_saved_copy(real):
+            return {"refused": "saved_copy"}
+        if not _VERSION_RE.fullmatch(parts[4]):
+            return {"refused": "failed"}  # no stat there: which file it is can't be told
+        link = parts[1] == "l"
+        return {"path": real, "link": link, "version": parts[4],
+                **({"size": int(parts[3])} if not link and parts[3].isdigit() else {})}
+
+    def delete_artifacts(self, files: Any) -> Dict[str, Any]:
+        versions = _artifact_versions(files)
+        results: Dict[str, str] = {}
+        doomed: Dict[str, List[str]] = {}
+        for file in self.check_artifacts(list(versions))["files"]:
+            if "refused" in file:
+                results[file["id"]] = file["refused"]
+            elif file["version"] != versions[file["id"]]:
+                results[file["id"]] = "changed"
+            else:
+                doomed.setdefault(_b64(file["path"]), []).append(file["id"])
+        if doomed:
+            stdin = "".join(f"{path}\t{versions[ids[0]]}\n" for path, ids in doomed.items())
+            # Looked at once more right before it goes. rm without -r: never
+            # a folder that took the file's place.
+            script = (self._ARTIFACTS + 'while IFS="$tab" read -r l want; do [ -n "$l" ] || continue;'
+                      ' p=$(plain "$l") || continue; p=${p%x};'
+                      ' if ! entry "$p"; then o=$k; elif [ "$r" != "$p" ] || [ "$(version "$r")" != "$want" ]; then o=changed;'
+                      ' else rm -f -- "$r" </dev/null 2>/dev/null;'
+                      ' if [ -e "$r" ] || [ -L "$r" ]; then o=no_access; else o=deleted; fi; fi;'
+                      ' printf \'%s\\t%s\\n\' "$l" "$o"; done')
+            try:
+                output = self._fs._execute(script, stdin_data=stdin, timeout=SSH_STEP_TIMEOUT_S).get("output") or ""
+            except Exception:  # noqa: BLE001 - sent, and the machine never said how it went
+                output = ""
+            said = dict(line.split("\t", 1) for line in output.splitlines() if "\t" in line)
+            for path, ids in doomed.items():
+                status = said.get(path, "").strip()
+                if status not in {"deleted", "gone", "changed", "not_file", "no_access"}:
+                    status = "unknown"
+                for raw in ids:
+                    results[raw] = status
+        return {"results": [{"id": raw, "status": results[raw]} for raw in versions]}

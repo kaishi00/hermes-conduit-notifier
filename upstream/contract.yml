@@ -1500,9 +1500,12 @@ module_paths:
 # The plugin's routes under /api/plugins/conduit_push/, from dashboard/.
 routes:
   - GET /artifacts
+  - POST /artifacts/files/check
+  - POST /artifacts/files/delete
   - DELETE /artifacts/pins
   - GET /artifacts/pins
   - POST /artifacts/pins
+  - POST /artifacts/removed
   - GET /boards/card-state
   - POST /boards/card-state
   - GET /boards/checklists

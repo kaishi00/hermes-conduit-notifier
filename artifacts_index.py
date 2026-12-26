@@ -342,6 +342,19 @@ def row_items(role: str, content: Any, tool_calls: Any, tool_name: Any) -> list:
     return []
 
 
+def _artifact_key(key: str) -> str:
+    return key if key.startswith(("http://", "https://")) else key.rstrip("/")
+
+
+def _public_url(url: str) -> str:
+    """The URL without a user:password@, as a row gives it."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:  # an unclosed "[": no row either
+        return url
+    return parsed._replace(netloc=parsed.netloc.rpartition("@")[2]).geturl() if "@" in parsed.netloc else url
+
+
 def _describe(source: str, kind: str, target: str, label: str, row: sqlite3.Row, title: str,
               stat: Optional[Callable[[str], Optional[int]]]) -> Optional[dict]:
     try:
@@ -373,7 +386,7 @@ def _describe(source: str, kind: str, target: str, label: str, row: sqlite3.Row,
         if parsed.scheme not in ("http", "https") or not host:
             return None
         # Never a URL's user:password@.
-        item["url"] = parsed._replace(netloc=parsed.netloc.rpartition("@")[2]).geturl() if "@" in parsed.netloc else target
+        item["url"] = _public_url(target)
         # The host alone, never a URL's user:password@.
         item["name"] = _clip(label or host + (parsed.path if parsed.path not in ("", "/") else ""),
                              MAX_NAME_CHARS)
@@ -567,6 +580,7 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
                    include_missing: bool = True,
                    workstreams: Iterable[str] = (),
                    stat: Optional[Callable[[str], Optional[int]]] = _file_size,
+                   removed: Optional[dict] = None, show_removed: bool = False,
                    window_rows: int = WINDOW_ROWS, max_scan_rows: int = MAX_SCAN_ROWS) -> dict:
     """One page of artifacts, newest first, and where the next page starts
     (``next_before``, None once the history is read to its start). One chat
@@ -578,7 +592,10 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
     its size, None when it isn't; None for ``stat`` itself means this host
     can't tell (the profile's files are on another machine), so its rows say
     nothing and are never left out as gone. The profile's list leaves out
-    ``workstreams`` and the chats that continue them."""
+    ``workstreams`` and the chats that continue them. ``removed`` says when
+    the user took an artifact out of the lists, by its path or URL: a mention
+    from then or before stays out (or, with ``show_removed``, says so), and a
+    newer one lists it again."""
     limit = max(1, min(int(limit), MAX_LIMIT))
     max_scan_rows = max(1, int(max_scan_rows))
     kinds = GROUPS.get(group) if group else None
@@ -600,6 +617,7 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
     lowest, highest = bounds[0], bounds[1]
     items: list = []
     seen: set = set()
+    taken_out = {_artifact_key(key): at for key, at in (removed or {}).items()}
     if highest is None:
         return {"items": items, "next_before": None}
     top = min(int(before), highest + 1) if before is not None else highest + 1
@@ -611,6 +629,11 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
             key = target.rstrip("/") if source != "link" else target
             if key in seen:
                 continue
+            # By the address the row gives, which leaves out a URL's sign-in.
+            out = bool(taken_out) and _number(row["timestamp"]) <= taken_out.get(
+                key if source != "link" else _public_url(target), -1.0)
+            if out and not show_removed:
+                continue
             item = _describe(source, kind, target, label, row,
                              title_for(str(row["session_id"]), row["title"]), stat)
             if item is not None and not include_missing and item.get("exists") is False:
@@ -621,6 +644,8 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
             # Seen once listed: a newer mention the filter leaves out
             # doesn't hide an older one it keeps.
             if item is not None and _matches(item, kinds, query):
+                if out:
+                    item["removed"] = True
                 seen.add(key)
                 items.append(item)
         return len(items) >= limit

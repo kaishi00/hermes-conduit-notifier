@@ -1282,3 +1282,51 @@ def test_non_regular_files_report_none_for_size_and_stat_falls_back_without_inde
     assert fallback_stat(str(regular)) == 5
     assert fallback_stat(str(folder)) is None
     assert fallback_stat(str(fifo)) is None
+
+
+def test_a_removed_artifact_stays_out_until_hermes_mentions_it_again(tmp_path, monkeypatch):
+    _no_gateway(monkeypatch)
+    conn = _db(tmp_path, [
+        ("s1", "assistant", "MEDIA:/root/a.png"),
+        ("s1", "assistant", "MEDIA:/root/b.png and https://user:secret@example.com/x"),
+        ("s1", "assistant", "MEDIA:/root/a.png"),
+        ("s1", "assistant", "MEDIA:/root/c.png"),
+    ])
+    third = 1_760_000_003
+
+    def listed(**kwargs):
+        return [(item.get("path") or item["url"], item.get("removed")) for item in _list(conn, **kwargs)["items"]]
+
+    everything = [("/root/c.png", None), ("/root/a.png", None), ("/root/b.png", None), ("https://example.com/x", None)]
+    assert listed() == listed(removed={}) == everything
+    # By the address the row gave, both mentions of the file included.
+    removed = {"/root/a.png": third, "https://example.com/x": third}
+    assert listed(removed=removed) == [everything[0], everything[2]]
+    assert listed(removed=removed, show_removed=True) == [
+        everything[0], ("/root/a.png", True), everything[2], ("https://example.com/x", True)]
+    assert listed(removed=removed, group="links") == []
+    # Sent again after it was removed: listed, as the newer mention it is.
+    assert listed(removed={"/root/a.png": third - 1}, show_removed=True) == everything
+    # A page is filled past what's removed, never handed back empty.
+    page = _list(conn, removed={"/root/c.png": third + 1}, limit=1)
+    assert [item["path"] for item in page["items"]] == ["/root/a.png"]
+
+
+def test_the_route_leaves_out_what_was_removed_in_its_profile(tmp_path, monkeypatch):
+    _no_gateway(monkeypatch)
+    _db(tmp_path, [("s1", "assistant", "MEDIA:/root/map.png"), ("s1", "assistant", "MEDIA:/root/b.png")]).close()
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(api.core, "_calls_home", lambda: tmp_path)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    client = TestClient(app)
+
+    def paths(**params):
+        return [item["path"] for item in client.get(f"{BASE}/artifacts", params=params).json()["items"]]
+
+    assert client.post(f"{BASE}/artifacts/removed", json={"remove": ["/root/map.png"]}).status_code == 200
+    assert paths() == paths(removed="hide") == ["/root/b.png"]
+    assert paths(removed="show") == ["/root/b.png", "/root/map.png"]
+    assert client.get(f"{BASE}/artifacts", params={"removed": "maybe"}).status_code == 400
+    client.post(f"{BASE}/artifacts/removed", json={"restore": ["/root/map.png"]})
+    assert paths() == ["/root/b.png", "/root/map.png"]
