@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.3 (2026-12-26)
+
+### Fixes
+
+- On Stable versions only, a Hermes whose Conduit plugin is already newer than the stable version no longer reports its plugin update as failed. It says the plugin is current, keeps the version it has, and installs the next stable version as before.
+
 ## 0.350.2 (2026-12-26)
 
 ### Fixes
