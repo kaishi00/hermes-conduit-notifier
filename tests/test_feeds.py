@@ -721,6 +721,32 @@ def test_the_tool_reads_and_marks_nothing(store):
     assert store.feed(feed["id"])["unread"] == 1, "reading through the tool marks nothing"
 
 
+def test_a_name_feeds_share_reads_them_all(store):
+    home, work = store.create_feed("Backups", group="Home"), store.create_feed("backups", group="Work")
+    server = store.create_feed("Server")
+    failed = store.post(work["id"], feeds.parse_report(b'{"title": "Work failed", "severity": "critical"}'))["id"]
+    for action in ({"action": "recent"}, {"action": "search", "query": "failed"},
+                   {"action": "recent", "unread": True, "severity": "critical"}):
+        [report] = _call({"feed": "Backups", **action}, store)["reports"]
+        assert (report["id"], report["feed_id"]) == (failed, work["id"])
+    store.clock.now += 1
+    store.post(home["id"], feeds.parse_report(b'{"title": "Home fine"}'))
+    store.clock.now += 1
+    store.post(server["id"], feeds.parse_report(b'{"title": "Server fine"}'))
+    both = _call({"action": "recent", "feed": " BACKUPS "}, store)["reports"]
+    assert [(report["title"], report["feed_id"]) for report in both] == [("Home fine", home["id"]), ("Work failed", work["id"])]
+    # One page over both, newest first, as for one feed.
+    page = _call({"action": "recent", "feed": "Backups", "limit": 1}, store)
+    assert [report["title"] for report in page["reports"]] == ["Home fine"] and page["truncated"] is True
+    # An id still means its own feed alone, and a feed of its own name reads as before.
+    assert [report["title"] for report in _call({"action": "recent", "feed": home["id"]}, store)["reports"]] == ["Home fine"]
+    [alone] = _call({"action": "recent", "feed": "server"}, store)["reports"]
+    assert alone["title"] == "Server fine" and "feed_id" not in alone
+    assert _call({"action": "get", "id": failed}, store)["report"]["feed_id"] == work["id"]
+    assert [("feed_id" in report) for report in _call({"action": "recent"}, store)["reports"]] == [False, True, True]
+    assert _call({"action": "recent", "feed": "Doors"}, store)["error"] == "not_found"
+
+
 def test_the_tool_refuses_subagents_and_bad_arguments(store):
     store.create_feed("Backups")
     assert _call({"action": "feeds"}, store, "child", lambda s: s == "child")["error"] == "subagent"
