@@ -5228,13 +5228,15 @@ shows feed reports (the relay's `feed_report` preference, off until it turns
 it on), and this Hermes sends one only to a relay whose `GET /v1/meta` lists
 `feed-reports` (relay 0.31+).
 
-A feed also keeps which of its unread reports should light the Inbox dot,
-`inbox_dot`: `all` (the default, any unread report) or `critical` (only an
-unread critical report). The plugin only keeps the choice with the feed, so
-every device reads the same one; the app decides what the dot shows. It is
-separate from the push setting and from muting, and changes neither. A plugin
-from before the setting shows no `inbox_dot` on a feed, and an app that doesn't
-know the field ignores it.
+A feed also keeps which of its unread reports light the Inbox dot,
+`inbox_dot`: `all` (the default), `warning` (warning and critical ones),
+`critical` (critical ones only) or `never`. It's kept with the feed, so every
+device reads the same choice, and `dot_unread` on the feed is how many of its
+unread reports light the dot under it. The setting changes nothing else: the
+feed's `unread` and `critical_unread`, its push setting, muting, All unread and
+search stay as they are, and a muted feed's `dot_unread`, like its `unread`,
+still counts (the app leaves muted feeds out). A plugin from before the setting
+sends neither field, and an app that doesn't know them ignores them.
 
 Hermes reads the feeds with `conduit_feeds` (`feeds`, `recent`, `search`,
 `get`), read-only: reading there marks nothing, and the tool hands reports to

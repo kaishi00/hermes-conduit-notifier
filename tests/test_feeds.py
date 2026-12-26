@@ -188,11 +188,40 @@ def test_the_inbox_dot_leaves_every_other_setting_and_count_alone(store):
     _post(store, feed["id"])
     before = store.feed(feed["id"])
     after = store.update_feed(feed["id"], {"inbox_dot": "critical"})
-    assert {key: value for key, value in after.items() if key not in ("inbox_dot", "updated")} == {
-        key: value for key, value in before.items() if key not in ("inbox_dot", "updated")}
+    changed = ("inbox_dot", "dot_unread", "updated")
+    assert {key: value for key, value in after.items() if key not in changed} == {
+        key: value for key, value in before.items() if key not in changed}
     assert (after["unread"], after["critical_unread"]) == (2, 1)
     # Changing another setting keeps the choice.
     assert store.update_feed(feed["id"], {"push": "off"})["inbox_dot"] == "critical"
+
+
+@pytest.mark.parametrize("choice, lit", [("all", 6), ("warning", 5), ("critical", 3), ("never", 0)])
+def test_each_inbox_dot_choice_counts_only_the_unread_reports_that_light_it(store, choice, lit):
+    feed = store.create_feed("Backups")
+    for severity, count in (("info", 1), ("warning", 2), ("critical", 3)):
+        for number in range(count):
+            _post(store, feed["id"], f"{severity} {number}", severity=severity)
+    shown = store.update_feed(feed["id"], {"inbox_dot": choice})
+    assert (shown["inbox_dot"], shown["dot_unread"]) == (choice, lit)
+    # The feed's own counts, All unread and search don't follow the choice.
+    assert (shown["unread"], shown["critical_unread"]) == (6, 3)
+    assert len(store.reports(unread=True, unmuted=True)["reports"]) == 6
+    assert len(store.reports(query="info")["reports"]) == 1
+
+
+def test_the_dots_count_follows_reading_and_leaves_muting_to_the_app(store):
+    feed = store.create_feed("Backups")
+    store.update_feed(feed["id"], {"inbox_dot": "warning"})
+    warning = _post(store, feed["id"], severity="warning")["id"]
+    _post(store, feed["id"])
+    assert store.feed(feed["id"])["dot_unread"] == 1
+    assert store.update_feed(feed["id"], {"muted": True})["dot_unread"] == 1
+    store.mark([warning], True)
+    # The dot is out while an ordinary report is still unread.
+    assert (store.feed(feed["id"])["dot_unread"], store.feed(feed["id"])["unread"]) == (0, 1)
+    store.mark([warning], False)
+    assert store.feed(feed["id"])["dot_unread"] == 1
 
 
 @pytest.mark.parametrize("value", ["none", "badge", "", None, True, 1, ["all"], "ALL"])
