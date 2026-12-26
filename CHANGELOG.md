@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.2 (2026-12-26)
+
+### Fixes
+
+- Asking Hermes about an Inbox feed no longer misses reports when two feeds have the same name. It read only the first one, so it could say nothing was there while the other held a critical report. Now it reads both and can tell them apart.
+
 ## 0.350.1 (2026-12-26)
 
 ### Fixes
