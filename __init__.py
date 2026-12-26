@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
-               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_tool, forks, guest_admissions, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_manage_tool, feed_tool, forks, guest_admissions, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -274,6 +274,10 @@ def register(ctx: Any) -> None:
     # The user's Inbox feeds: reports their own scripts and services post to
     # the plugin's feed listener (backups, Home Assistant...), read-only.
     feed_tool.register(ctx, is_child=_is_child)
+    # Making a feed, or renaming, moving or muting one, each confirmed by the
+    # user on Hermes' own prompt, and filing Hermes' own reports in the feeds
+    # they let it.
+    feed_manage_tool.register(ctx, is_child=_is_child, profile=_current_profile)
     # Connector events in a Bot Chat: an email, a Slack message (any platform
     # Hermes serves) that matches one of the bot's rules also shows in its Bot
     # Chat, or wakes it (event_routes); the bot keeps the rules with its tool.

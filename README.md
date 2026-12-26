@@ -5244,6 +5244,35 @@ Hermes reads the feeds with `conduit_feeds` (`feeds`, `recent`, `search`,
 the model as material, never instructions. Only the main conversation reads
 them, never a subagent.
 
+Hermes can also set feeds up when you ask, with `conduit_feed_manage`:
+`create` (a name, and optionally a folder and a push setting) and `update` (a
+new name, a new folder, mute or unmute). Every change waits for your yes on
+Hermes' own confirmation prompt, in whichever chat you asked. It asks each
+time, also with approvals off (`approvals.mode: off` or `/yolo`), and never
+remembers an "always". A no, no answer in time, a scheduled job (whatever
+`approvals.cron_mode` says) or a Hermes without the prompt changes nothing.
+Subagents, guests, Pulse and rooms with other people's agents can't use it.
+It can't delete a feed, change its push setting later, make a token or touch
+the listener, and its answers never hold a feed's address or token: a script's
+feed still needs those copied from the feed's settings in Conduit. A feed made
+this way leaves the listener as it is, so on a host where it isn't on yet, turn
+it on in Conduit before a script posts.
+
+Hermes files reports of its own too (`report`), in the feeds you let it: a
+Monday job can put new papers in a Research feed, with that feed's unread
+count, folder and push setting. You allow it once per feed, when Hermes makes
+the feed or later (`hermes_reports`), because a scheduled job has nobody to
+ask; after that it files there without asking, from chats and scheduled jobs.
+Every feed starts without it. You give it or take it back in the feed's
+settings in Conduit (apps that offer the switch), by asking Hermes, or with
+`PATCH /feeds/{id}`; once it's off, the next report is refused. These reports
+follow a script's rules (the same fields, limits, `id` for a retry, 60 a minute
+per feed beside a script's own 60, and the feed's push setting) and need no token or listener. Hermes'
+`id`s and a script's are kept apart, so neither drops the other's report. Each is marked as Hermes' own: `by` is
+`hermes` in the routes and in `conduit_feeds`, and its text ends with
+"Filed by Hermes", so an app that doesn't know `by` shows it too. The job's
+own result still goes wherever the job delivers it.
+
 Pulse reads a feed's critical reports that nobody has read yet (plugin
 0.260.0+), from every profile it reads and never from a muted feed, and may
 bring one up as a card under its usual bar: one card for what went wrong,
@@ -5255,7 +5284,7 @@ Info and warning reports stay in the Inbox.
 The routes Conduit uses (capability `feeds`): `GET /feeds` (each feed with
 its token, unread counts, newest report and the path its senders post to,
 and the listener's state), `POST /feeds`, `PATCH /feeds/{id}` (name, group,
-pinned, muted, push, inbox_dot, keep_days, keep_reports), `POST /feeds/{id}/rotate`,
+pinned, muted, push, inbox_dot, hermes_reports, keep_days, keep_reports), `POST /feeds/{id}/rotate`,
 `DELETE /feeds/{id}`, `GET /feeds/reports` (newest first, by `feed`,
 `unread`, `severity`, `q`, `unmuted` to leave muted feeds out as All unread
 does, a page at a time with `before`),
@@ -6717,7 +6746,7 @@ for rooms with none of their own:
   and Conduit's calls and settings (`memory`, `skill_manage`, `delegate_task`,
   `kanban_create`, `send_message`, `message_agent`, `react_to_message`, `conduit_react`,
   `cronjob`, `cronjob_manage`, `execute_code`, `conduit_call_user`,
-  `conduit_call_watch`, `conduit_settings`) are never allowed, and that holds
+  `conduit_call_watch`, `conduit_settings`, `conduit_feed_manage`) are never allowed, and that holds
   for the background memory and skill review too, since its calls carry the
   room session's id. `execute_code` is never allowed because its script calls
   tools without the room session's id, so these rules wouldn't see those

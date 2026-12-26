@@ -848,6 +848,13 @@ def test_the_routes_make_list_change_and_delete_feeds(route_home):
     bad = http.patch(f"{BASE}/feeds/{feed['id']}", json={"inbox_dot": "badge"})
     assert bad.status_code == 400 and bad.json()["code"] == "malformed"
     assert http.get(f"{BASE}/feeds").json()["feeds"][0]["inbox_dot"] == "critical"
+    assert feed["hermes_reports"] is False
+    for value in (True, False):
+        let = http.patch(f"{BASE}/feeds/{feed['id']}", json={"hermes_reports": value}).json()["feed"]
+        assert (let["hermes_reports"], let["inbox_dot"], let["muted"]) == (value, "critical", True)
+        assert http.get(f"{BASE}/feeds").json()["feeds"][0]["hermes_reports"] is value
+    bad = http.patch(f"{BASE}/feeds/{feed['id']}", json={"hermes_reports": "yes"})
+    assert bad.status_code == 400 and bad.json()["code"] == "malformed"
     assert http.delete(f"{BASE}/feeds/{feed['id']}").json() == {"ok": True, "deleted": feed["id"]}
     gone = http.delete(f"{BASE}/feeds/{feed['id']}")
     assert gone.status_code == 410 and gone.json()["code"] == "gone"
