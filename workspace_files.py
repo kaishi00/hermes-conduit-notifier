@@ -37,7 +37,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 # Folders a listing and a search pass over, as Hermes' /api/fs/list does.
 HIDDEN_DIRS = frozenset({
@@ -80,6 +80,12 @@ SEARCH_MAX_MATCHES_PER_FILE = 5
 SEARCH_MAX_FILES = 20000
 SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024
 SEARCH_TIME_S = 8.0
+# On an SSH machine a walk ends itself after this long and sends what it has,
+# before Hermes gives up on the step and nothing would arrive. A search takes
+# two walks (names, then contents) inside the request's own 30 s.
+SSH_WALK_TIME_S = 13
+SSH_SEARCH_TIME_S = 26
+SSH_WALK_SLACK_S = 2
 SNIPPET_CHARS = 160
 SEARCH_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 RECENT_LIMIT = 40
@@ -178,12 +184,6 @@ def _with_vcs_dirs(sensitive: Callable[[str], bool]) -> Callable[[str], bool]:
         parts = path.replace("\\", "/").split("/")
         return sensitive(path) or any(part.lower() in _VCS_DIRS for part in parts)
     return check
-
-
-def _any_case(name: str) -> str:
-    """A shell glob matching ``name`` in any letter case."""
-    return "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isalpha() else ("[" + ch + "]" if ch in "*?[" else ch)
-                   for ch in name)
 
 
 def check_name(name: Any) -> str:
@@ -976,6 +976,43 @@ up() { case $1 in */*) up=${1%/*};; *) up=.;; esac; [ -n "$up" ] || up=/; }  # t
 real() { real=$(cd -P -- "$1" 2>/dev/null && pwd -P && printf x) || return 1; real=${real%?x}; }  # where folder $1 is
 said() { printf '__CONDUIT_FS_PATH__:'; printf '%s' "$1" | base64 | tr -d '\r\n'; echo; }
 '''
+# A walk ends each path with // and a line break: no path from find holds //, so
+# a name with a line break in it stays one name. A walk that stopped early says so.
+_CUT = "//cut//"
+# Runs a command until $end (seconds since 1970) at the latest; past 128, it was
+# stopped, by the time or because nobody reads its output any more.
+_WITHIN = r'''
+within() {
+  _left=$((end - $(date +%s))); [ $_left -gt 0 ] || return 143
+  "$@" & _p=$!
+  # A second at a time, so that nothing is left waiting on that machine for long.
+  (while sleep 1 && kill -0 $_p; do _left=$((_left - 1)); [ $_left -gt 0 ] || kill $_p; done) >/dev/null 2>&1 3>&- &
+  _w=$!; wait $_p; _r=$?; kill $_w; wait $_w; return $_r
+}
+'''
+# The date, size and path of many files at once: a command for each would take
+# minutes for thousands of them.
+_STAT_MANY = r'''
+if stat -c %Y / >/dev/null 2>&1; then stat -c '%Y %s %n//' -- "$@"
+elif stat -f %m / >/dev/null 2>&1; then stat -f '%m %z %N//' -- "$@"
+else for f; do printf '0 0 %s//\n' "$f"; done; fi
+'''
+# BusyBox's grep can't end a path with a NUL (nor leave binary files out), so
+# there each file is asked by itself.
+_GREP_MANY = r'''
+many() {
+  if echo x | grep -q --null --line-buffered x 2>/dev/null; then
+    exec grep -IinFH --null --line-buffered -m "$most" -- "$needle" "$@"
+  fi
+  trap 'kill $!; exit 143' TERM  # stopped: the file being read as well
+  for f; do
+    grep -qiF -- "$needle" "$f" &
+    wait $! && [ "$(head -c 4096 "$f" | tr -dc '\0' | wc -c)" -eq 0 ] || continue
+    within grep -inF -m "$most" -- "$needle" "$f" | while IFS= read -r l; do printf '%s\0%s\n' "$f" "$l"; done
+  done
+}
+within many "$@"
+'''
 _ERROR = "__CONDUIT_FS_ERROR__:"
 _PATH = "__CONDUIT_FS_PATH__:"
 
@@ -1191,9 +1228,43 @@ class SshWorkspace:
         entries.sort(key=lambda item: (not item["isDirectory"], item["name"].lower(), item["name"]))
         return {"path": folder, "root": root, "entries": entries, "truncated": truncated}
 
-    def _prune(self) -> str:
-        names = " -o ".join(f"-name {shlex.quote(name)}" for name in sorted(HIDDEN_DIRS))
-        return f'\\( -type d \\( {names} \\) \\) -prune -o'
+    def _walk(self, root: str, seconds: int, tests: str, action: str, each: bool = False, skip: str = "",
+              rounds: Sequence[str] = ("",)) -> str:
+        """Shell that gives what passes find's ``tests`` under ``root`` to
+        ``action`` (as ``$@``; one at a time with ``each``), whose output is the
+        script's. Hidden folders and the ``skip`` ones are left out. It walks
+        once for each of ``rounds``, a test of its own, in the time it has.
+
+        Level by level, as ``LocalWorkspace._walk`` does, so what a cap or the
+        time leaves out is what lies deepest. A round reads each folder once. The
+        level's folders wait in a variable, one a line, a line break in a name
+        kept as \\001."""
+        hidden = " -o ".join(f"-name {shlex.quote(name)}" for name in sorted(HIDDEN_DIRS))
+        ends = "\\;" if each else "+"
+        # Nobody reading any more ends find too, not only this action.
+        act = _WITHIN + "( " + action.strip() + '\n) >&3\n[ $? -le 128 ] || kill "$PPID"\n'
+        script = f"end=$(($(date +%s) + {seconds})); export end\n{{\n"
+        for test in rounds:
+            look = (_WITHIN + f'within find "$@" -mindepth 1 -maxdepth 1 -type d \\( {hidden}{skip} \\) -prune -o'
+                    f" \\( ! -type d -o -print0 \\) {tests} {test} -exec sh -c {shlex.quote(act)} sh {{}} {ends}\n"
+                    # 255 ends xargs, whatever else it still had to start.
+                    f"[ $? -le 128 ] || {{ printf '\\n%s\\n' {_CUT} >&3; exit 255; }}\n")
+            script += (f"level=$(printf '%s\\0' {shlex.quote(root)} | tr '\\n\\0' '\\001\\n')\n"
+                       'while [ -n "$level" ]; do\n'
+                       "level=$(printf '%s\\n' \"$level\" | tr '\\001\\n' '\\n\\0'"
+                       f" | xargs -0 sh -c {shlex.quote(look)} sh | tr '\\n\\0' '\\001\\n')\n"
+                       "done\n")
+        return script + "} 3>&1 >/dev/null 2>&1"
+
+    def _raw(self, script: str, seconds: int) -> bytes:
+        """What ``script`` prints, whole: a shell can't carry every byte, so it
+        comes base64."""
+        # In a subshell: what it exports stays out of Hermes' own session.
+        lines = self._run(f"( {script} | base64 | tr -d '\\r\\n'; echo )", timeout=seconds + SSH_WALK_SLACK_S)
+        try:
+            return base64.b64decode("".join(lines).strip(), validate=True)
+        except (ValueError, binascii.Error):
+            raise WorkspaceError(502, "The SSH workspace request failed")
 
     def search(self, root_raw: Any, query: Any, contents: bool) -> Dict[str, Any]:
         root = self.root(root_raw)
@@ -1202,48 +1273,48 @@ class SshWorkspace:
             return {"root": root, "names": [], "matches": [], "truncated": False}
         if len(needle) > 200:
             raise WorkspaceError(400, "That search is too long")
+        started = time.monotonic()
         # find's -iname treats *, ? and [ as patterns: escape them.
         pattern = "*" + "".join("\\" + ch if ch in "*?[]\\" else ch for ch in needle) + "*"
-        q_root = shlex.quote(root)
+        walk = self._walk(root, SSH_WALK_TIME_S, f"-iname {shlex.quote(pattern)}", "printf '%s//\\n' \"$1\"", each=True)
         name_lines = self._run(
-            _STAT + self._guard(root) +
-            f'find {q_root} {self._prune()} -iname {shlex.quote(pattern)} -print 2>/dev/null'
-            f' | head -n {SEARCH_MAX_RESULTS + 2} | while IFS= read -r f; do'
+            _STAT + self._guard(root) + f"( {walk} ) | {{ n=0; f=; while IFS= read -r l; do f=$f$l;"
+            " case $f in *//) f=${f%//};; *) f=\"$f\n\"; continue;; esac;"
+            f" case $f in *//cut) echo {_CUT}; break;; esac;"
+            f" n=$((n+1)); [ $n -le {SEARCH_MAX_RESULTS} ] || {{ echo {_CUT}; break; }};"
             # A link goes with where it leads, so one to a secret stays out.
-            ' if [ ! -L "$f" ]; then rec "$f"; elif follows "$f"; then rec "$f" "" "$r"; else rec "$f" l; fi; done',
-            timeout=int(SEARCH_TIME_S) + 7)
-        names = [entry for entry in self._records(name_lines) if entry["path"] != root]
-        # Read past the cap (the root itself is one line): cut only when
-        # more than the cap would show, or the walk itself stopped short.
-        truncated = len(names) > SEARCH_MAX_RESULTS or len(name_lines) > SEARCH_MAX_RESULTS + 1
-        names = names[:SEARCH_MAX_RESULTS]
+            ' if [ ! -L "$f" ]; then rec "$f"; elif follows "$f"; then rec "$f" "" "$r"; else rec "$f" l; fi; f=; done; }',
+            timeout=SSH_WALK_TIME_S + SSH_WALK_SLACK_S)
+        names = self._records(name_lines)
+        truncated = _CUT in name_lines
         matches: List[Dict[str, Any]] = []
         if contents:
             # Files that hold keys or passwords are never read, in any case.
-            sidecars = [f"{name}{suffix}" for name in sorted(_SENSITIVE_FILES)
-                        for suffix in ("-wal", "-shm", "-journal")]
-            excludes = " ".join(
-                [f"--exclude-dir={shlex.quote(name)}" for name in sorted(HIDDEN_DIRS)]
-                + [f"--exclude-dir={shlex.quote(_any_case(name))}" for name in sorted(_SENSITIVE_DIRS)]
-                + [f"--exclude={shlex.quote(_any_case(name))}"
-                   for name in sorted(_SENSITIVE_FILES) + sidecars]
-                + [f"--exclude={shlex.quote(_any_case('.env.') + '*')}"])
-            # --null ends each path with a NUL, so a path may hold anything;
-            # the whole output comes back base64 since a shell can't carry NULs.
-            lines = self._run(
-                f'grep -rIinF --null -m {SEARCH_MAX_MATCHES_PER_FILE} {excludes} -- {shlex.quote(needle)} {q_root}'
-                f' 2>/dev/null | head -c {SEARCH_MAX_OUTPUT_BYTES} | base64 | tr -d \'\\r\\n\'; echo',
-                timeout=int(SEARCH_TIME_S) + 7)
-            try:
-                raw_output = base64.b64decode("".join(lines).strip(), validate=True).decode("utf-8", errors="replace")
-            except (ValueError, binascii.Error):
-                raw_output = ""
+            secret = [*sorted(_SENSITIVE_FILES), ".env.*",
+                      *(f"{name}{suffix}" for name in sorted(_SENSITIVE_FILES) for suffix in ("-wal", "-shm", "-journal"))]
+            seconds = max(1, min(SSH_WALK_TIME_S, int(SSH_SEARCH_TIME_S - (time.monotonic() - started))))
+            walk = self._walk(root, seconds, "-type f " + " ".join(f"! -iname {shlex.quote(name)}" for name in secret),
+                              f"needle={shlex.quote(needle)} most={SEARCH_MAX_MATCHES_PER_FILE}\n" + _GREP_MANY,
+                              skip="".join(f" -o -iname {shlex.quote(name)}" for name in sorted(_SENSITIVE_DIRS)),
+                              # Larger files (in blocks of 512) last: one huge log
+                              # would use up the time before the files beside it.
+                              rounds=(f"-size -{SEARCH_MAX_FILE_BYTES // 512 + 1}", f"-size +{SEARCH_MAX_FILE_BYTES // 512}"))
+            raw = self._raw(f"{{ {walk}; }} | head -c {SEARCH_MAX_OUTPUT_BYTES}", seconds)
+            truncated = truncated or len(raw) >= SEARCH_MAX_OUTPUT_BYTES
             by_path: Dict[str, Dict[str, Any]] = {}
             lowered = needle.lower()
-            for raw in raw_output.split("\n"):
-                path, sep, rest = raw.partition("\x00")
+            begun = ""
+            for line in raw.decode("utf-8", errors="replace").split("\n"):
+                if line == _CUT:
+                    truncated = True
+                    break
+                path, sep, rest = line.partition("\x00")
+                if not sep:  # a path with a line break in it goes on in the next line
+                    begun += line + "\n"
+                    continue
+                path, begun = begun + path, ""
                 number_text, colon, text = rest.partition(":")
-                if not sep or not colon or not number_text.isdigit():
+                if not colon or not number_text.isdigit():
                     continue
                 number = int(number_text)
                 if self._sensitive(path):
@@ -1264,14 +1335,22 @@ class SshWorkspace:
 
     def recent(self, root_raw: Any, limit: int = RECENT_LIMIT) -> Dict[str, Any]:
         root = self.root(root_raw)
-        lines = self._run(
-            _STAT + f'find {shlex.quote(root)} {self._prune()} -type f -print 2>/dev/null'
-            f' | head -n {SEARCH_MAX_FILES} | while IFS= read -r f; do rec "$f"; done',
-            timeout=int(SEARCH_TIME_S) + 7)
-        files = [entry for entry in self._records(lines) if not entry["isDirectory"]]
+        # One past the cap, so the answer can say it was cut.
+        raw = self._raw(f"{{ {self._walk(root, SSH_WALK_TIME_S, '-type f', _STAT_MANY)}; }}"
+                        f" | head -n {SEARCH_MAX_FILES + 1}", SSH_WALK_TIME_S)
+        files: List[Dict[str, Any]] = []
+        for record in raw.split(b"//\n"):
+            found = re.fullmatch(rb"(-?\d+) (\d+) (/.*)", record, re.DOTALL)
+            if found is None:
+                continue
+            path = found[3].decode("utf-8", errors="replace")
+            name = posixpath.basename(path)
+            if name not in HIDDEN_DIRS and not self._sensitive(path):
+                files.append({"name": name, "path": path, "isDirectory": False,
+                              "size": int(found[2]), "mtime": float(found[1])})
         files.sort(key=lambda item: item["mtime"], reverse=True)
         return {"root": root, "entries": files[:max(1, min(limit, RECENT_LIMIT))],
-                "truncated": len(lines) >= SEARCH_MAX_FILES}
+                "truncated": _CUT.encode() in raw or raw.count(b"\n") > SEARCH_MAX_FILES}
 
     def _target(self, root: str, folder: Any, name: Any, own: str = "") -> str:
         parent = self._check(root, folder)
