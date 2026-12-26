@@ -240,6 +240,84 @@ def test_the_socket_replays_streams_takes_input_and_says_when_it_ends(client, tm
         assert ws.receive_json()["type"] == "exit"
 
 
+@pytest.mark.parametrize("finish", ["before", "hello", "replay", "live", "caught-up", "quiet", "slow"])
+def test_reconnecting_viewer_gets_last_bytes_before_exit(client, host, monkeypatch, finish):
+    """After watch(), the reader can finish during either initial send."""
+    import asyncio
+    import threading
+
+    prefix, missed = b"seen", b"missed \xe2"
+    tail = [b"\x9c\x93", b" done\r\n"]
+    if finish == "caught-up":
+        missed, tail = b"", [b"last"]
+    elif finish == "quiet":
+        missed, tail = b"missed", []
+    elif finish == "slow":
+        monkeypatch.setattr(api.terminals, "TERMINALS_SOCKET_BACKLOG", 1)
+
+    # Exercise the real reader, watch and socket without a shell or OS descriptor.
+    term = th.Terminal.__new__(th.Terminal)
+    term.id, term.owner, term.root, term.title = "test", "", "/fixture", "Test"
+    term.created, term._clock, term.cols, term.rows = 0, time.time, 80, 24
+    term._buffer, term._end = bytearray(prefix + missed), len(prefix + missed)
+    term._lock, term._io, term._viewers, term._next_viewer = threading.Lock(), threading.Lock(), {}, 0
+    term.fd, term.exit_code, term._wait = -1, None, lambda: 3
+    chunks = iter(tail + [b""])
+
+    def finish_reading():
+        with monkeypatch.context() as patch:
+            patch.setattr(th, "os", types.SimpleNamespace(read=lambda fd, n: next(chunks), close=lambda fd: None))
+            term._read()
+
+    monkeypatch.setitem(host._terminals, term.id, term)
+    frames, closes = [], []
+    events = [{"type": "websocket.connect"}]
+
+    async def receive():
+        if events:
+            return events.pop()
+        if finish == "live":
+            await asyncio.to_thread(finish_reading)
+        await asyncio.Future()
+
+    async def send(event):
+        if event["type"] == "websocket.send":
+            frame = json.loads(event["text"])
+            frames.append(frame)
+            if frame["type"] == "hello" and finish in ("hello", "caught-up", "quiet"):
+                await asyncio.to_thread(finish_reading)
+            if frame["type"] == "output" and finish in ("replay", "slow") and term.exit_code is None:
+                await asyncio.to_thread(finish_reading)
+        elif event["type"] == "websocket.close":
+            closes.append(event["code"])
+
+    async def run():
+        ws = api.terminals.WebSocket({"type": "websocket", "query_string": b"id=test&since=4"}, receive, send)
+        await asyncio.wait_for(api.terminals.terminal_socket(ws), timeout=3)
+
+    try:
+        if finish == "before":
+            finish_reading()
+        asyncio.run(run())
+    finally:
+        host._terminals.pop(term.id, None)
+    assert frames[0]["type"] == "hello"
+    assert not term.watched
+    if finish == "slow":
+        assert closes == [api.terminals.CLOSE_SLOW]
+        assert [f["type"] for f in frames] == ["hello", "output", "output"]
+        assert frames[-1]["end"] == len(prefix + missed + tail[0])
+        return
+    received = b""
+    for frame in frames[1:-1]:
+        assert frame["type"] == "output"
+        received += base64.b64decode(frame["b64"])
+        assert frame["end"] == len(prefix) + len(received)
+    assert received == missed + b"".join(tail)
+    assert frames[-1] == {"type": "exit", "end": term.end, "code": 3}
+    assert closes == [1000]
+
+
 def test_the_socket_refuses_a_closed_terminal(client):
     from starlette.websockets import WebSocketDisconnect
     with client.websocket_connect(f"{BASE}/terminals/socket?id=nope") as ws:
