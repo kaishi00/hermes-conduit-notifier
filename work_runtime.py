@@ -28,7 +28,7 @@ _lock = threading.RLock()
 _alarms = {}
 _stopped = False
 BRIEF = ("Assignment runtime: never spend a step on work_progress alone: send it alongside your next tool call, and a last "
-         "report inside the completed or needs_input one. After launching notified jobs or asks reply exactly [SILENT], no words with it: the "
+         "report inside the completed or needs_input one. After launching notified jobs or asks reply exactly [SILENT], no words with it (one line to the user instead if they wrote here this turn): the "
          "wait is recorded for you, no polling (assignment=waiting only to add exit_only). assignment=needs_input for review or a decision, blocked for internal failure. "
          "Steps, found, assumes, changed and decided may accompany a transition. When the user settles or changes something "
          "with you here, record it as decided in one line; they never need to repeat it to the coordinator. "

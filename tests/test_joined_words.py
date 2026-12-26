@@ -5,6 +5,7 @@ user that goes to another bot (Eric, 2026-12-25).
 """
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -122,6 +123,87 @@ def test_a_result_joined_to_a_hidden_update_is_nobodys_message(home):
     assert preview(home) == {"role": "note", "text": " ".join(NOTE.split()), "at": 20.0}
     assert pulse(home) == [[]] * 4
     assert work._users_words(home, CHAT) == "" and not work_coord.user_wrote(home, CHAT)
+
+
+@pytest.mark.parametrize("fold", [None, "summary first", "summary last"])
+@pytest.mark.parametrize("parts", [(NOTE, MINE), (MINE, NOTE, WAKE)])
+def test_the_board_keeps_only_the_users_words(home, monkeypatch, parts, fold):
+    said, words = [], joined(*parts)
+    store = SimpleNamespace(home=home, get_meta=lambda key: "0", set_meta=lambda *_: None,
+                            event_add=lambda ref, who, kind, text, **_: said.append((who, text)) or True)
+    monkeypatch.setattr(work_coord, "sent_there", lambda *_: [])
+    monkeypatch.setattr(work_coord, "_refile", lambda *_: None)
+    add(home, folded(words, fold) if fold else words, marked(MINE))
+    assert work_coord.read_user_words(home, store, SimpleNamespace(ref="W1", session_id=CHAT, kind="workstream")) == 1
+    assert said == [("user", " ".join(MINE.split()))]
+
+
+def test_the_board_leaves_out_what_a_compaction_repeats_and_keeps_what_it_set_aside(home, monkeypatch):
+    """The request a compaction repeats for the model isn't the user writing (2026-12-26: its wait read as unanswered);
+    what they did write may stand only in the row it set aside."""
+    said, marks = [], {}
+    store = SimpleNamespace(home=home, get_meta=marks.get, set_meta=marks.__setitem__,
+                            event_add=lambda ref, who, kind, text, **kw: said.append((kw["key"], text)) or True)
+    monkeypatch.setattr(work_coord, "sent_there", lambda *_: [])
+    monkeypatch.setattr(work_coord, "_refile", lambda *_: None)
+    work_item = SimpleNamespace(ref="W1", session_id=CHAT, kind="workstream")
+    add(home, "Use the staging key")
+    with sqlite3.connect(home / "state.db") as con:
+        con.execute("ALTER TABLE messages ADD COLUMN compacted INTEGER DEFAULT 0")
+        con.execute("UPDATE messages SET active = 0, compacted = 1")
+    add(home, "[Current user objective preserved from compacted history]\nUse the staging key", json.dumps({"model_only": True}))
+    assert work_coord.read_user_words(home, store, work_item) == 1
+    assert [text for _, text in said] == ["Use the staging key"]
+
+
+def test_the_board_takes_each_message_once_however_a_compaction_stored_it(home, monkeypatch):
+    said, marks = {}, {}
+    store = SimpleNamespace(home=home, get_meta=marks.get, set_meta=marks.__setitem__,
+                            event_add=lambda ref, who, kind, text, **kw: kw["key"] not in said and not said.update({kw["key"]: text}))
+    monkeypatch.setattr(work_coord, "sent_there", lambda *_: [NOTE])
+    monkeypatch.setattr(work_coord, "_refile", lambda *_: None)
+    work_item = SimpleNamespace(ref="W1", session_id=CHAT, kind="workstream")
+    read = lambda: work_coord.read_user_words(home, store, work_item)  # noqa: E731
+    with sqlite3.connect(home / "state.db") as con:
+        for column in ("compacted INTEGER DEFAULT 0", "message_uid TEXT DEFAULT ''", "absorbed_message_uids TEXT"):
+            con.execute(f"ALTER TABLE messages ADD COLUMN {column}")
+
+    def stored(text, uid, at, absorbed=None):
+        add(home, text, at=at)
+        with sqlite3.connect(home / "state.db") as con:
+            con.execute("UPDATE messages SET message_uid = ?, absorbed_message_uids = ? WHERE id = (SELECT MAX(id) FROM messages)", (uid, absorbed))
+
+    stored("Use the staging key", "a", 10.0), stored(NOTE, "n", 11.0), stored("and skip the lab", "b", 12.0)
+    with sqlite3.connect(home / "state.db") as con:
+        con.execute("UPDATE messages SET active = 0, compacted = 1")
+        con.execute("UPDATE messages SET compacted = 0 WHERE message_uid = 'b'")  # carried over: marked as if taken back
+    stored(joined("Use the staging key", NOTE, "and skip the lab"), "a", 10.0, '["n", "b"]')
+    stored("[STILL IN PROGRESS — the request this turn is working on]\nand skip the lab", "", 13.0)
+    assert read() == 2 and list(said.values()) == ["Use the staging key", "and skip the lab"]
+    stored(folded("Use the staging key", "summary first"), "a", 10.0)
+    assert read() == 0
+
+
+@pytest.mark.parametrize("text,at,absorbed,read", [
+    ("Use the staging key", 10.0, "null", ["Use the staging key"]),
+    ("Use the staging key", 10.0, "7", ["Use the staging key"]),
+    ("Use the staging key", 10.0, "not json", ["Use the staging key"]),
+    ("[a stored file]", 10.0, None, ["Use the staging key"]),  # its words put in a file: the time says it's the same one
+    ("[a summary] Use the staging key", 30.0, None, ["Use the staging key"]),  # stored at another time: its words do
+    ("Skip the lab", 30.0, None, ["Use the staging key", "Skip the lab"]),  # neither: a message of its own
+])
+def test_a_copy_is_read_as_the_first_row_with_its_uid(home, text, at, absorbed, read):
+    with sqlite3.connect(home / "state.db") as con:
+        for column in ("compacted INTEGER DEFAULT 0", "message_uid TEXT DEFAULT 'a'", "absorbed_message_uids TEXT"):
+            con.execute(f"ALTER TABLE messages ADD COLUMN {column}")
+        insert = "INSERT INTO messages (session_id, role, content, timestamp, active, compacted, absorbed_message_uids) VALUES (?, 'user', ?, ?, ?, ?, ?)"
+        con.execute(insert, (CHAT, "Use the staging key", 10.0, 0, 1, None))
+        con.execute(insert, (CHAT, text, at, 1, 0, absorbed))
+        assert [row[1] for row in work_coord.as_first_saved(con, CHAT, 0)[0]] == read
+
+
+def test_the_mark_is_spelled_the_same_in_the_query():
+    assert f'"{joined_words.DRAWN}"' in pulse_hermes._shown()
 
 
 def test_a_message_kept_from_the_model_is_never_read(home):

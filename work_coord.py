@@ -565,6 +565,75 @@ def _refile(store: work_store.Store, work: work_store.Work) -> None:
     store.set_meta(_REFILED + work.ref, "1")
 
 
+def _model_only(given: Any) -> bool:
+    """Whether Hermes marks the row as written for the model, such as the request a compaction repeats: no one's message."""
+    try:
+        return bool(given) and json.loads(given).get("model_only") is True
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def nothing_of_theirs(content: Any, shown: Optional[str], given: Any, ours: list[str]) -> bool:
+    """Whether a saved user row surely holds no words of the user's: Hermes wrote it, or all of it is texts the plugin
+    sent there (``sent_there``), each whole. Stricter than ``own_words``, where a part of one is enough."""
+    if shown not in (None, "steer") or _model_only(given):
+        return True
+    if not isinstance(content, str):
+        return False
+    content = joined_words.unfolded(content)
+    text = _RESTATED.sub("\n", STEERED.sub(lambda match: f"\n{match[1]}\n", content))
+    # Words added to a running turn are someone's, whatever they start with, and so is a request repeated.
+    if shown is None and text == content and hermes_own(content):
+        return True
+    for own in ours:
+        text = text.replace(own, "\n")
+    return not text.strip()
+
+
+def as_first_saved(db: sqlite3.Connection, session_id: str, after: int, limit: int = -1) -> tuple[list[tuple], int]:
+    """The messages in the user rows this chat still has past row ``after``, each once as it was first saved: (id,
+    content, display kind, time, metadata), and the last of those rows. A compaction stores what it keeps again and can
+    drop its display fields, fold its summary into it or join two messages into one row; ``message_uid`` stays, and
+    ``absorbed_message_uids`` names the ones joined to it."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
+    a = {name: name if name in columns else "NULL"
+         for name in ("display_kind", "timestamp", "display_metadata", "message_uid", "absorbed_message_uids")}
+    stands = "" if "active" not in columns else " AND (active = 1 OR compacted = 1)" if "compacted" in columns else " AND active = 1"
+    rows = db.execute(f"SELECT id, content, {a['timestamp']}, {a['message_uid']}, {a['absorbed_message_uids']} FROM messages "
+                      f"WHERE session_id = ? AND role = 'user'{stands} AND id > ? ORDER BY id LIMIT ?",
+                      (session_id, after, limit)).fetchall()
+    # Its first row, still standing or not: one a compaction carried over is marked as if taken back (work_intent.stands).
+    first = {} if not rows or "message_uid" not in columns else dict(db.execute(
+        "SELECT message_uid, MIN(id) FROM messages WHERE session_id = ? AND role = 'user' AND message_uid != '' GROUP BY message_uid",
+        (session_id,)))
+
+    def original(row_id: int, content: Any, at: Any, uid: str) -> int:
+        """The first row with this one's uid, unless neither its time nor its words are this one's. A copy may have
+        only one of them: Hermes shortens words, or puts a picture or a stored file in their place."""
+        found = first.get(uid, row_id)
+        words, when = db.execute(f"SELECT content, {a['timestamp']} FROM messages WHERE id = ?", (found,)).fetchone()
+        same = when == at or (isinstance(words, str) and isinstance(content, str) and words.strip() in content)
+        return found if same else row_id
+
+    ids: dict[int, None] = {}
+    for row_id, content, at, uid, absorbed in rows:
+        if uid:
+            try:
+                others = json.loads(absorbed) if absorbed else []
+            except ValueError:
+                others = []
+            ids[original(row_id, content, at, uid)] = None
+            if isinstance(others, list):
+                ids.update(dict.fromkeys(first[one] for one in others if isinstance(one, str) and one in first))
+        elif at is not None:  # a copy has its words and time (work_intent.stands)
+            ids[db.execute("SELECT MIN(id) FROM messages WHERE session_id = ? AND role = 'user' AND content = ? AND timestamp = ?",
+                           (session_id, content, at)).fetchone()[0] or row_id] = None
+        else:
+            ids[row_id] = None
+    picked = f"SELECT id, content, {a['display_kind']}, {a['timestamp']}, {a['display_metadata']} FROM messages WHERE id = ?"
+    return [db.execute(picked, (one,)).fetchone() for one in sorted(ids)], rows[-1][0] if rows else after
+
+
 def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) -> int:
     """Reads the user's own words from a workstream's saved messages into
     the ledger: its user rows since the last read, less everything the
@@ -589,15 +658,11 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
         return 0
     try:
         columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
-        active = " AND active = 1" if "active" in columns else ""
         kind = "display_kind" if "display_kind" in columns else "NULL"
         stamp = "timestamp" if "timestamp" in columns else "0"
         meta = "display_metadata" if "display_metadata" in columns else "NULL"
         picked = f"id, content, {kind}, {stamp}, {meta}"
-        rows = db.execute(f"SELECT {picked} FROM messages WHERE session_id = ? AND "
-                          f"role = 'user'{active} AND id > ? ORDER BY id LIMIT 200",
-                          (work.session_id, cursor)).fetchall()
-        last = rows[-1][0] if rows else cursor
+        rows, last = as_first_saved(db, work.session_id, cursor, 200)
         rows = [found for row in rows if (found := _as_written(db, picked, work.session_id, row))]
     except sqlite3.Error:
         return 0
@@ -608,7 +673,7 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
     ours = sent_there(store, work)
     kept = 0
     for row_id, content, display_kind, stamp, given in rows:
-        if not isinstance(content, str) or display_kind not in (None, "steer"):
+        if not isinstance(content, str) or display_kind not in (None, "steer") or _model_only(given):
             continue
         if display_kind is None:
             content = joined_words.drawn(content, given)
