@@ -602,9 +602,19 @@ def as_first_saved(db: sqlite3.Connection, session_id: str, after: int, limit: i
     rows = db.execute(f"SELECT id, content, {a['timestamp']}, {a['message_uid']}, {a['absorbed_message_uids']} FROM messages "
                       f"WHERE session_id = ? AND role = 'user'{stands} AND id > ? ORDER BY id LIMIT ?",
                       (session_id, after, limit)).fetchall()
+    # Its first row, still standing or not: one a compaction carried over is marked as if taken back (work_intent.stands).
     first = {} if not rows or "message_uid" not in columns else dict(db.execute(
         "SELECT message_uid, MIN(id) FROM messages WHERE session_id = ? AND role = 'user' AND message_uid != '' GROUP BY message_uid",
         (session_id,)))
+
+    def original(row_id: int, content: Any, at: Any, uid: str) -> int:
+        """The first row with this one's uid, unless neither its time nor its words are this one's. A copy may have
+        only one of them: Hermes shortens words, or puts a picture or a stored file in their place."""
+        found = first.get(uid, row_id)
+        words, when = db.execute(f"SELECT content, {a['timestamp']} FROM messages WHERE id = ?", (found,)).fetchone()
+        same = when == at or (isinstance(words, str) and isinstance(content, str) and words.strip() in content)
+        return found if same else row_id
+
     ids: dict[int, None] = {}
     for row_id, content, at, uid, absorbed in rows:
         if uid:
@@ -612,7 +622,9 @@ def as_first_saved(db: sqlite3.Connection, session_id: str, after: int, limit: i
                 others = json.loads(absorbed) if absorbed else []
             except ValueError:
                 others = []
-            ids.update(dict.fromkeys(first[one] for one in (uid, *others) if isinstance(one, str) and one in first))
+            ids[original(row_id, content, at, uid)] = None
+            if isinstance(others, list):
+                ids.update(dict.fromkeys(first[one] for one in others if isinstance(one, str) and one in first))
         elif at is not None:  # a copy has its words and time (work_intent.stands)
             ids[db.execute("SELECT MIN(id) FROM messages WHERE session_id = ? AND role = 'user' AND content = ? AND timestamp = ?",
                            (session_id, content, at)).fetchone()[0] or row_id] = None

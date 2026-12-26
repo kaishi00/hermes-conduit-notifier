@@ -272,3 +272,9 @@ def test_a_hermes_that_does_not_say_where_a_turn_began(chat, lost, joins, quiet)
 def test_a_message_of_no_known_workstream_keeps_hermes_rule(chat):
     chat.sent(), chat.turn(NOTE), chat.say(STEER.format(PEER), "steer")
     assert chat.silent() is False
+
+
+def test_continue_is_spelled_as_the_app_sends_it():
+    from conduit_push import hidden_silence, work_tool
+    assert all(text.startswith(hidden_silence.CONTINUED) for text in (work_tool.APP_CONTINUE, work_tool.APP_CONTINUE_UNCERTAIN))
+    assert not work_tool.APP_CHECK.startswith(hidden_silence.CONTINUED)

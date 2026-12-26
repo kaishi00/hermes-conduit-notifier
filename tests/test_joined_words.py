@@ -184,6 +184,24 @@ def test_the_board_takes_each_message_once_however_a_compaction_stored_it(home, 
     assert read() == 0
 
 
+@pytest.mark.parametrize("text,at,absorbed,read", [
+    ("Use the staging key", 10.0, "null", ["Use the staging key"]),
+    ("Use the staging key", 10.0, "7", ["Use the staging key"]),
+    ("Use the staging key", 10.0, "not json", ["Use the staging key"]),
+    ("[a stored file]", 10.0, None, ["Use the staging key"]),  # its words put in a file: the time says it's the same one
+    ("[a summary] Use the staging key", 30.0, None, ["Use the staging key"]),  # stored at another time: its words do
+    ("Skip the lab", 30.0, None, ["Use the staging key", "Skip the lab"]),  # neither: a message of its own
+])
+def test_a_copy_is_read_as_the_first_row_with_its_uid(home, text, at, absorbed, read):
+    with sqlite3.connect(home / "state.db") as con:
+        for column in ("compacted INTEGER DEFAULT 0", "message_uid TEXT DEFAULT 'a'", "absorbed_message_uids TEXT"):
+            con.execute(f"ALTER TABLE messages ADD COLUMN {column}")
+        insert = "INSERT INTO messages (session_id, role, content, timestamp, active, compacted, absorbed_message_uids) VALUES (?, 'user', ?, ?, ?, ?, ?)"
+        con.execute(insert, (CHAT, "Use the staging key", 10.0, 0, 1, None))
+        con.execute(insert, (CHAT, text, at, 1, 0, absorbed))
+        assert [row[1] for row in work_coord.as_first_saved(con, CHAT, 0)[0]] == read
+
+
 def test_the_mark_is_spelled_the_same_in_the_query():
     assert f'"{joined_words.DRAWN}"' in pulse_hermes._shown()
 
