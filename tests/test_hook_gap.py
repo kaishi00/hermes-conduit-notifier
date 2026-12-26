@@ -1,4 +1,6 @@
 """The plugin's rules hold while Hermes reloads its plugins (hook_gap, notifier#1982)."""
+import contextvars
+import json
 import sys
 import threading
 import time
@@ -44,9 +46,10 @@ def hermes(monkeypatch):
     gap.uninstall(manager)
 
 
-def _load(manager, rule, refuse=lambda **kwargs: {"action": "block", "message": "gone"}):
+def _load(manager, rule, refuse=lambda **kwargs: {"action": "block", "message": "gone"},
+          unchecked=lambda **kwargs: "unchecked"):
     def load():
-        assert gap.install(types.SimpleNamespace(_manager=manager), refuse)
+        assert gap.install(types.SimpleNamespace(_manager=manager), refuse, unchecked)
         manager._hooks.setdefault("pre_tool_call", []).append(gap.held(rule))
         manager._hooks.setdefault("pre_llm_call", []).append(gap.held(lambda **kwargs: None))
         manager._hooks.setdefault("pre_approval_request", []).append(gap.held(lambda **kwargs: None))
@@ -103,7 +106,139 @@ def test_other_hooks_and_a_manager_without_the_plugin_are_hermes_own(hermes):
     guard = type(hermes).invoke_hook
     _load(hermes, lambda **kwargs: None)()
     assert type(hermes).invoke_hook is guard and not getattr(guard.__wrapped__, "__conduit_hook_gap__", False)
-    assert not gap.install(types.SimpleNamespace(), lambda **kwargs: None)
+    assert not gap.install(types.SimpleNamespace(), lambda **kwargs: None, lambda **kwargs: None)
+
+
+BLOCK = {"action": "block", "message": "timed out or is still running"}
+
+
+def test_a_rule_hermes_passed_over_isnt_asked_again(hermes, monkeypatch):
+    """notifier#2005: after a timeout Hermes blocks the call itself, and asking again ran the slow rule on every call."""
+    asked_ = []
+    monkeypatch.setattr(type(hermes), "invoke_hook",
+                        lambda self, hook_name, **kwargs: [BLOCK] if hook_name == "pre_tool_call" else [])
+    _load(hermes, lambda **kwargs: asked_.append("tool"))()
+    hermes._hooks["pre_llm_call"] = [gap.held(lambda **kwargs: asked_.append("llm"))]
+    hermes._hooks["transform_tool_result"] = [gap.held(lambda **kwargs: asked_.append("result"))]
+    assert hermes.invoke_hook("pre_tool_call", tool_name="a") == [BLOCK]
+    assert hermes.invoke_hook("transform_tool_result") == ["unchecked"]
+    assert asked_ == []
+    # A turn's start is another turn's each time: asked once, for a room's rules and whether a guest may write.
+    hermes.invoke_hook("pre_llm_call")
+    assert asked_ == ["llm"]
+
+
+def test_a_turns_start_asked_late_is_waited_for_so_long(hermes, monkeypatch):
+    go, where = threading.Event(), contextvars.ContextVar("where", default="")
+    monkeypatch.setattr(type(hermes), "invoke_hook", lambda self, hook_name, **kwargs: [])
+    monkeypatch.setattr(gap, "LATE_S", 0.05)
+    _load(hermes, lambda **kwargs: None)()
+    where.set("this turn")
+    hermes._hooks["pre_llm_call"] = [gap.held(lambda **kwargs: {"context": where.get()})]
+    assert hermes.invoke_hook("pre_llm_call") == [{"context": "this turn"}]
+    hermes._hooks["pre_llm_call"] = [gap.held(lambda **kwargs: go.wait(5) and {"context": "late"})]
+    assert hermes.invoke_hook("pre_llm_call") == []
+    go.set()
+
+    def broken(**kwargs):
+        raise RuntimeError("no")
+    hermes._hooks["pre_llm_call"] = [gap.held(broken)]
+    assert hermes.invoke_hook("pre_llm_call") == []
+
+
+def test_a_profile_with_an_older_copy_still_has_its_search_checked(hermes, monkeypatch):
+    """The guard serves every profile in the process, and an older copy left it nothing to answer with."""
+    monkeypatch.setattr(type(hermes), "invoke_hook", lambda self, hook_name, **kwargs: [])
+    _load(hermes, lambda **kwargs: None)()
+    delattr(hermes, gap._UNCHECKED)
+    hermes._hooks["transform_tool_result"] = [gap.held(lambda **kwargs: "filtered")]
+    assert hermes.invoke_hook("transform_tool_result") == ["filtered"]
+
+
+def test_a_call_nobody_blocked_is_asked_even_with_the_rules_in_place(hermes, monkeypatch):
+    """Only a block settles a tool call: "approve", or a block Hermes ignores for want of a message, doesn't."""
+    for results in ([], [{"action": "approve", "message": "ok?"}], [{"action": "block"}], [{"action": "block", "message": ""}]):
+        gap.uninstall(hermes)
+        monkeypatch.setattr(type(hermes), "invoke_hook", lambda self, hook_name, _=results, **kwargs: list(_))
+        hermes._hooks.clear()
+        _load(hermes, lambda **kwargs: {"action": "block", "message": "no"})()
+        assert hermes.invoke_hook("pre_tool_call", tool_name="a") == [*results, {"action": "block", "message": "no"}]
+
+
+@pytest.mark.parametrize("name", ["pre_llm_call", "transform_tool_result"])
+def test_a_reload_that_starts_under_a_call_is_still_a_gap(hermes, name):
+    """The rules were there as the call began and are again after it, but not when Hermes looked."""
+    asked_ = []
+
+    def load(which):
+        def again():
+            _load(hermes, lambda **kwargs: None)()
+            hermes._hooks[name] = [gap.held(lambda **kwargs: asked_.append(which) or which)]
+        return again
+    load("old")()
+    own = type(hermes).invoke_hook.__wrapped__
+    hooks = hermes._hooks
+
+    class Emptied(dict):
+        def get(self, key, default=None):  # Hermes' look, after the guard's: the reload runs in between
+            looks.append(key)
+            if len(looks) == 2:
+                hermes._hooks = hooks
+                hermes.reload(load("new"))
+                return ()
+            return super().get(key, default)
+    looks = []
+    hermes._hooks = Emptied(hooks)
+    assert hermes.invoke_hook(name) == ["new"] and asked_ == ["new"] and own is not None
+
+
+def test_a_search_whose_check_hermes_didnt_wait_for_isnt_let_through(hermes, monkeypatch):
+    go, late = threading.Event(), []
+
+    def gives_up(self, hook_name, **kwargs):
+        # As Hermes does: the callback on a thread of its own with this call's context, left running.
+        for callback in self._hooks.get(hook_name, ()):
+            context = contextvars.copy_context()
+            thread = threading.Thread(target=lambda c=callback: context.run(c, **kwargs), daemon=True)
+            thread.start()
+            thread.join(kwargs["wait"])
+        return []
+    monkeypatch.setattr(type(hermes), "invoke_hook", gives_up)
+    _load(hermes, lambda **kwargs: None)()
+    hermes._hooks["transform_tool_result"] = [gap.held(lambda **kwargs: late.append(1) or go.wait(5) and "filtered")]
+    assert hermes.invoke_hook("transform_tool_result", wait=0.05) == ["unchecked"] and late == [1]
+    go.set()  # one that ends as Hermes gives up on it: its own answer, not a failed search
+    assert hermes.invoke_hook("transform_tool_result", wait=5) == ["filtered"]
+    hermes._hooks["transform_tool_result"] = [gap.held(lambda **kwargs: None)]
+    assert hermes.invoke_hook("transform_tool_result", wait=5) == []
+
+
+def test_a_checked_result_is_left_as_hermes_has_it(hermes):
+    _load(hermes, lambda **kwargs: None)()
+    hermes._hooks["transform_tool_result"] = [lambda **kwargs: "another plugin's", gap.held(lambda **kwargs: "filtered")]
+    assert hermes.invoke_hook("transform_tool_result") == ["another plugin's", "filtered"]
+
+
+def test_an_older_versions_guard_is_replaced_without_a_restart(hermes):
+    own = type(hermes).invoke_hook
+    _load(hermes, lambda **kwargs: None)()
+    older = type(hermes).invoke_hook
+    setattr(older, "__conduit_hook_gap__", True)
+    _load(hermes, lambda **kwargs: None)()
+    newer = type(hermes).invoke_hook
+    assert newer is not older and newer.__wrapped__ is own
+    # An older version's callback, in a profile with a copy of its own, says only that it was asked.
+    def old(**kwargs):
+        gap._shared().ran.get().append(old)
+    hermes._hooks["transform_tool_result"] = [old]
+    assert hermes.invoke_hook("transform_tool_result") == []
+
+
+def test_a_search_that_wasnt_checked_fails_and_other_results_go_on():
+    # Without a room's name in it, a hit can still be a room's helper: only the store tells.
+    answer = json.loads(plugin._search_unchecked(tool_name="session_search", result='{"results": []}'))
+    assert answer == {"success": False, "error": plugin.room_rules.SEARCH_FAILED}
+    assert plugin._search_unchecked(tool_name="terminal", result="x") is None
 
 
 def test_every_hook_that_carries_a_rule_is_held():
