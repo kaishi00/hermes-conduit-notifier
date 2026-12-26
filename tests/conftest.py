@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import urllib.request
@@ -227,6 +228,26 @@ def _open_request_checks_stop_with_the_test():
     # stand-in for Hermes' profile scope counts it as the test's own work.
     for stall in _plugin_copies(("work_stall",)):
         stall.cancel()
+
+
+@pytest.fixture(autouse=True)
+def _desktop_watchers_stop_with_the_test():
+    yield
+    # Reading /link-status or /sessions/desktop-views starts a watcher that
+    # looks for a gateway until the process ends. Left running, it finds the
+    # stand-in gateway of a later test and takes over its handlers (notifier
+    # #2038). Found by its thread: each test file loads a copy of the
+    # dashboard's files under a name of its own. It ends the way a newer load
+    # of the files ends it, at its next look (1 s at most).
+    for thread in threading.enumerate():
+        watch = getattr(thread, "_target", None) if thread.name == "conduit-desktop-views" else None
+        if watch is None:  # another thread, or one that just ended
+            continue
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(watch.__globals__["core"], "superseded", lambda: True)
+            watch.__self__._wake.set()
+            thread.join(timeout=10)
+        assert not thread.is_alive(), "a Desktop watcher outlived its test"
 
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
