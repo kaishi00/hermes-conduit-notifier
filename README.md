@@ -2526,7 +2526,8 @@ and every bot's own setting too:
   `hermes -p <bot> conduit-push work status` prints the day's counts: reads
   and their tokens, flags, work update turns, and messages with how far
   each got.
-- In the new way of working, the helper instead decides per workstream whether
+- In the new way of working, and only with Coordination on Automatic, the
+  helper instead decides per workstream whether
   a report concerns it, and the plugin puts the report in that one's inbox
   for its next turn, or into its chat at once when it can't wait. A
   workstream that knows who needs a fact sends it itself (`work_progress`
@@ -2785,9 +2786,11 @@ With it on:
   out at a time. A job notice that never arrived is sent again.
 - Done means it said so and gave its answer. It's put away by itself only when
   nothing came after that; otherwise the Bot Chat puts it away.
-- Workstreams tell each other what matters. One names who should hear a
-  finding, or, with Coordination on Automatic, a small model picks. A finding
-  is passed on as data, never as permission.
+- With Coordination on Automatic, workstreams tell each other what matters:
+  one names who should hear a finding, or a small model picks. A finding is
+  passed on as data, never as permission. On Ask Me First, the default, no
+  model reads along, and findings wait on the board for the Bot Chat's next
+  turn.
 - A workstream may ask another bot on the same Hermes for help with its task,
   and start or pass on separate work the user asks for in its chat.
 
