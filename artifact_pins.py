@@ -379,25 +379,37 @@ class RemovedStore(_StateFile):
         return self._load()["removed"]
 
     def change(self, body: Any) -> dict[str, Any]:
-        """``{"remove": [ids]}`` or ``{"restore": [ids]}``."""
+        """``{"remove": [ids]}`` or ``{"restore": [ids]}``. A removal answers
+        ``was``: when each one that was out already had been taken out. A
+        restore sent with it puts those back to that, not into the lists, so
+        Undo leaves what an earlier removal did."""
         actions = [name for name in ("remove", "restore") if isinstance(body, dict) and name in body]
         if len(actions) != 1:
             raise PinError("invalid", "The body must name what to remove or to restore")
         ids = body[actions[0]]
         if not isinstance(ids, list) or not 0 < len(ids) <= MAX_REMOVED_IDS or not all(map(_is_id, ids)):
             raise PinError("invalid", f"Up to {MAX_REMOVED_IDS} artifacts' paths or URLs are needed")
-        ids = list(dict.fromkeys(ids))
+        restoring = actions[0] == "restore"
+        was = body.get("was") if restoring else None
+        earlier = _normalized_removed({"removed": was})["removed"]
+        sent = {key: _removed_key(key) for key in ids}
+        ids = list(dict.fromkeys(sent.values()))
         with self._locked() as state:
             removed = state["removed"]
-            changed = sum((key in removed) == (actions[0] == "restore") for key in ids)
-            if actions[0] == "restore":
+            changed = 0 if restoring else sum(key not in removed for key in ids)
+            before = {key: removed[kept] for key, kept in sent.items() if kept in removed}
+            if restoring:
                 for key in ids:
-                    removed.pop(key, None)
+                    at = removed.pop(key, None)
+                    # Never later than it is: an Undo only ever goes back.
+                    if at is not None and key in earlier:
+                        removed[key] = min(at, earlier[key])
+                    changed += removed.get(key) != at
             elif len(removed) + changed > MAX_REMOVED:
                 raise PinError("too_many", f"At most {MAX_REMOVED} artifacts can be removed; put some back first")
             else:
                 removed.update(dict.fromkeys(ids, self.clock()))
-        return {"changed": changed}
+        return {"changed": changed, **({"was": before} if before and not restoring else {})}
 
 
 # --- Helpers ---------------------------------------------------------------------
@@ -427,8 +439,8 @@ def _note(value: Any) -> Optional[str]:
 def _number(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    value = float(value)
-    return value if 0 <= value <= MAX_AT else None
+    # Compared before it's converted: a whole number can be too large for a float.
+    return float(value) if 0 <= value <= MAX_AT else None
 
 
 def _item(raw: Any) -> dict:
@@ -546,10 +558,20 @@ def _is_id(value: Any) -> bool:
     return True
 
 
+def _removed_key(key: str) -> str:
+    """One artifact, however its path was written: the lists read ``/a/b/``
+    and ``/a/b`` as the same one (artifacts_index._artifact_key)."""
+    return key if key.startswith(("http://", "https://")) else key.rstrip("/") or key
+
+
 def _normalized_removed(raw: Any) -> dict[str, Any]:
     kept = raw.get("removed") if isinstance(raw, dict) else None
-    removed = {key: _number(at) for key, at in (kept.items() if isinstance(kept, dict) else ()) if _is_id(key)}
-    return {"version": VERSION, "removed": {key: at for key, at in removed.items() if at is not None}}
+    removed: dict[str, float] = {}
+    for key, value in kept.items() if isinstance(kept, dict) else ():
+        at = _number(value) if _is_id(key) else None
+        if at is not None:
+            removed[_removed_key(key)] = max(at, removed.get(_removed_key(key), at))
+    return {"version": VERSION, "removed": removed}
 
 
 def _encoded(state: dict[str, Any]) -> str:

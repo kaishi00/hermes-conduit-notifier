@@ -1450,3 +1450,188 @@ def test_an_ssh_machine_that_never_answers_leaves_the_result_unknown(tree):
 
     remote._fs._execute = lost
     assert remote.delete_artifacts(agreed)["results"] == [{"id": str(tree / "a.txt"), "status": "unknown"}]
+
+
+# --- Names that end in a space or a line break ------------------------------------
+# Hermes trims a path before it looks, and $(...) drops the line breaks that end
+# what it prints: either way the name left is another file's.
+
+
+def _as_hermes_trims(raw):
+    return os.path.realpath(os.path.expanduser(raw.strip()))
+
+
+def _twins(tree, tail):
+    """A folder whose name ends in ``tail``, beside one with the same name without it."""
+    own, twin = tree / f"box{tail}", tree / "box"
+    for folder in (own, twin):
+        (folder / "sub").mkdir(parents=True)
+        (folder / "a.txt").write_text(folder.name)
+        (folder / "sub" / "b.txt").write_text(folder.name)
+    return own, twin
+
+
+def _files(folder):
+    return {str(path.relative_to(folder)): path.read_text() if path.is_file() else None for path in folder.rglob("*")}
+
+
+def _workspace(tree, kind):
+    return wf.LocalWorkspace(_as_hermes_trims) if kind == "local" else wf.SshWorkspace(kind(tree))
+
+
+@pytest.mark.parametrize("above", [False, True])
+@pytest.mark.parametrize("tail", ["\n", "\n\n", " "])
+@pytest.mark.parametrize("kind", ["local", _LocalShell, _BsdShell])
+def test_every_change_stays_in_the_folder_named_not_the_one_beside_it(tree, kind, tail, above):
+    own, twin = _twins(tree, tail)
+    before, folder = _files(twin), _workspace(tree, kind)
+    root, at = str(tree if above else own), str(own)
+    assert {entry["path"] for entry in folder.list_dir(root, at)["entries"]} \
+        == {str(own.resolve() / "a.txt"), str(own.resolve() / "sub")}
+    folder.save(root, f"{at}/a.txt", "edited", None)
+    folder.new_file(root, at, "new.txt", "n")
+    folder.upload(root, at, "up.bin", b"u")
+    folder.mkdir(root, at, "made")
+    folder.duplicate(root, f"{at}/a.txt")
+    folder.duplicate(root, f"{at}/sub")
+    folder.move(root, f"{at}/new.txt", f"{at}/made", "moved.txt")
+    folder.delete(root, f"{at}/sub")
+    assert _files(own) == {"a.txt": "edited", "a copy.txt": "edited", "up.bin": "u", "made": None,
+                           "made/moved.txt": "n", "sub copy": None, "sub copy/b.txt": own.name}
+    checked = folder.check_artifacts([f"{at}/a.txt"])["files"]
+    assert checked[0]["path"] == str(own.resolve() / "a.txt")
+    assert folder.delete_artifacts(_agreed(checked))["results"][0]["status"] == "deleted"
+    assert not (own / "a.txt").exists() and _files(twin) == before
+
+
+@pytest.mark.parametrize("tail", ["\n", " "])
+@pytest.mark.parametrize("kind", ["local", _LocalShell, _BsdShell])
+def test_a_file_whose_name_ends_in_a_space_goes_itself_never_the_one_without_it(tree, kind, tail):
+    folder, root = _workspace(tree, kind), str(tree)
+    twin = tree / "plan.txt"
+    twin.write_text("keep")
+    for name in ("one", "two", "three", "four"):
+        (tree / f"{name}.txt{tail}").write_text(name)
+        (tree / f"{name}.txt").write_text("keep")
+    folder.delete(root, f"{tree}/one.txt{tail}")
+    folder.move(root, f"{tree}/two.txt{tail}", str(tree / "docs"), "two.txt")
+    folder.duplicate(root, f"{tree}/three.txt{tail}", str(tree / "docs"))
+    checked = folder.check_artifacts([f"{tree}/four.txt{tail}"])["files"]
+    assert checked[0]["path"] == f"{tree.resolve()}/four.txt{tail}" and checked[0]["size"] == len("four")
+    assert folder.delete_artifacts(_agreed(checked))["results"][0]["status"] == "deleted"
+    assert [(tree / f"{name}.txt{tail}").exists() for name in ("one", "two", "three", "four")] == [False, False, True, False]
+    assert {(tree / f"{name}.txt").read_text() for name in ("one", "two", "three", "four")} == {"keep"}
+    assert (tree / "docs" / "two.txt").read_text() == "two"
+    # Without a file of its own, the name is gone: never the other one.
+    with pytest.raises(wf.WorkspaceError) as exc:
+        folder.delete(root, f"{twin}{tail}")
+    assert exc.value.status == 404 and twin.read_text() == "keep"
+    assert folder.check_artifacts([f"{twin}{tail}"])["files"] == [{"id": f"{twin}{tail}", "refused": "gone"}]
+
+
+@pytest.mark.parametrize("kind", ["local", _LocalShell])
+def test_a_file_hermes_reads_as_another_is_never_saved_over(tree, kind):
+    # Hermes' file route trims, so the text on screen is notes.txt's.
+    own = tree / "notes.txt "
+    own.write_text("mine")
+    with pytest.raises(wf.WorkspaceError) as exc:
+        _workspace(tree, kind).save(str(tree), str(own), "nothing here\n", own.stat().st_mtime)
+    assert exc.value.status == 409 and own.read_text() == "mine" and (tree / "notes.txt").read_text() == "nothing here\n"
+
+
+@pytest.mark.parametrize("kind", ["local", _LocalShell])
+def test_a_secrets_name_with_a_space_after_it_is_still_refused(tree, kind):
+    secret = tree / ".env "
+    secret.write_text("KEY=1")
+    folder = _workspace(tree, kind)
+    with pytest.raises(wf.WorkspaceError) as exc:
+        folder.duplicate(str(tree), str(secret))
+    assert exc.value.status == 403
+    assert folder.check_artifacts([str(secret)])["files"] == [{"id": str(secret), "refused": "protected"}]
+
+
+@pytest.mark.parametrize("shell", [_LocalShell, _BsdShell])
+def test_ssh_follows_a_link_into_a_folder_whose_name_ends_in_a_line_break(tree, shell):
+    own, twin = _twins(tree, "\n")
+    before = _files(twin)
+    (own / "sub" / "to-file").symlink_to("../a.txt")
+    (own / "sub" / "to-folder").symlink_to(own)
+    (own / "out").symlink_to(twin / "a.txt")
+    remote = wf.SshWorkspace(shell(tree))
+    remote.save(str(own), f"{own}/sub/to-file", "through", None)
+    remote.new_file(str(own), f"{own}/sub/to-folder", "in.txt", "i")
+    assert (own / "a.txt").read_text() == "through" and (own / "in.txt").read_text() == "i"
+    # The folder beside it isn't inside this one.
+    with pytest.raises(wf.WorkspaceError) as exc:
+        remote.save(str(own), f"{own}/out", "lost", None)
+    assert exc.value.status == 403 and _files(twin) == before
+
+
+def test_moving_or_duplicating_a_link_from_outside_the_folder_is_refused(tree):
+    folder, root = _as_hermes_reads(tree), str(tree / "docs")
+    link = tree / "outside-link"
+    link.symlink_to(tree / "docs" / "guide.md")
+    before = _files(tree / "docs")
+    for change in (lambda: folder.move(root, str(link), root, "moved.md"), lambda: folder.duplicate(root, str(link))):
+        with pytest.raises(wf.WorkspaceError) as exc:
+            change()
+        assert exc.value.status == 403
+    assert link.is_symlink() and _files(tree / "docs") == before
+    # The same file by its own path still moves.
+    folder.move(root, str(tree / "docs" / "guide.md"), root, "moved.md")
+    assert (tree / "docs" / "moved.md").exists()
+
+
+def test_a_slow_ssh_delete_still_answers_within_its_request(tree, monkeypatch):
+    remote, target = ssh(tree), tree / "a.txt"
+    target.write_text("one")
+    agreed = _agreed(remote.check_artifacts([str(target)])["files"])
+    execute, clock, asked = remote._fs._execute, [100.0], []
+    monkeypatch.setattr(wf.time, "monotonic", lambda: clock[0])
+
+    def slow(command, **kwargs):
+        asked.append(("rm -f" in command, kwargs["timeout"]))
+        clock[0] += took
+        return execute(command, **kwargs)
+
+    remote._fs._execute = slow
+    # Held up past its own limit (another command had the connection): nothing is sent to delete.
+    took = 20
+    assert remote.delete_artifacts(agreed)["results"] == [{"id": str(target), "status": "failed"}]
+    assert target.exists() and [deleting for deleting, _ in asked] == [False]
+    asked.clear()
+    took = 11
+    assert remote.delete_artifacts(agreed)["results"] == [{"id": str(target), "status": "deleted"}]
+    assert [deleting for deleting, _ in asked] == [False, True] and took + asked[1][1] < 30
+
+
+def test_an_ssh_machine_that_cant_be_asked_deletes_nothing_and_says_so(tree):
+    remote, target = ssh(tree), tree / "a.txt"
+    target.write_text("one")
+    agreed = _agreed(remote.check_artifacts([str(target)])["files"])
+    remote._fs._execute = lambda command, **kwargs: {"output": "", "returncode": 255}
+    assert remote.delete_artifacts(agreed)["results"] == [{"id": str(target), "status": "failed"}]
+    assert target.exists()
+
+
+@pytest.mark.parametrize("tail", ["\n", " "])
+@pytest.mark.parametrize("kind", ["local", _LocalShell])
+def test_a_move_that_keeps_the_name_keeps_it_whole(tree, kind, tail):
+    folder, root, name = _workspace(tree, kind), str(tree), f"plan.txt{tail}"
+    for where in (tree, tree / "docs"):
+        (where / "plan.txt").write_text("keep")
+    (tree / name).write_text("mine")
+    # Onto itself, then into another folder: never over the one without the space.
+    folder.move(root, str(tree / name), root, name, overwrite=True)
+    assert (tree / name).read_text() == "mine" and (tree / "plan.txt").read_text() == "keep"
+    folder.move(root, str(tree / name), str(tree / "docs"), name, overwrite=True)
+    assert (tree / "docs" / name).read_text() == "mine" and (tree / "docs" / "plan.txt").read_text() == "keep"
+    # A name typed by a person is still trimmed.
+    folder.move(root, str(tree / "docs" / name), root, " new.txt ")
+    assert (tree / "new.txt").read_text() == "mine"
+
+
+def test_a_deep_path_of_names_that_end_in_a_space_is_just_not_there(tree):
+    with pytest.raises(wf.WorkspaceError) as exc:
+        _workspace(tree, "local").delete(str(tree), str(tree) + "/d " * 1200)
+    assert exc.value.status in (403, 404)

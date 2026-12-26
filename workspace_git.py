@@ -209,7 +209,9 @@ class Git:
                 raise GitError(409, "Git won't open this repository: its owner isn't the user Hermes runs as "
                                     "(safe.directory)")
             raise GitError(500, _message(result, "Git couldn't read this folder"))
-        top = result.out.strip().splitlines()[0] if result.out.strip() else ""
+        # Its own line break only: a folder's name may end in a space or a
+        # line break, and without it another repository would be changed.
+        top = result.out[:-1] if result.out.endswith("\n") else result.out
         if not top:
             return None
         return self._path.normpath(top)
@@ -263,7 +265,8 @@ class Git:
         relative to the top folder or absolute under it."""
         if not isinstance(raw, str) or not raw.strip() or "\0" in raw or len(raw) > 4096:
             raise GitError(400, "A file's path is required")
-        text = raw.strip()
+        # As status gave it, spaces around the name too: trimmed, it's another file's.
+        text = raw
         if self._path.isabs(text):
             text = self._path.relpath(self._path.normpath(text), top)
         text = text.replace("\\", "/") if self._path is os.path and os.sep == "\\" else text
