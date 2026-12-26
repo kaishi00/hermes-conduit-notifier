@@ -65,6 +65,12 @@ SEVERITIES = ("info", "warning", "critical")
 # unless the feed is off (Eric, 2026-12-11).
 PUSH_SETTINGS = ("off", "badge", "notify", "time-sensitive")
 DEFAULT_PUSH = "badge"
+# Which of a feed's unread reports light the Inbox dot: every one (the default),
+# warning and critical ones, only critical ones, or none (Eric, 2026-12-25).
+# Separate from push: the dot is a mark that stays until the report is read, a
+# notification is a one-off.
+INBOX_DOT_SETTINGS = ("all", "warning", "critical", "never")
+DEFAULT_INBOX_DOT = "all"
 
 MAX_FEEDS = 500
 MAX_NAME_CHARS = 60
@@ -234,12 +240,20 @@ def _keep(value: Any, low: int, high: int, name: str) -> int:
 # --- Store ----------------------------------------------------------------------------
 
 
+def _has_inbox_dot(connection: sqlite3.Connection) -> bool:
+    return any(row[1] == "inbox_dot" for row in connection.execute("PRAGMA table_info(feeds)"))
+
+
 def _migrate(connection: sqlite3.Connection) -> None:
     connection.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     row = connection.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
     if row is not None:
         if row[0] != str(SCHEMA_VERSION):
             raise FeedError("unreadable", "This feed store was written by a newer plugin", 503)
+        # A column added since the store was made. SCHEMA_VERSION stays, so an older plugin can still
+        # open the store: it never reads or writes this column, and the column has a default.
+        if not _has_inbox_dot(connection):
+            connection.execute(f"ALTER TABLE feeds ADD COLUMN inbox_dot TEXT NOT NULL DEFAULT '{DEFAULT_INBOX_DOT}'")
         return
     # One statement at a time: executescript would commit the caller's transaction.
     for statement in (
@@ -247,7 +261,8 @@ def _migrate(connection: sqlite3.Connection) -> None:
         "token TEXT, old_token TEXT, old_token_until REAL, pinned INTEGER NOT NULL DEFAULT 0, "
         f"muted INTEGER NOT NULL DEFAULT 0, push TEXT NOT NULL DEFAULT '{DEFAULT_PUSH}', "
         f"keep_days INTEGER NOT NULL DEFAULT {KEEP_DAYS}, keep_reports INTEGER NOT NULL DEFAULT {KEEP_REPORTS}, "
-        "created REAL NOT NULL, updated REAL NOT NULL, deleted REAL)",
+        "created REAL NOT NULL, updated REAL NOT NULL, deleted REAL, "
+        f"inbox_dot TEXT NOT NULL DEFAULT '{DEFAULT_INBOX_DOT}')",
         "CREATE TABLE reports (id TEXT PRIMARY KEY, feed TEXT NOT NULL, at REAL NOT NULL, title TEXT NOT NULL, "
         "body TEXT NOT NULL DEFAULT '', severity TEXT NOT NULL, links TEXT NOT NULL DEFAULT '[]', "
         "read INTEGER NOT NULL DEFAULT 0)",
@@ -370,8 +385,8 @@ class FeedStore:
             return self._live(db, feed_id)
 
     def update_feed(self, feed_id: Any, changes: dict[str, Any]) -> dict[str, Any]:
-        """Name, group, pinned, muted, push, keep_days, keep_reports: those
-        given change, the rest stay."""
+        """Name, group, pinned, muted, push, inbox_dot, keep_days,
+        keep_reports: those given change, the rest stay."""
         self._check_id(feed_id)
         if not isinstance(changes, dict):
             raise FeedError("malformed", "Expected a JSON object")
@@ -391,6 +406,10 @@ class FeedStore:
             if changes["push"] not in PUSH_SETTINGS:
                 raise FeedError("malformed", f"push is one of: {', '.join(PUSH_SETTINGS)}")
             columns["push"] = changes["push"]
+        if "inbox_dot" in changes:
+            if changes["inbox_dot"] not in INBOX_DOT_SETTINGS:
+                raise FeedError("malformed", f"inbox_dot is one of: {', '.join(INBOX_DOT_SETTINGS)}")
+            columns["inbox_dot"] = changes["inbox_dot"]
         if "keep_days" in changes:
             columns["keep_days"] = _keep(changes["keep_days"], 1, MAX_KEEP_DAYS, "keep_days")
         if "keep_reports" in changes:
@@ -598,12 +617,18 @@ class FeedStore:
         return self._feed_row(db, feed_id)
 
     def _feed_row(self, db: sqlite3.Connection, feed_id: str) -> dict[str, Any]:
+        # A read never migrates, so a store from before the column reads "all" until its next write adds it.
+        dot = "inbox_dot" if _has_inbox_dot(db) else f"'{DEFAULT_INBOX_DOT}'"
         row = db.execute("SELECT id, name, group_name, token, old_token_until, pinned, muted, push, keep_days, "
-                         "keep_reports, created, updated FROM feeds WHERE id = ?", (feed_id,)).fetchone()
+                         f"keep_reports, created, updated, {dot} FROM feeds WHERE id = ?", (feed_id,)).fetchone()
         now = self.clock()
         kept_from = now - row[8] * 86400
-        counts = db.execute("SELECT COUNT(*), SUM(read = 0), SUM(read = 0 AND severity = 'critical') FROM reports "
+        counts = db.execute("SELECT COUNT(*), SUM(read = 0), SUM(read = 0 AND severity = 'critical'), "
+                            "SUM(read = 0 AND severity = 'warning') FROM reports "
                             "WHERE feed = ? AND at >= ?", (feed_id, kept_from)).fetchone()
+        reports, unread, critical, warning = (count or 0 for count in counts)
+        chosen = row[12] if row[12] in INBOX_DOT_SETTINGS else DEFAULT_INBOX_DOT
+        lights = {"all": unread, "warning": warning + critical, "critical": critical, "never": 0}
         latest = db.execute("SELECT id, at, title, severity FROM reports WHERE feed = ? AND at >= ? "
                             "ORDER BY at DESC, id DESC LIMIT 1", (feed_id, kept_from)).fetchone()
         return {
@@ -611,7 +636,9 @@ class FeedStore:
             "old_token_until": row[4] if row[4] and row[4] > now else None,
             "pinned": bool(row[5]), "muted": bool(row[6]), "push": row[7],
             "keep_days": row[8], "keep_reports": row[9], "created": row[10], "updated": row[11],
-            "reports": counts[0] or 0, "unread": counts[1] or 0, "critical_unread": counts[2] or 0,
+            "reports": reports, "unread": unread, "critical_unread": critical,
+            # dot_unread: how many of those unread the choice lets light the dot. Muting isn't applied, as in unread.
+            "inbox_dot": chosen, "dot_unread": lights[chosen],
             "latest": {"id": latest[0], "at": latest[1], "title": latest[2], "severity": latest[3]} if latest else None,
         }
 
