@@ -278,8 +278,11 @@ def test_an_undo_leaves_what_an_earlier_removal_did(tmp_path):
     store.change({"restore": ["/w/a/", "/w/b"], "was": answer["was"]})
     assert store.view() == {"/w/a": 100.0}
     # It only goes back, never makes a removal, and a "was" it can't read is none.
-    store.change({"restore": ["/w/a", "/w/c"], "was": {"/w/a": 900.0, "/w/c": 5.0}})
+    assert store.change({"restore": ["/w/a", "/w/c"], "was": {"/w/a": 900.0, "/w/c": 5.0}}) == {"changed": 0}
     assert store.view() == {"/w/a": 100.0}
+    assert store.change({"restore": ["/w/a"], "was": {"/w/a": 10 ** 400}}) == {"changed": 1}
+    assert store.view() == {}
+    store.change({"remove": ["/w/a"]})
     store.change({"restore": ["/w/a"], "was": ["/w/a"]})
     assert store.view() == {}
 

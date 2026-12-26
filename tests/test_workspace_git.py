@@ -522,3 +522,41 @@ def test_a_personal_host_keeps_its_hooks(repo, tmp_path):
     (repo / "README.md").write_text("# Hooked\n")
     git(repo).change("commit", {"message": "Hooked", "all": True})
     assert marker.exists()
+
+
+# --- Names that end in a space or a line break -------------------------------------
+
+
+@pytest.mark.parametrize("ssh", [False, True])
+@pytest.mark.parametrize("tail", [" ", "\n"])
+def test_changes_stay_in_the_repository_opened_not_the_one_beside_it(tmp_path, tail, ssh):
+    own, twin = tmp_path / f"box{tail}", tmp_path / "box"
+    for root in (own, twin):
+        root.mkdir()
+        (root / "a.txt").write_text("one\n")
+        sh(root, "init", "-q")
+        sh(root, "add", "-A")
+        sh(root, "commit", "-q", "-m", "First")
+        (root / "a.txt").write_text("two\n")
+    here = wg.for_workspace(wf.SshWorkspace(_LocalShell(tmp_path)) if ssh else wf.LocalWorkspace(), str(own), wf.default_sensitive)
+    here.change("stage", {"all": True})
+    assert (sh(own, "diff", "--cached", "--name-only"), sh(twin, "diff", "--cached", "--name-only")) == ("a.txt\n", "")
+    here.change("commit", {"message": "Second"})
+    assert (sh(own, "rev-list", "--count", "HEAD"), sh(twin, "rev-list", "--count", "HEAD")) == ("2\n", "1\n")
+
+
+@pytest.mark.parametrize("name", ["plan.txt ", "plan.txt\n", " plan.txt"])
+def test_a_change_to_a_file_goes_by_its_whole_name(repo, name):
+    for each in (name, "plan.txt"):
+        (repo / each).write_text("one\n")
+    sh(repo, "add", "-A")
+    sh(repo, "commit", "-q", "-m", "Both")
+    for each in (name, "plan.txt"):
+        (repo / each).write_text("two\n")
+    here = git(repo)
+    assert {name, "plan.txt"} <= set(by_path(here.status()))
+    here.change("stage", {"paths": [name]})
+    assert sh(repo, "diff", "--cached", "--name-only", "-z") == f"{name}\0"
+    here.change("unstage", {"paths": [name]})
+    here.change("discard", {"paths": [name]})
+    assert (repo / name).read_text() == "one\n" and (repo / "plan.txt").read_text() == "two\n"

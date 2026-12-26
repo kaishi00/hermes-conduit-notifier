@@ -1612,3 +1612,26 @@ def test_an_ssh_machine_that_cant_be_asked_deletes_nothing_and_says_so(tree):
     remote._fs._execute = lambda command, **kwargs: {"output": "", "returncode": 255}
     assert remote.delete_artifacts(agreed)["results"] == [{"id": str(target), "status": "failed"}]
     assert target.exists()
+
+
+@pytest.mark.parametrize("tail", ["\n", " "])
+@pytest.mark.parametrize("kind", ["local", _LocalShell])
+def test_a_move_that_keeps_the_name_keeps_it_whole(tree, kind, tail):
+    folder, root, name = _workspace(tree, kind), str(tree), f"plan.txt{tail}"
+    for where in (tree, tree / "docs"):
+        (where / "plan.txt").write_text("keep")
+    (tree / name).write_text("mine")
+    # Onto itself, then into another folder: never over the one without the space.
+    folder.move(root, str(tree / name), root, name, overwrite=True)
+    assert (tree / name).read_text() == "mine" and (tree / "plan.txt").read_text() == "keep"
+    folder.move(root, str(tree / name), str(tree / "docs"), name, overwrite=True)
+    assert (tree / "docs" / name).read_text() == "mine" and (tree / "docs" / "plan.txt").read_text() == "keep"
+    # A name typed by a person is still trimmed.
+    folder.move(root, str(tree / "docs" / name), root, " new.txt ")
+    assert (tree / "new.txt").read_text() == "mine"
+
+
+def test_a_deep_path_of_names_that_end_in_a_space_is_just_not_there(tree):
+    with pytest.raises(wf.WorkspaceError) as exc:
+        _workspace(tree, "local").delete(str(tree), str(tree) + "/d " * 1200)
+    assert exc.value.status in (403, 404)

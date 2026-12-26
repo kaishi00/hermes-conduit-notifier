@@ -396,7 +396,7 @@ class RemovedStore(_StateFile):
         ids = list(dict.fromkeys(sent.values()))
         with self._locked() as state:
             removed = state["removed"]
-            changed = sum((key in removed) == restoring for key in ids)
+            changed = 0 if restoring else sum(key not in removed for key in ids)
             before = {key: removed[kept] for key, kept in sent.items() if kept in removed}
             if restoring:
                 for key in ids:
@@ -404,6 +404,7 @@ class RemovedStore(_StateFile):
                     # Never later than it is: an Undo only ever goes back.
                     if at is not None and key in earlier:
                         removed[key] = min(at, earlier[key])
+                    changed += removed.get(key) != at
             elif len(removed) + changed > MAX_REMOVED:
                 raise PinError("too_many", f"At most {MAX_REMOVED} artifacts can be removed; put some back first")
             else:
@@ -438,8 +439,8 @@ def _note(value: Any) -> Optional[str]:
 def _number(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    value = float(value)
-    return value if 0 <= value <= MAX_AT else None
+    # Compared before it's converted: a whole number can be too large for a float.
+    return float(value) if 0 <= value <= MAX_AT else None
 
 
 def _item(raw: Any) -> dict:

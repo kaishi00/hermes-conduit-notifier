@@ -196,6 +196,12 @@ def check_name(name: Any) -> str:
     return text
 
 
+def _moved_name(name: Any, own: str) -> str:
+    """The name something called ``own`` moves to. One that keeps its name
+    keeps it whole: trimmed, it would land on another file."""
+    return own if str(name or "") == own else check_name(name)
+
+
 def _path_text(raw: Any) -> str:
     """The path as it was sent, to its last character: a name may end in a
     space or a line break, and without it the path names another file."""
@@ -259,15 +265,18 @@ class LocalWorkspace:
         text = _path_text(raw)
         if text.startswith("~"):
             text = os.path.expanduser(text)
-        folder, name = os.path.split(text)
-        if text[-1].isspace() and name and folder != text:
-            # Hermes trims a path before it looks, and would answer with the
-            # file of the same name without the space: it places the folder.
-            return os.path.join(self._host(folder), name)
+        # Hermes trims a path before it looks, and would answer with the file
+        # of the same name without the space: it places the folder instead.
+        names: List[str] = []
+        while text[-1].isspace():
+            text, name = os.path.split(text)
+            if not text or not name:
+                raise WorkspaceError(400, "Paths must be absolute")
+            names.insert(0, name)
         host = str(self._resolve(text))
         if not os.path.isabs(host):
             raise WorkspaceError(400, "Paths must be absolute")
-        return os.path.normpath(host)
+        return os.path.join(os.path.normpath(host), *names)
 
     def _named(self, raw: Any) -> str:
         """The entry ``raw`` names, a link as the link itself: its folder's
@@ -333,12 +342,13 @@ class LocalWorkspace:
             raise WorkspaceError(403, "That's outside this workspace")
         return link
 
-    def _new(self, root: str, folder: Any, name: Any) -> str:
-        """Where a new entry ``name`` goes in ``folder``, which must exist under ``root``."""
+    def _new(self, root: str, folder: Any, name: Any, own: str = "") -> str:
+        """Where a new entry ``name`` goes in ``folder``, which must exist
+        under ``root``. ``own``: the name of what moves there."""
         parent = self._existing(root, folder)
         if not os.path.isdir(parent):
             raise WorkspaceError(400, "That's not a folder")
-        target = os.path.join(parent, check_name(name))
+        target = os.path.join(parent, _moved_name(name, own) if own else check_name(name))
         if self._sensitive(target):
             raise WorkspaceError(403, "Conduit doesn't create files that hold keys or passwords")
         return target
@@ -549,7 +559,7 @@ class LocalWorkspace:
         # A link (checked above to lead inside) moves as the link, as
         # duplicate and delete treat it, never what it points to.
         source = self._entry_itself(root, path, source)
-        target = self._new(root, folder, name)
+        target = self._new(root, folder, name, os.path.basename(source))
         if target == source:
             return {"entry": self._entry(target)}
         if os.path.isdir(source) and self._inside(source, os.path.realpath(os.path.dirname(target))):
@@ -1263,9 +1273,9 @@ class SshWorkspace:
         return {"root": root, "entries": files[:max(1, min(limit, RECENT_LIMIT))],
                 "truncated": len(lines) >= SEARCH_MAX_FILES}
 
-    def _target(self, root: str, folder: Any, name: Any) -> str:
+    def _target(self, root: str, folder: Any, name: Any, own: str = "") -> str:
         parent = self._check(root, folder)
-        target = posixpath.join(parent, check_name(name))
+        target = posixpath.join(parent, _moved_name(name, own) if own else check_name(name))
         if self._sensitive(target):
             raise WorkspaceError(403, "Conduit doesn't create files that hold keys or passwords")
         return target
@@ -1348,7 +1358,7 @@ class SshWorkspace:
         source = self._check(root, path)
         if source == root:
             raise WorkspaceError(400, "The workspace folder itself can't be moved")
-        target = self._target(root, folder, name)
+        target = self._target(root, folder, name, posixpath.basename(source))
         if target == source:
             return {"entry": self._entry(target)}
         if self._inside(source, posixpath.dirname(target)):
