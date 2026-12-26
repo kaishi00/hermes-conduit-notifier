@@ -805,6 +805,15 @@ notes:
     _history_to_messages, from tui_gateway/session_history.py, as text). conduit_joined beside it
     tells the plugin's own mark from a message Hermes withheld from the model.
     upstream/test_joined_rows_drawn.py joins, stores and draws such rows on Hermes' code.
+  a compaction's kept rows, stored once: >-
+    A compaction in place archives every row the engine was given and stores its answer as new rows. A kept row's
+    old copy leaves the history only when the commit is told it was kept: Hermes' own compressor counts its tail
+    (tail_count), a context engine plugin names nothing, so each LCM-X compaction archived the whole chat once more
+    (211,544 copies in Herta's Bot Chat, whose page took 17 seconds; Eric, 2026-12-26). carried_rows wraps
+    agent.conversation_compression_archive.commit_compaction, which agent.conversation_compression imports at the
+    commit, and names the answer's rows that carry a message_uid in carried_messages. Hermes compares each with the
+    stored row inside the commit (persistence.sqlite.conversation._store.coverage._resolve_carried_row_ids), so a
+    changed row still goes to the archive. upstream/test_carried_rows.py runs Hermes' commit on a real store both ways.
   a slow resume's trace: >-
     resume_trace wraps gateway.session_controls.AuthorityConnection.resume (the canonical
     session.resume, which the phone sends on every return that needs a new socket; feature map
@@ -1023,6 +1032,12 @@ moved_modules:
 # A listed test xfails while it fails with this signature, and fails when it
 # passes (upstream fixed it: review the workaround) or fails differently.
 known_failures:
+  - test: test_hermes_stores_what_an_engine_keeps_once
+    signature: kept rows archived again
+    issue: kaishi00/hermes-conduit-notifier (carried_rows, 2026-12-26)
+    upstream: agent/conversation_compression.py counts kept rows by its own compressor's _compaction_tail mark, so rows a context engine plugin keeps are archived and stored again by every compaction in place
+    since: v1.1.0 (the oldest checked)
+    workaround: carried_rows.py names the engine's kept rows in carried_messages
   - test: test_hermes_asks_a_plugins_rules_while_it_loads_again
     signature: no rule to ask during a reload
     issue: kaishi00/hermes-conduit-notifier#1982
