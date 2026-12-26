@@ -685,6 +685,9 @@ notes:
     says what it waits on and Restart now can stop it; without them it names only the kind. When
     it restarts anyway starts from hermes_cli.web_server's _LAST_GATEWAY_RESTART (the restart this
     dashboard spawned), read by getattr; without it, from when the dashboard first saw the drain.
+    gateway.status' get_process_start_time checks a gateway_state.json pid and start time against
+    this process, so when the gateway hosts the dashboard an update lets that gateway's restart
+    replace it instead of re-execing in the middle of its shutdown.
     Restart now's force (POST /self/gateway-work/restart-now?force=true) restarts a gateway systemd
     runs with `systemctl restart --no-block`, using hermes_cli.gateway's supports_systemd_services,
     _installed_service_kind_for, _systemctl_cmd, _select_systemd_scope and get_service_name: a
@@ -1191,7 +1194,7 @@ imports:
   gateway.session_policy:
     optional: ["SURFACES"]
   gateway.status:
-    optional: ["read_runtime_status", "runtime_status_is_stale"]
+    optional: ["get_process_start_time", "read_runtime_status", "runtime_status_is_stale"]
   gateway.user_device_bridge:
     optional: ["SessionDeviceRoute"]
   gateway.warning_notifications:

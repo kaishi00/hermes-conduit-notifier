@@ -35,6 +35,24 @@ def _markers(home, entries):
     (home / "desktop" / "interrupted_turns.json").write_text(json.dumps(entries))
 
 
+_MISSING = object()
+
+
+def _fake_gateway_state(monkeypatch, tmp_path, state="draining", pid=None, start_time=7, own_start=_MISSING):
+    if own_start is _MISSING:
+        own_start = start_time
+    record = {"gateway_state": state, "pid": os.getpid() if pid is None else pid, "start_time": start_time}
+    status = types.ModuleType("gateway.status")
+    status.read_runtime_status = lambda path: record if path == tmp_path / "gateway_state.json" else None
+    status.runtime_status_is_stale = lambda record: False
+    status.get_process_start_time = lambda target: own_start if target == os.getpid() else None
+    monkeypatch.setitem(sys.modules, "gateway", types.ModuleType("gateway"))
+    monkeypatch.setitem(sys.modules, "gateway.status", status)
+    monkeypatch.setattr(api.self_update, "_gateway_homes", lambda: [tmp_path])
+    monkeypatch.setattr(api.self_update, "_own_start_time", lambda: None)
+    return record
+
+
 def test_an_idle_dashboard_schedules_one_re_exec(tmp_path):
     scheduled = []
     result = api.self_update.self_restart(lambda delay, fn: scheduled.append((delay, fn)), homes=lambda: [tmp_path])
@@ -210,6 +228,48 @@ def test_a_relauncher_that_cant_start_leaves_the_dashboard_serving(monkeypatch, 
     monkeypatch.setattr(api.self_update.os, "_exit", lambda code: pytest.fail("exited"))
     with pytest.raises(OSError):
         api.self_update._reexec()
+
+
+def test_a_gateway_hosted_dashboard_does_not_re_exec_while_its_gateway_drains(monkeypatch, tmp_path):
+    _fake_gateway_state(monkeypatch, tmp_path, "draining", pid=os.getpid(), start_time=7)
+    execs, scheduled = [], []
+    monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+    api.self_update.self_restart(lambda delay, fn: scheduled.append(fn), homes=lambda: [tmp_path])
+    scheduled.pop(0)()
+    assert execs == [] and len(scheduled) == 1
+    assert api.self_update._self_restart_scheduled is True
+
+
+def test_a_gateway_hosted_dashboard_does_not_re_exec_as_its_drained_gateway_exits(monkeypatch, tmp_path):
+    record = _fake_gateway_state(monkeypatch, tmp_path, "draining")
+    execs, scheduled = [], []
+    monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+    api.self_update.self_restart(lambda delay, fn: scheduled.append(fn), homes=lambda: [tmp_path])
+    scheduled.pop(0)()
+    record["gateway_state"] = "stopped"
+    scheduled.pop(0)()
+    assert execs == [] and len(scheduled) == 1
+    monkeypatch.setattr(api.self_update, "SELF_UPDATE_GATEWAY_LIMIT_S", 0.0)
+    scheduled.pop(0)()
+    assert execs == [True]
+
+
+def test_another_processs_draining_gateway_does_not_hold_this_dashboards_restart(monkeypatch, tmp_path):
+    _fake_gateway_state(monkeypatch, tmp_path, "draining", pid=os.getpid() + 1, start_time=7)
+    execs, scheduled = [], []
+    monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+    api.self_update.self_restart(lambda delay, fn: scheduled.append(fn), homes=lambda: [tmp_path])
+    scheduled.pop(0)()
+    assert execs == [True]
+
+
+def test_a_draining_gateway_state_from_a_recycled_pid_does_not_hold_the_restart(monkeypatch, tmp_path):
+    _fake_gateway_state(monkeypatch, tmp_path, "draining", pid=os.getpid(), start_time=7, own_start=8)
+    execs, scheduled = [], []
+    monkeypatch.setattr(api.self_update, "_reexec", lambda: execs.append(True))
+    api.self_update.self_restart(lambda delay, fn: scheduled.append(fn), homes=lambda: [tmp_path])
+    scheduled.pop(0)()
+    assert execs == [True]
 
 
 def test_the_route_answers_and_schedules_the_restart(monkeypatch, tmp_path):

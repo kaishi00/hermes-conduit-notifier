@@ -258,12 +258,24 @@ def _relaunch_on_windows(command: List[str]) -> None:
 
 
 def _restart_when_idle(schedule: Callable[[float, Callable[[], None]], Any],
-                       homes: Callable[[], List[Path]]) -> None:
-    """Re-execs once no chat turn runs here: one may have started since the request."""
+                       homes: Callable[[], List[Path]],
+                       gateway_wait_from: Optional[float] = None) -> None:
+    """Re-execs once no chat turn runs here: one may have started since the request.
+
+    Never while this process is a gateway that is draining: its state says so until its shutdown
+    is done, and a drain can legitimately last long. gateway_wait_from: since when this process
+    should be stopping by itself, as the gateway a self-update restarted, whose replacement loads
+    the new plugin. It re-execs only if it is still up SELF_UPDATE_GATEWAY_LIMIT_S after that, or
+    after its drain was last seen."""
     global _self_restart_scheduled
     try:
-        if _running_turns(os.getpid(), homes(), _own_start_time()):
-            schedule(SELF_RESTART_RECHECK_S, lambda: _restart_when_idle(schedule, homes))
+        draining = _gateway_draining_self()
+        if draining:
+            gateway_wait_from = time.monotonic()
+        stopping = draining or (gateway_wait_from is not None
+                                and time.monotonic() - gateway_wait_from < SELF_UPDATE_GATEWAY_LIMIT_S)
+        if stopping or _running_turns(os.getpid(), homes(), _own_start_time()):
+            schedule(SELF_RESTART_RECHECK_S, lambda: _restart_when_idle(schedule, homes, gateway_wait_from))
             return
         _reexec()
     except Exception:
@@ -849,6 +861,67 @@ def _gateways_running() -> Set[Tuple[int, Any]]:
     return running
 
 
+def _gateway_start_time_is_self(start_time: Any) -> bool:
+    """Whether a gateway state record's start_time is this process's, so a recycled pid never
+    counts as this process. False when it can't be read: detection impossible keeps today's behaviour."""
+    if start_time is None or isinstance(start_time, bool):
+        return False
+    try:
+        from gateway.status import get_process_start_time
+        current = get_process_start_time(os.getpid())
+    except Exception:  # noqa: BLE001 — no fingerprint to compare
+        current = None
+    for candidate in (current, _own_start_time()):
+        if candidate is None or isinstance(candidate, bool):
+            continue
+        try:
+            if float(start_time) == float(candidate):
+                return True
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return False
+
+
+def _gateway_listed_self(before: Set[Tuple[int, Any]]) -> bool:
+    """Whether the gateways a restart was sent to included this process, as the gateway hosting
+    this dashboard (same pid and start time; a recycled pid never counts). Unreadable or unknown
+    reads as not this process."""
+    try:
+        pid = os.getpid()
+        return any(int(entry_pid) == pid and _gateway_start_time_is_self(start_time)
+                   for entry_pid, start_time in before)
+    except Exception:  # noqa: BLE001 — detection impossible: keep today's behaviour (re-exec)
+        return False
+
+
+def _gateway_record_is_self(record: Dict[str, Any]) -> bool:
+    try:
+        if int(record["pid"]) != os.getpid():
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    return _gateway_start_time_is_self(record.get("start_time"))
+
+
+def _gateway_draining_self() -> bool:
+    """Whether this process is a gateway that is draining on its way out (its state names this
+    process, pid and start time)."""
+    try:
+        from gateway.status import read_runtime_status, runtime_status_is_stale
+    except Exception:  # noqa: BLE001 — a broken import reads as one that's missing
+        return False
+    for home in _gateway_homes():
+        try:
+            record = read_runtime_status(home / "gateway_state.json")
+            if (record and not runtime_status_is_stale(record)
+                    and record.get("gateway_state") == "draining"
+                    and _gateway_record_is_self(record)):
+                return True
+        except Exception:  # noqa: BLE001 — unreadable reads as not draining
+            logger.debug("Conduit plugin: couldn't read the gateway's state", exc_info=True)
+    return False
+
+
 def _detached_restart(spawn_restart: Callable[..., Any], restart_kwargs: Dict[str, Any]) -> Callable[[], Any]:
     """The restart to spawn: Hermes' own with ``--detach`` where it has the flag. A gateway no
     service manager runs (the Hermes desktop app's) is restarted by starting its replacement,
@@ -1232,6 +1305,12 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
                 with contextlib.suppress(OSError):
                     _write_self_update(path, job)
 
+        # Before the restart: whether it includes the gateway hosting this dashboard.
+        try:
+            gateways_before = _gateways_running()
+        except Exception:  # noqa: BLE001 — unreadable: not known to be this process
+            logger.debug("Conduit plugin: couldn't read the gateways before the restart", exc_info=True)
+            gateways_before = set()
         # When the gateway's own wait began, for Conduit's "restarts by".
         job["gateway_restart_at"] = time.time()
         try:
@@ -1257,6 +1336,10 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
             # Nothing new on disk for this dashboard to load.
             job.update(step="done", loaded_version=capabilities.LOADED_VERSION, finished_at=time.time())
             return
+        gateway_restarted_self = _gateway_listed_self(gateways_before)
+        if gateway_restarted_self:
+            logger.warning("Conduit plugin: the gateway hosts this dashboard; its restart loads plugin %s, "
+                           "so this process is not re-execing while it stops", job["version"])
         waited = 0.0
         while running := _running_turns(os.getpid(), homes(), _own_start_time()):
             if waited >= SELF_UPDATE_CHATS_LIMIT_S:
@@ -1279,7 +1362,8 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
         if already:
             return
         # It checks again for a turn started meanwhile.
-        schedule(SELF_RESTART_DELAY_S, lambda: _restart_when_idle(schedule, homes))
+        gateway_wait_from = time.monotonic() if gateway_restarted_self else None
+        schedule(SELF_RESTART_DELAY_S, lambda: _restart_when_idle(schedule, homes, gateway_wait_from))
         claimed_restart = False
         return
     except Exception as exc:  # noqa: BLE001 — the job says how it ended, whatever ended it
