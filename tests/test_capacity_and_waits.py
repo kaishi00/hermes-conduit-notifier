@@ -315,12 +315,21 @@ def test_a_notice_hermes_refused_frees_the_slot_and_starts_nothing(runtime,on,ho
     launch(runtime,NEXT,62);end(runtime,'[SILENT]',None);assert snapshot(on)['state']=='waiting' and on.capacity()['waiting']==1
 
 
-def test_a_refused_notice_holds_back_no_later_report_of_a_finished_card(runtime,on,home,hermes,woken):
+@pytest.mark.parametrize('receipts',['read','locked','no table','unreadable'])
+def test_a_refused_notice_holds_back_no_later_report_of_a_finished_card(runtime,on,home,hermes,woken,monkeypatch,receipts):
     assign(on,hermes);jobs=[launch(runtime,JOB,61),launch(runtime,NEXT,62)]
     for job in jobs:queued(runtime,job)
     end(runtime,'Merged, and both watchers are fixed.','completed')
     with sqlite3.connect(runtime.db) as db:db.execute("UPDATE session_admissions SET status='terminal',outcome='refused' WHERE instr(payload_json,?)>0",(NEXT,))
-    rt.tend(on,'W1');admit(runtime,jobs[0]);work.turn_started(WORKER);assert NEXT in note(home)
+    rt.tend(on,'W1');admit(runtime,jobs[0])
+    # The receipts are Hermes' own, on a busy host: not reading them can't undo the turn that starts.
+    wrong={'locked':sqlite3.OperationalError('database is locked'),'no table':sqlite3.OperationalError('no such table: session_admissions'),
+           'unreadable':ValueError('Expecting value')}.get(receipts)
+    def told(*a):raise wrong
+    with monkeypatch.context() as now:
+        if wrong:now.setattr(rt,'told',told)
+        work.turn_started(WORKER)
+    assert snapshot(on)['state']=='working' and NEXT in note(home)
     end(runtime,'The second watcher found nothing.','completed');work.flush_wakes()
     assert on.get('W1').status=='done' and snapshot(on)['state']=='completed' and on.capacity()['held']==0
     assert not [t for t in woken if 'needs judgment' in t or 'blocked' in t]

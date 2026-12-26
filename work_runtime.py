@@ -452,7 +452,10 @@ def settle_refused(home,con,a):
     names=[]
     for name,j in a['jobs'].items():
         if not j.get('refused') or j['seen']:continue
-        if told(home,started_in(a,j),name,j)!='missing':del j['refused'];continue  # it came after all, maybe as this very turn
+        try:came=told(home,started_in(a,j),name,j)!='missing'
+        except Exception:  # the turn still starts, and its owner looks at a job once too often rather than never
+            log.warning('assignment: a refused notice not read again',exc_info=True);came=False
+        if came:del j['refused'];continue  # it came after all, maybe as this very turn
         j['seen']=True;names.append(name)
     if names:
         a['lost']=[*a.get('lost',[]),*(name for name in names if name not in a.get('lost',[]))]

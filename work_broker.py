@@ -137,7 +137,8 @@ def takes_messages() -> bool:
     if gateway is None or not hasattr(gateway, "_gateway_loop"):
         return True
     loop = gateway._gateway_loop
-    return loop is not None and not loop.is_closed() and getattr(gateway, "_running", True) is not False
+    closed = getattr(loop, "is_closed", None)
+    return loop is not None and not (callable(closed) and closed()) and getattr(gateway, "_running", True) is not False
 
 
 def _session_model(opened: Any) -> dict:
