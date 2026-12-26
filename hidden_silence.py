@@ -25,9 +25,13 @@ coordinator's, another bot's answer, a note. Nobody waits for a reply to
 those either, and a worker that then only waits says [SILENT] (12 warnings in
 six chats on 2026-12-21 and 22). Such a turn is told by its records, never its
 words alone: this process sent it, Hermes' record of the running turn
-carries Conduit's submission id, and the chat's newest user row is those
-words, in one of its forms. The user's words after it,
-steered or queued, are a newer row, and Hermes' rule stands.
+carries Conduit's submission id, and the turn's first user row is those
+words, in one of its forms. More may join it while it runs: another message of
+Conduit's, or the summary a compaction writes. Each user row since the turn
+began must be Hermes' own or made up of texts Conduit sent, whole
+(work_coord.nothing_of_theirs); anything else leaves the turn to Hermes' rule. Until 2026-12-26 only the
+newest row was looked at, so a message a bot added to a turn, or a compaction,
+brought the warning back (9 in 3 days, most on turns that had just begun a wait).
 """
 
 from __future__ import annotations
@@ -79,7 +83,7 @@ def sent(session_id: str, home: Any) -> None:
 
 
 def _coordination_turn(agent_result: Any) -> bool:
-    """Whether the newest user row of the chat this turn ran in is one Conduit sent there. False when it can't be read."""
+    """Whether Conduit started this turn and the user wrote nothing in it. False when it can't be read."""
     try:
         sid = agent_result.get("session_id") if isinstance(agent_result, dict) else None
         if not sid or agent_result.get("failed"):
@@ -91,18 +95,31 @@ def _coordination_turn(agent_result: Any) -> bool:
             return False
         uri = (pathlib.Path(home) / "state.db").as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=0.3)) as db:
-            row = db.execute("SELECT content, display_kind FROM messages WHERE session_id = ? "
-                             "AND role = 'user' AND active = 1 ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
-            # Who submitted the turn that is running: Hermes' own record (the row's copy of it is dropped later).
-            ran = db.execute("SELECT request_id, payload_json FROM session_admissions WHERE target_session_id = ? "
+            # Who submitted the turn that is running: Hermes' own record (the row's copy of it is dropped later),
+            # with the newest message there was before it.
+            ran = db.execute("SELECT request_id, payload_json, transcript_mark FROM session_admissions WHERE target_session_id = ? "
                              "AND status IN ('started', 'running') ORDER BY seq DESC LIMIT 2", (sid,)).fetchall()
-        if row is None or row[1] or len(ran) != 1 or not re.fullmatch(r"conduit-plugin-[a-f0-9]{32}", ran[0][0] or ""):
+            if len(ran) != 1 or not re.fullmatch(r"conduit-plugin-[a-f0-9]{32}", ran[0][0] or "") or ran[0][2] is None:
+                return False
+            # A compaction sets the turn's own rows aside and stores what it keeps again, older rows too.
+            rows = db.execute("SELECT content, display_kind, display_metadata, timestamp FROM messages WHERE session_id = ? "
+                              "AND role = 'user' AND id > ? AND (active = 1 OR compacted = 1) ORDER BY id", (sid, ran[0][2])).fetchall()
+        text = json.loads(ran[0][1]).get("text")
+        began = next((row[3] for row in rows if row[0] == text and not row[1]), None)
+        if not text or began is None:
             return False
-        if json.loads(ran[0][1]).get("text") != row[0]:
+        from . import work_attribution, work_coord, work_store
+        # A peer's fact as well: work that was waiting may just go on waiting. Continue is a tap in the app.
+        if not (text.startswith((work_coord.PEER_FACT, work_coord._APP_TAPPED))
+                or any(work_attribution._shape(kind, text) for kind in ("start", "send", "answer"))):
             return False
-        from . import work_attribution, work_coord
-        # A peer's fact as well: work that was waiting may just go on waiting.
-        return row[0].startswith(work_coord.PEER_FACT) or any(work_attribution._shape(kind, row[0]) for kind in ("start", "send", "answer"))
+        since = [row for row in rows if row[3] >= began and row[0] != text]
+        if not since:
+            return True
+        store = work_store.Store(home)
+        work = store.by_session(sid)
+        ours = work_coord.sent_there(store, work) if work is not None else []
+        return all(work_coord.nothing_of_theirs(content, shown, given, ours) for content, shown, given, _ in since)
     except Exception:  # noqa: BLE001 - Hermes' own rule then
         logger.debug("conduit_push: couldn't tell whose turn this was", exc_info=True)
         return False

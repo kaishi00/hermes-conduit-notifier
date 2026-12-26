@@ -821,6 +821,10 @@ notes:
     and the gateway's check (GatewayConfigLoadersMixin._silence_allowed_for_source) with the guard on,
     and drives a hidden turn the model answers [SILENT] through the gateway's session authority with
     the plugin loaded, checking no warning row (gateway.run_turn._unexpected_silence_reply) is stored.
+    A turn of a workstream that Conduit started may end so too, unless the user wrote in it: hidden_silence
+    reads session_admissions (request_id, payload_json, transcript_mark) and the user rows since
+    (display_kind, display_metadata's model_only, active, compacted). The last tests there steer a note of
+    Conduit's and a typed message into such a turn on the real gateway.
   helper models on hold: >-
     When a compaction summary runs into its host deadline, Hermes walks its fallbacks, each fails at
     once ("timed out at the host compression deadline after 0s") and agent.auxiliary_client.

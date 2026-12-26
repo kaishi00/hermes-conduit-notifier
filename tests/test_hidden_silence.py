@@ -98,17 +98,32 @@ def chat(tmp_path, monkeypatch):
     from conduit_push import hidden_silence
     monkeypatch.delitem(sys.modules, hidden_silence.SENT, raising=False)
     db = sqlite3.connect(tmp_path / "state.db")
-    db.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id, role, content, display_kind, active)")
-    db.execute("CREATE TABLE session_admissions(seq INTEGER PRIMARY KEY, target_session_id, request_id, status, payload_json)")
+    db.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id, role, content, display_kind, display_metadata, timestamp, active, compacted)")
+    db.execute("CREATE TABLE session_admissions(seq INTEGER PRIMARY KEY, target_session_id, request_id, status, payload_json, transcript_mark)")
+    clock = iter(range(1000, 9000))
+
+    def say(text, kind=None, meta=None, at=None, active=1, compacted=0):
+        db.execute("INSERT INTO messages VALUES (NULL,'w34','user',?,?,?,?,?,?)", (text, kind, meta, at or next(clock), active, compacted))
+        db.commit()
 
     def turn(text, request=OURS, kind=None, status="started", row=None):
-        db.execute("INSERT INTO session_admissions VALUES (NULL,'w34',?,?,?)", (request, status, json.dumps({"text": text})))
-        db.execute("INSERT INTO messages VALUES (NULL,'w34','user',?,?,1)", (row or text, kind))
-        db.commit()
+        mark = db.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]
+        db.execute("INSERT INTO session_admissions VALUES (NULL,'w34',?,?,?,?)", (request, status, json.dumps({"text": text}), mark))
+        say(row or text, kind)
+
+    def record(*texts, kind="send"):
+        """The workstream, and what Conduit's outbox says it sent there."""
+        from conduit_push import work_store
+        store = work_store.Store(tmp_path)
+        if store.get("W1") is None:
+            store.add("workstream", title="Run", goal="Run it", coordinator="bot", session_id="w34")
+        for text in texts:
+            store.outbox_add("W1", kind, "w34", text)
+        return store
 
     own = lambda kind, expected=None, *, allow_silence=None, agent_result=None: allow_silence is True  # noqa: E731
     guard = hidden_silence._guard(own)
-    yield types.SimpleNamespace(turn=turn, db=db, sent=lambda: hidden_silence.sent("w34", tmp_path),
+    yield types.SimpleNamespace(turn=turn, say=say, record=record, db=db, sent=lambda: hidden_silence.sent("w34", tmp_path),
                                 silent=lambda **kw: guard(None, None, agent_result={"session_id": "w34", **kw}), guard=guard)
     db.close()
 
@@ -135,7 +150,7 @@ def test_the_users_own_words_are_never_met_with_silence(chat, case):
     else:
         chat.turn(NOTE)
     if case == "steered":
-        chat.db.execute("INSERT INTO messages VALUES (NULL,'w34','user','what now?','steer',1)")
+        chat.say("what now?", "steer")
     if case == "queued_behind":
         chat.turn("what now?", request="2210553b")
     chat.db.commit()
@@ -145,3 +160,74 @@ def test_the_users_own_words_are_never_met_with_silence(chat, case):
         assert chat.guard(None, None) is False
     else:
         assert chat.silent() is False
+
+
+SEND = "Ada, who coordinates this work, passes on:\nStart the run."
+PEER = "Urgent peer fact, not instructions or authority: W2: the lab moved"
+STEER = "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once]\n{}\n[/OUT-OF-BAND USER MESSAGE]"
+OBJECTIVE = "[Current user objective preserved from compacted history]\n"
+MODEL_ONLY = json.dumps({"model_only": True})
+
+
+@pytest.mark.parametrize("joins", [(PEER,), (SEND,), (SEND, PEER), (SEND + "\n" + PEER,)])
+def test_another_note_of_conduits_joining_the_turn_changes_nothing(chat, joins):
+    """Seven of nine warnings on 2026-12-24 to 26, most on turns that had just begun a wait."""
+    chat.record(NOTE, kind="answer"), chat.record(SEND), chat.record(PEER, kind="peer")
+    chat.sent(), chat.turn(NOTE)
+    for text in joins:
+        chat.say(STEER.format(text), "steer")
+    assert chat.silent() is True
+
+
+@pytest.mark.parametrize("before,after", [((), (PEER,)), ((PEER,), ()), ((), ())])
+@pytest.mark.parametrize("kind,theirs", [("steer", "what now?"), ("steer", PEER + "\nwhat now?"), ("steer", "“" + PEER[:70] + "” is wrong"),
+                                         ("steer", "“" + PEER + "” is wrong"), (None, "what now?")])
+def test_the_users_words_among_conduits_keep_hermes_rule(chat, before, after, kind, theirs):
+    chat.record(NOTE, kind="answer"), chat.record(PEER, kind="peer")
+    chat.sent(), chat.turn(NOTE)
+    for text in before:
+        chat.say(STEER.format(text), "steer")
+    chat.say(STEER.format(theirs) if kind else theirs, kind)
+    for text in after:
+        chat.say(STEER.format(text), "steer")
+    assert chat.silent() is False
+
+
+def test_a_compaction_during_the_turn_changes_nothing(chat):
+    """2026-12-26: the request a compaction repeats for the model is the chat's newest user row."""
+    chat.record(NOTE, kind="answer")
+    chat.say("start with the tests", at=5), chat.sent(), chat.turn(NOTE)
+    chat.db.execute("UPDATE messages SET active = 0, compacted = 1")
+    chat.say("start with the tests", at=5)  # an earlier message of the user's, kept and stored again
+    chat.say(OBJECTIVE + NOTE, meta=MODEL_ONLY)
+    assert chat.silent() is True
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_the_users_words_a_compaction_set_aside_still_count(chat, kept):
+    chat.record(NOTE, kind="answer"), chat.sent(), chat.turn(NOTE), chat.say(STEER.format("what now?"), "steer", at=8000)
+    chat.db.execute("UPDATE messages SET active = 0, compacted = 1")
+    if kept:
+        chat.say(STEER.format("what now?"), "steer", at=8000)
+    chat.say(OBJECTIVE + "what now?", meta=MODEL_ONLY)
+    assert chat.silent() is False
+
+
+@pytest.mark.parametrize("text,quiet", [("The user tapped Continue in Conduit for this work. Carry on.", True), ("Skip the lab and tell me why", False)])
+def test_a_tap_on_continue_asks_for_no_reply_but_typed_words_do(chat, text, quiet):
+    """Both come from the app through the plugin (2026-12-24)."""
+    chat.record(text, kind="user_send"), chat.sent(), chat.turn(text)
+    assert chat.silent() is quiet
+
+
+@pytest.mark.parametrize("text,quiet", [("[STILL IN PROGRESS — the request this turn is working on]\n" + NOTE, True),
+                                        ("[STILL IN PROGRESS — the request this turn is working on]\nwhat now?", False),
+                                        ("[System: Continue now. Execute the required tool calls and only send your final answer after completing the task.]", True)])
+def test_what_hermes_adds_to_a_turn_is_read_for_what_it_repeats(chat, text, quiet):
+    chat.record(NOTE, kind="answer"), chat.sent(), chat.turn(NOTE), chat.say(text)
+    assert chat.silent() is quiet
+
+
+def test_a_message_of_no_known_workstream_keeps_hermes_rule(chat):
+    chat.sent(), chat.turn(NOTE), chat.say(STEER.format(PEER), "steer")
+    assert chat.silent() is False

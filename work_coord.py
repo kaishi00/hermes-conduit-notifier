@@ -565,6 +565,29 @@ def _refile(store: work_store.Store, work: work_store.Work) -> None:
     store.set_meta(_REFILED + work.ref, "1")
 
 
+def _model_only(given: Any) -> bool:
+    """Whether Hermes marks the row as written for the model, such as the request a compaction repeats: no one's message."""
+    try:
+        return bool(given) and json.loads(given).get("model_only") is True
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def nothing_of_theirs(content: Any, shown: Optional[str], given: Any, ours: list[str]) -> bool:
+    """Whether a saved user row surely holds no words of the user's: Hermes wrote it, or all of it is texts the plugin
+    sent there (``sent_there``), each whole. Stricter than ``own_words``, where a part of one is enough."""
+    if shown not in (None, "steer") or _model_only(given):
+        return True
+    if not isinstance(content, str):
+        return False
+    text = _RESTATED.sub("\n", STEERED.sub(lambda match: f"\n{match[1]}\n", content))
+    if shown is None and hermes_own(text) and not _RESTATED.search(content):
+        return True
+    for own in ours:
+        text = text.replace(own, "\n")
+    return not text.strip()
+
+
 def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) -> int:
     """Reads the user's own words from a workstream's saved messages into
     the ledger: its user rows since the last read, less everything the
@@ -590,6 +613,9 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
     try:
         columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
         active = " AND active = 1" if "active" in columns else ""
+        if active and "compacted" in columns:
+            # What they wrote just before a compaction may stand only in the row it set aside.
+            active = " AND (active = 1 OR compacted = 1)"
         kind = "display_kind" if "display_kind" in columns else "NULL"
         stamp = "timestamp" if "timestamp" in columns else "0"
         meta = "display_metadata" if "display_metadata" in columns else "NULL"
@@ -608,7 +634,7 @@ def read_user_words(home: Path, store: work_store.Store, work: work_store.Work) 
     ours = sent_there(store, work)
     kept = 0
     for row_id, content, display_kind, stamp, given in rows:
-        if not isinstance(content, str) or display_kind not in (None, "steer"):
+        if not isinstance(content, str) or display_kind not in (None, "steer") or _model_only(given):
             continue
         if display_kind is None:
             content = joined_words.drawn(content, given)

@@ -222,6 +222,29 @@ def _work_send(profile: str, session_id: str, text: str) -> Dict[str, Any]:
     return {"sent": list(work_broker.Broker(home).send(session_id, text, "after"))}
 
 
+def _quiet_turn(session_id: str, opening: str, joins: str, typed: str) -> Dict[str, Any]:
+    """A workstream's turn that waits on an approval, with words steered into it meanwhile: ``opening`` and ``joins``
+    are Conduit's, on record as what it sent there; ``typed`` is on no record, as a user's is."""
+    import uuid
+
+    work_broker, work_store = _conduit(".work_broker", "Broker"), _conduit(".work_store", "Store")
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    broker, store = work_broker.Broker(home), work_store.Store(home)
+    work = store.by_session(session_id) or store.add("workstream", title="Quiet", goal="Wait", coordinator="bot", session_id=session_id)
+    for text in filter(None, (opening, joins)):
+        store.outbox_add(work.ref, "send", session_id, text)
+    broker.send(session_id, opening, "after", submission_id="conduit-plugin-" + uuid.uuid4().hex)
+    deadline = time.monotonic() + WAIT_S
+    while not (asked := broker.approvals(session_id)):
+        if time.monotonic() > deadline:
+            raise TimeoutError("the approval never came")
+        time.sleep(0.2)
+    steered = [broker.send(session_id, text, "add")[0] for text in (typed, joins) if text]
+    return {"steered": steered, "answered": broker.answer_approval(session_id, asked[0]["request_id"], "deny")}
+
+
 def _work_shutdown_watch() -> Dict[str, Any]:
     """What work_tool asks once the session host is up: which host runs the
     workstreams here, and whether its stop can be told from a user's."""
@@ -291,6 +314,11 @@ async def work_run(bot: str = "") -> Dict[str, Any]:
 @router.get("/work-send")
 async def work_send(session: str, text: str, bot: str = "") -> Dict[str, Any]:
     return await asyncio.to_thread(_work_send, bot, session, text)
+
+
+@router.get("/quiet-turn")
+async def quiet_turn(session: str, opening: str, joins: str = "", typed: str = "") -> Dict[str, Any]:
+    return await asyncio.to_thread(_quiet_turn, session, opening, joins, typed)
 
 
 @router.get("/work-shutdown-watch")
