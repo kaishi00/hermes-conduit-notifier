@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.1 (2026-12-26)
+
+### Fixes
+
+- With a context engine such as LCM-X, each compaction stored another copy of every message it kept, so a busy Bot Chat could take 20 seconds to open. A kept message now gets one stored copy, not one per compaction. Copies already stored stay, so a chat that is already slow doesn't get faster by itself.
+
 ## 0.350.0 (2026-12-26)
 
 ### Fixes
