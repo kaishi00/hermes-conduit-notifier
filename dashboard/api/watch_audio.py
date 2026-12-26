@@ -818,6 +818,8 @@ class _GptLiveWatchSession(_WatchAudioSession):
             try:
                 await helper.start(runtime, stun)
                 if await self._connect(helper, retry=not stun):
+                    if self.bridge.limit_left() == 0:  # it ran out while this one connected
+                        raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
                     await self._started(helper)
                     self.bridge.start_limit()
                     await _first_done(self.bridge.limit_left(), self.stopping.wait(), helper.ended.wait())
@@ -832,8 +834,10 @@ class _GptLiveWatchSession(_WatchAudioSession):
             finally:
                 self.live = False
                 # Before the helper's own close, which can take seconds or be cancelled.
+                # One that never connected carried no audio: it isn't one of the day's calls.
                 while self.releases:
-                    closing.append(gpt_live.release_nous_session_later(*self.releases.pop()))
+                    closing.append(gpt_live.release_nous_session_later(*self.releases.pop(),
+                                                                       unused=not helper.connected.is_set()))
                 await helper.close()
             # Trying again opens another session: this one's place has to be free
             # first, on an account that may hold only so many.
@@ -872,16 +876,26 @@ class _GptLiveWatchSession(_WatchAudioSession):
         offer = helper.offer.result()
         request = self.request
         profile = self.profile
-        try:
+        home = ""
+
+        def start() -> Dict[str, Any]:
+            nonlocal home
+            home = gpt_live._hermes_home()  # in the profile's scope: whose home closes the session again
             # Who pays is the grant's, which the iPhone set: never what the Watch says.
-            answer = await gpt_live.start_gpt_live_session(profile, lambda: self._opened(gpt_live.create_gpt_live_session(
+            return gpt_live.create_gpt_live_session(
                 offer, request.get("history"), limiter_key=core._limiter_key(profile), voice=request.get("voice"),
                 briefing=request.get("briefing"), greeting=request.get("greeting"),
-                call_opening=request.get("call_opening"), billing=self.bridge.billing)))
+                call_opening=request.get("call_opening"), billing=self.bridge.billing)
+
+        try:
+            answer = await gpt_live.start_gpt_live_session(profile, start)
         except asyncio.TimeoutError:
             raise WatchAudioFailure("unreachable", "GPT-Live timed out starting the call")
         except core.TokenError as exc:
             raise _watch_audio_failure(exc)
+        # Only one that came back in time is this call's to close: start_gpt_live_session closes the others.
+        if answer.get("release_id"):
+            self.releases.append((answer["release_id"], home))
         self.answer = answer
         await helper.write("A", answer["transport"]["sdp"].encode("utf-8"))
         await _first_done(WATCH_AUDIO_CONNECT_TIMEOUT_S, helper.connected.wait(), self.stopping.wait(),
@@ -896,12 +910,6 @@ class _GptLiveWatchSession(_WatchAudioSession):
             logger.info("GPT-Live for the Watch didn't connect with host candidates; trying STUN")
             return False
         raise self._unreachable()
-
-    def _opened(self, answer: Dict[str, Any]) -> Dict[str, Any]:
-        """Runs in the profile's scope, whose home closes the session again."""
-        if answer.get("release_id"):
-            self.releases.append((answer["release_id"], gpt_live._hermes_home()))
-        return answer
 
     async def _started(self, helper: _GptLiveHelper) -> None:
         await self.bridge.control(self.stream, _gpt_live_started(self.engine, self.answer))

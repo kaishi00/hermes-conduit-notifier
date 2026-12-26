@@ -1131,9 +1131,10 @@ the start (Conduit issue 4846).
 
 When the host's Hermes ships the same exchange, both routes hand the request to
 Hermes (`source: "hermes"`) and keep serving the same URLs, so Conduit needs no
-change. `voice.gpt_live.auth` is Hermes desktop's setting; these routes never
-read it. A session request is billed to the subscription unless it names the
-API key itself (below).
+change. `voice.gpt_live.auth` is Hermes desktop's setting: it never decides who
+pays for a call here. The only thing read from it is that `nous` allows calls on
+Nous credits. A session request is billed to the subscription unless it names
+the API key or Nous credits itself (below).
 
 ### GPT-Live on an OpenAI API key (plugin 0.22+)
 
@@ -1238,7 +1239,9 @@ token is never returned to Conduit or logged.
   closed as soon as it opens. A close that never comes (a crash, no network) is
   settled by the gateway's own sweep, a few minutes later.
 - **A daily cap of its own.** `voice.gpt_live.conduit_nous_daily_calls` (default
-  20; `0` allows none) counts apart from the API key's.
+  20; `0` allows none) counts apart from the API key's. A session closed before
+  any audio ran on it (a Watch call that has to connect a second way, a start
+  that timed out) doesn't count once the gateway confirms the close.
 - **Model and voice** are `voice.gpt_live.model` and `voice.gpt_live.voice`, else
   Hermes' defaults for Nous (`gpt-live-1.2`, `cedar`).
 

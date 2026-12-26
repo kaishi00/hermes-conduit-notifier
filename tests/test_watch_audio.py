@@ -1634,7 +1634,7 @@ class LiveHelper:
 @pytest.fixture()
 def watch_gpt(monkeypatch):
     """GPT-Live Watch sessions with the provider and WebRTC stood in for."""
-    state = types.SimpleNamespace(asked=[], released=[], auth="nous")
+    state = types.SimpleNamespace(asked=[], released=[], unused=[], auth="nous", during=lambda: None)
 
     def create(offer, history, **kwargs):
         state.asked.append(kwargs)
@@ -1643,7 +1643,12 @@ def watch_gpt(monkeypatch):
 
     LiveHelper.made = []
     monkeypatch.setattr(api.gpt_live, "create_gpt_live_session", create)
-    monkeypatch.setattr(api.gpt_live, "release_nous_session_later", lambda rid, home: state.released.append(rid))
+
+    def release(rid, home, unused=False):
+        state.released.append(rid)
+        state.unused.append(unused)
+
+    monkeypatch.setattr(api.gpt_live, "release_nous_session_later", release)
     monkeypatch.setattr(api.watch_audio, "_GptLiveHelper", LiveHelper)
     monkeypatch.setattr(api.watch_audio, "WATCH_AUDIO_GOODBYE_S", 0.01)
 
@@ -1711,6 +1716,36 @@ def test_a_watch_call_on_nous_credits_ends_at_its_time_limit(watch_gpt):
     kind, goodbye = LiveHelper.made[1].writes[-1]
     assert kind == "E" and json.loads(goodbye)["type"] == "session.commentary.append"
     assert len(watch_gpt.asked) == 2 and watch_gpt.released == ["olg_1", "olg_2"]
+    assert watch_gpt.unused == [False, False], "both carried audio: each is one of the day's calls"
+
+
+def test_a_rejoin_that_connects_as_the_limit_runs_out_never_starts(watch_gpt, monkeypatch):
+    clock = {"now": 0.0}
+    bridge = watch_gpt.bridge("nous", limit_s=60)
+    bridge.clock = lambda: clock["now"]
+    bridge.limit_ends = 60.0
+
+    class Slow(LiveHelper):
+        async def write(self, kind, payload):
+            clock["now"] = 60.5  # the limit ran out while WebRTC came up
+            await super().write(kind, payload)
+
+    monkeypatch.setattr(api.watch_audio, "_GptLiveHelper", Slow)
+    with pytest.raises(api.watch_audio.WatchAudioFailure) as raised:
+        _run(api.watch_audio._GptLiveWatchSession(bridge, None, {}).run())
+    assert raised.value.code == "time_limit" and bridge.controls == [] and watch_gpt.released == ["olg_1"]
+
+
+def test_a_watch_start_that_times_out_as_it_opens_is_closed_once(watch_gpt, monkeypatch):
+    async def late(profile, fn, executor=None):
+        fn()  # opened, but the answer comes back too late
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(api.core, "_run_scoped", late)
+    with pytest.raises(api.watch_audio.WatchAudioFailure) as raised:
+        _run(api.watch_audio._GptLiveWatchSession(watch_gpt.bridge("nous"), None, {}).run())
+    assert raised.value.code == "unreachable"
+    assert watch_gpt.released == ["olg_1"] and watch_gpt.unused == [True]
 
 
 def test_a_second_try_waits_until_the_first_session_is_closed(watch_gpt, monkeypatch):
@@ -1730,7 +1765,8 @@ def test_a_second_try_waits_until_the_first_session_is_closed(watch_gpt, monkeyp
             order.append(f"try {len(LiveHelper.made)}")
             await super().start(runtime, stun)
 
-    def close_later(release_id, home):
+    def close_later(release_id, home, unused=False):
+        order.append(f"unused {unused}")
         future = Future()
 
         def closed():
@@ -1754,4 +1790,5 @@ def test_a_second_try_waits_until_the_first_session_is_closed(watch_gpt, monkeyp
         await task
 
     _run(call())
-    assert order[:4] == ["try 1", "first failed", "closed olg_1", "try 2"]
+    assert order[:5] == ["try 1", "first failed", "unused True", "closed olg_1", "try 2"]
+    assert order[5] == "unused False"

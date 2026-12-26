@@ -1807,6 +1807,28 @@ def test_a_call_hung_up_first_opens_nothing_and_keeps_its_daily_call(client, nou
     assert _nous_call(client, start_id="start-0002").status_code == 200
 
 
+def test_a_session_closed_before_any_audio_is_not_one_of_the_days_calls(client, nous, openai):
+    nous.config["voice"]["gpt_live"]["conduit_nous_daily_calls"] = 1
+    home = api.gpt_live._hermes_home()
+    assert _nous_call(client, start_id="start-0001").status_code == 200
+    assert _nous_call(client, start_id="start-0002").status_code == 429
+    assert api.gpt_live.release_nous_session("start-0001", home, unused=True) == "closed"
+    assert api.gpt_live.release_nous_session("start-0001", home, unused=True) == "unknown"  # given back once
+    assert _nous_call(client, start_id="start-0003").status_code == 200
+    # An ordinary hang-up keeps its place, and so does a close the gateway didn't confirm.
+    assert api.gpt_live.release_nous_session("start-0003", home) == "closed"
+    assert _nous_call(client, start_id="start-0004").status_code == 429
+
+
+def test_an_unconfirmed_close_keeps_its_daily_call(client, nous, openai, monkeypatch):
+    nous.config["voice"]["gpt_live"]["conduit_nous_daily_calls"] = 1
+    assert _nous_call(client, start_id="start-0001").status_code == 200
+    openai.reply.update(status=503)
+    assert api.gpt_live.release_nous_session("start-0001", api.gpt_live._hermes_home(), unused=True) == "unconfirmed"
+    openai.reply.update(status=200)
+    assert _nous_call(client, start_id="start-0002").status_code == 429
+
+
 def test_one_start_id_names_one_session(client, nous, openai):
     assert _nous_call(client, start_id="start-0001").status_code == 200
     again = _nous_call(client, start_id="start-0001")

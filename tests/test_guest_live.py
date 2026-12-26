@@ -319,6 +319,35 @@ def test_a_handover_that_never_became_a_turn_is_owned_up_to(loop, lane, records,
     assert "couldn't start" in session.said()[0]["content"]
 
 
+def test_a_request_that_arrives_late_is_said_to_be_running(loop, lane, api, records, openai, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(live, "HANDOVER_S", 0.1)
+    _, device, marker, _ = begin(loop, lane, records)
+    session = openai.sessions[0]
+    session.events.put({"type": "session.delegation.created", "delegation": {"id": "item_1", "target": "client"}})
+    assert until(lambda: session.said())  # told that it couldn't start
+    deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0001", marker))
+    settle(loop)
+    assert until(lambda: len(session.said()) == 3)
+    assert [event["type"] for event in session.said()] == [
+        "session.commentary.append", "session.thinking.append", "session.commentary.append"]
+    assert "did get through" in session.said()[1]["content"] and "couldn't" not in session.said()[2]["content"]
+
+
+def test_a_request_that_got_through_during_standby_is_never_said_to_have_failed(loop, lane, api, records, openai, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(live, "HANDOVER_S", 0.1)
+    _, device, marker, _ = begin(loop, lane, records)
+    session = openai.sessions[0]
+    session.events.put({"type": "session.delegation.created", "delegation": {"id": "item_1", "target": "client"}})
+    session.events.put({"type": "session.paused"})
+    call = loop.calls._calls[CALL]
+    assert until(lambda: "item_1" in call.late) and session.said() == []
+    deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0001", marker))
+    settle(loop)
+    session.events.put({"type": "session.resumed"})
+    assert until(lambda: len(session.said()) == 2)
+    assert not any("couldn't start" in event["content"] for event in session.said())
+
+
 def test_a_repeated_start_opens_one_call_and_a_new_one_replaces_it(loop, lane, records, root, openai):  # noqa: F811
     _, device, marker, _ = begin(loop, lane, records)
     again = {"call": CALL, "bot": "laifu", "classic": marker, "sdp": OFFER}
@@ -592,6 +621,7 @@ def test_a_bot_without_live_calls_and_a_refusal_say_why(loop, lane, records, roo
     deliver(loop, lane, device, protocol.LIVE, {"req": "start-0002", "call": "call-0002", "bot": "laifu",
                                                 "classic": marker, "sdp": OFFER})
     assert answer(lane, device, "start-0002")["code"] == "live_limit"
+    assert openai.sessions == [], "refused before there is a call: no voice to say it, the device's screen does"
 
 
 def test_the_cost_shown_is_never_under_what_was_used(root):  # noqa: F811
@@ -700,15 +730,47 @@ def test_a_device_asking_in_a_loop_is_turned_away(host):
     provider.open("laifu", OFFER, "rules", "someone else", lambda session_id: None)
 
 
-def test_a_call_is_only_reached_again_at_openai(host):
-    reached = []
-    provider = guest_live_api.Provider(None, lambda session, base_url, key: reached.append((session.id, base_url, key)))
-    host.update(base_url="https://voice.example/v1", api_key="sk-other")
-    with pytest.raises(lane_module.LiveError):
+@pytest.mark.parametrize("moved", ["https://voice.example/v1", "not a url"])
+def test_a_call_is_only_reached_again_at_openai(host, monkeypatch, moved):
+    reached, keys, gone = [], [], []
+
+    def attach(session, base_url, key):
+        reached.append((session.id, base_url, key))
+        if gone:
+            raise lane_module.Gone()
+
+    def creds(live_settings, real=gpt_live._gpt_live_api_credentials):
+        if live_settings:
+            return real(live_settings)
+        if not keys:
+            raise plugin_api.core.TokenError(503, "no key")
+        return keys[0], gpt_live.GPT_LIVE_API_BASE_URL, gpt_live.GPT_LIVE_API_HOST
+
+    monkeypatch.setattr(gpt_live, "_gpt_live_api_credentials", creds)
+    provider = guest_live_api.Provider(None, attach)
+    host.update(base_url=moved, api_key="sk-other")
+    with pytest.raises(plugin_api.core.TokenError):
         provider.reopen("laifu", "live_sess_7")
-    assert reached == []
+    assert reached == [], "the other service's key never goes to OpenAI, nor the call to it"
+    keys.append("sk-host")
+    provider.reopen("laifu", "live_sess_7")
     provider.reopen("laifu", "live_sess_7", ("https://api.openai.com/v1", "sk-then"))
-    assert reached == [("live_sess_7", "https://api.openai.com/v1", "sk-then")]
+    assert reached == [("live_sess_7", "https://api.openai.com/v1", "sk-host"),
+                       ("live_sess_7", "https://api.openai.com/v1", "sk-then")]
+    gone.append(1)
+    with pytest.raises(lane_module.LiveError):  # maybe another account's key: not proof that it's closed
+        provider.reopen("laifu", "live_sess_7")
+    with pytest.raises(lane_module.Gone):
+        provider.reopen("laifu", "live_sess_7", ("https://api.openai.com/v1", "sk-then"))
+
+
+def test_a_call_made_without_a_usable_answer_is_kept_to_be_closed(host):
+    kept = []
+    unusable = json.dumps({"session": {"id": "live_sess_7"}, "transport": {"type": "webrtc", "sdp": "no"}})
+    provider = guest_live_api.Provider(lambda *args: (201, unusable, ""), lambda *args: pytest.fail("nobody can join it"))
+    with pytest.raises(lane_module.LiveError) as refused:
+        provider.open("laifu", OFFER, "rules", "p", kept.append)
+    assert refused.value.code == "live_failed" and kept == ["live_sess_7"]
 
 
 def test_a_refused_call_gives_its_place_back(host):

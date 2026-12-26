@@ -88,6 +88,8 @@ NOT_STARTED = {
     "busy": "The earlier request is still running, so this one didn't start. Ask them to say it again once that's done.",
     "cap_reached": "That request didn't start: they've used all their messages for today.",
 }
+# A request that arrived after the voice was told it couldn't start.
+GOT_THROUGH = "This request did get through and is running now. Don't ask them to say it again: its result follows."
 
 
 class LiveError(Exception):
@@ -148,6 +150,8 @@ class _Call:
         self.chat: Optional[str] = None
         # Handovers no turn answers yet, and when each came.
         self.waiting: dict[str, float] = {}
+        # The ones the voice was told nothing came of.
+        self.late: set[str] = set()
         # The one turn each handover became.
         self.answered: dict[str, str] = {}
         # On standby the voice says nothing until someone speaks, so what it's to say waits for that.
@@ -259,15 +263,18 @@ class Calls:
             call.answered[request["delegation"]] = turn_id
             call.waiting.pop(request["delegation"], None)
             call.chat = chat_id
+            if request["delegation"] in call.late:
+                call.outbox.put((request["delegation"], "session.thinking.append", GOT_THROUGH))
             return True
 
     def not_started(self, guest: "Guest", peer: "GuestPeer", request: dict, code: Any) -> None:
         call = self._theirs(guest, peer, request["call"])
         if call is None:
             return
-        call.waiting.pop(request["delegation"], None)
-        if request["delegation"] in call.answered:
-            return  # sent twice: its answer is, or will be, said
+        with self._lock:
+            call.waiting.pop(request["delegation"], None)
+            if request["delegation"] in call.answered:
+                return  # sent twice: its answer is, or will be, said
         call.outbox.put((request["delegation"], "session.commentary.append", NOT_STARTED.get(code, NOT_STARTED[None])))
 
     # --- What the voice is told ------------------------------------------------------
@@ -490,8 +497,11 @@ class Calls:
             if now - saved >= SAVE_S:
                 saved = now
                 self.loop.ledger.note_call(call.id, call.used())
-            for delegation in [key for key, came in list(call.waiting.items()) if now - came >= HANDOVER_S]:
-                if call.waiting.pop(delegation, None) is not None:
+            with self._lock:
+                late = [key for key, came in call.waiting.items() if now - came >= HANDOVER_S]
+                for delegation in late:
+                    del call.waiting[delegation]
+                    call.late.add(delegation)
                     call.outbox.put((delegation, "session.commentary.append", NOT_STARTED[None]))
             try:
                 self._send_waiting(call, session)
@@ -536,6 +546,8 @@ class Calls:
                 delegation, kind, text = call.outbox.get_nowait()
             except queue.Empty:
                 return
+            if text == NOT_STARTED[None] and delegation in call.answered:
+                continue  # it got through before this was said
             known = delegation if delegation in call.delegations else None
             call.sending = [{"type": kind, "delegation_id": known, "content": piece} for piece in pieces(text)]
 
