@@ -15,6 +15,8 @@ Hermes Conduit Notifier is the open-source Hermes plugin that connects a Hermes 
 
 Every route sits behind the Hermes dashboard's own auth. The plugin holds no Apple Push Notification service key and no dashboard credentials: Apple credentials stay on the push relay, so self-hosted users never need to copy a shared signing key onto their gateway, and provider keys and sign-ins never leave this host. What each party can see is in the [privacy policy](https://kaishi00.github.io/hermes-conduit-notifier/privacy/).
 
+**New to workstreams?** [Understanding Bot Mode](https://github.com/kaishi00/hermes-conduit/blob/main/docs/UNDERSTANDING_BOT_MODE.md) explains what they are, how they differ from Hermes' own delegation, and when to use which.
+
 ## Install
 
 Run these commands on the machine where Hermes is installed:
@@ -2050,6 +2052,8 @@ that is running takes the words alone with Steer or Interrupt, and with Queue
 the recording waits its turn. Capability: `voice-messages`.
 
 ## Bot workstreams
+
+**New to workstreams?** [Understanding Bot Mode](https://github.com/kaishi00/hermes-conduit/blob/main/docs/UNDERSTANDING_BOT_MODE.md) explains what they are, how they differ from Hermes' own delegation, and when to use which. This section is the full reference.
 
 A bot's Bot Chat can coordinate work sessions of its own: you ask Furina for
 something, she starts a workstream (a hidden chat on her own profile) and stays
