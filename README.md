@@ -1227,11 +1227,13 @@ token is never returned to Conduit or logged.
 - **No fallback, and `auth` says `"nous"`.** A failed Nous call is an error, and
   no other call becomes a Nous call. Conduit drops a call whose `auth` isn't the
   billing it asked for.
-- **Billed per second until it's closed.** The session answer carries a
-  `release_id`. Conduit sends it at hang-up, and the plugin closes the session on
-  the gateway, once, with the login that opened it. A close that never comes (a
-  crash, no network) is settled by the gateway's own sweep, a few minutes later.
-  A call that starts after Conduit gave up waiting is closed at once.
+- **Billed per second until it's closed.** Conduit names each start (`start_id`,
+  8 to 64 letters, digits or dashes; the answer repeats it as `release_id`) and
+  sends that name to `/gpt-live/release` at hang-up. The plugin closes the
+  session on the gateway, once, with the login that opened it. A call ended
+  before its answer arrived, or one that starts after the request timed out, is
+  closed as soon as it opens. A close that never comes (a crash, no network) is
+  settled by the gateway's own sweep, a few minutes later.
 - **A daily cap of its own.** `voice.gpt_live.conduit_nous_daily_calls` (default
   20; `0` allows none) counts apart from the API key's.
 - **Model and voice** are `voice.gpt_live.model` and `voice.gpt_live.voice`, else

@@ -143,9 +143,11 @@ GPT_LIVE_NO_SUBSCRIPTION = "The ChatGPT subscription was not used."
 # GPT-Live; any other sets voice.gpt_live.conduit_nous_billing. The answer's
 # ``auth`` is "nous", never another path's name.
 #
-# The gateway bills until the session is closed there. Conduit names the
-# answer's ``release_id`` in POST /gpt-live/release at hang-up, and this host
-# closes it; the gateway's own sweep settles a close that never came.
+# The gateway bills until the session is closed there. At hang-up Conduit sends
+# POST /gpt-live/release with the ``start_id`` it named the start with (the
+# answer repeats it as ``release_id``), and this host closes the session. Named
+# by Conduit, so a call ended before its answer arrived is closed too. The
+# gateway's own sweep settles a close that never came.
 GPT_LIVE_NOUS_SWITCH = "conduit_nous_billing"
 GPT_LIVE_NOUS_DAILY_CALLS = 20
 GPT_LIVE_NOUS_DAILY_KEY = "conduit_nous_daily_calls"
@@ -160,6 +162,7 @@ GPT_LIVE_NOUS_NO_CALLS = ("GPT-Live on Nous credits allows no calls for this pro
                           "(voice.gpt_live.conduit_nous_daily_calls is 0).")
 # Sessions this process opened and hasn't closed; bounded for clients that never hang up.
 GPT_LIVE_NOUS_MAX_OPEN = 64
+_GPT_LIVE_START_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 # Loose on purpose: the public API's id format is unverified and the id is only
 # echoed back to Conduit, never put in a URL or header.
 GPT_LIVE_API_SESSION_ID_MAX = 256
@@ -1079,8 +1082,10 @@ def _api_gpt_live_exchange(sdp: str, history: Optional[list], live: Dict[str, An
             "briefing_applied": briefing_applied, "greeting_applied": greeting_applied}
 
 
-# Session id -> (the Hermes home that opened it, the login it was opened with), oldest first.
-_nous_open: "OrderedDict[str, tuple]" = OrderedDict()
+# (Hermes home, release id) -> (session id, the login it was opened with), oldest first.
+_nous_open: "OrderedDict[tuple, tuple]" = OrderedDict()
+# (Hermes home, release id) of hang-ups that came before their session opened.
+_nous_ended: "OrderedDict[tuple, None]" = OrderedDict()
 _nous_open_lock = threading.Lock()
 
 
@@ -1092,7 +1097,8 @@ def _hermes_home() -> str:
 
 
 def _nous_gpt_live_session(sdp: str, history: Optional[list], live: Dict[str, Any], limiter_key: Optional[str],
-                           post: Callable[..., tuple], *, briefing_applied: bool) -> Dict[str, Any]:
+                           post: Callable[..., tuple], *, briefing_applied: bool,
+                           start_id: Optional[str] = None) -> Dict[str, Any]:
     """A GPT-Live call on the profile's Nous credits. Every failure here is an
     error: neither the subscription nor the API key is tried."""
     # The profile's own block: ``live["auth"]`` is what this request asked for.
@@ -1110,36 +1116,44 @@ def _nous_gpt_live_session(sdp: str, history: Optional[list], live: Dict[str, An
     except _GPTLiveAPIAnsweredError as exc:
         # The gateway said yes, so the slot stays counted, and a session it named is closed.
         if exc.session_id:
-            _remember_nous_session(exc.session_id, credential)
+            _remember_nous_session(exc.session_id, exc.session_id, credential)
             release_nous_session_later(exc.session_id, _hermes_home())
         raise
     except BaseException:
         _gpt_live_nous_daily.release(daily_key, mint)
         raise
-    release_id = result["session"]["id"]
-    _remember_nous_session(release_id, credential)
+    release_id = start_id or result["session"]["id"]
+    if not _remember_nous_session(release_id, result["session"]["id"], credential):
+        release_nous_session_later(release_id, _hermes_home())
+        raise core.TokenError(409, "The call ended before it started. " + GPT_LIVE_NOUS_ONLY)
     return {**result, "release_id": release_id}
 
 
-def _remember_nous_session(release_id: str, credential: Any) -> None:
+def _remember_nous_session(release_id: str, session_id: str, credential: Any) -> bool:
+    """Keeps the session for its hang-up; False when that already came."""
+    key = (_hermes_home(), release_id)
     with _nous_open_lock:
-        _nous_open[release_id] = (_hermes_home(), credential)
+        _nous_open[key] = (session_id, credential)
         while len(_nous_open) > GPT_LIVE_NOUS_MAX_OPEN:
             _nous_open.popitem(last=False)
             logger.warning("GPT-Live: forgot an unclosed Nous session; the gateway settles it")
+        return _nous_ended.pop(key, False) is False
 
 
-def release_nous_session(release_id: Any, home: Optional[str] = None) -> str:
+def release_nous_session(release_id: str, home: Optional[str] = None) -> str:
     """Closes a Nous session on the gateway, once: ``closed``, ``unconfirmed``
-    (the gateway settles it itself) or ``unknown`` (not one this process opened
-    for this profile, or already closed), which never reaches the gateway."""
-    home = _hermes_home() if home is None else home
+    (the gateway settles it itself) or ``unknown`` (not one this process has
+    open for this profile), which never reaches the gateway: a session still
+    starting under that id is closed as soon as it opens."""
+    key = (_hermes_home() if home is None else home, release_id)
     with _nous_open_lock:
-        opened = _nous_open.get(release_id) if isinstance(release_id, str) else None
-        if opened is None or opened[0] != home:
+        opened = _nous_open.pop(key, None)
+        if opened is None:
+            _nous_ended[key] = None
+            while len(_nous_ended) > GPT_LIVE_NOUS_MAX_OPEN:
+                _nous_ended.popitem(last=False)
             return "unknown"
-        del _nous_open[release_id]
-    credential = opened[1]
+    session_id, credential = opened
     bearer = credential.bearer
     # A long call can outlive its token: Hermes names the same account's current one.
     fresh = getattr(_hermes_voice_live(), "_close_bearer", None)
@@ -1148,7 +1162,7 @@ def release_nous_session(release_id: Any, home: Optional[str] = None) -> str:
             bearer = str(fresh(credential) or "") or bearer
         except Exception as exc:  # noqa: BLE001 — the opening token is still worth a try
             logger.info("GPT-Live: the current Nous login couldn't be read at hang-up: %s", type(exc).__name__)
-    url = f"{credential.base_url.rstrip('/')}/live/sessions/{urllib.parse.quote(release_id, safe='')}/close"
+    url = f"{credential.base_url.rstrip('/')}/live/sessions/{urllib.parse.quote(session_id, safe='')}/close"
     try:
         status, _text, _location = _post_sdp(url, {"Authorization": f"Bearer {bearer}"}, {})
     except core.TokenError:
@@ -1484,10 +1498,13 @@ def create_gpt_live_session(
     greeting: Any = None,
     call_opening: Any = None,
     billing: Any = None,
+    start_id: Any = None,
 ) -> Dict[str, Any]:
     if not isinstance(sdp, str) or not sdp.startswith("v=0"):
         raise core.TokenError(400, "sdp must be a WebRTC SDP offer")
     billing = _clean_billing(billing)
+    if start_id is not None and (not isinstance(start_id, str) or not _GPT_LIVE_START_ID.fullmatch(start_id)):
+        raise core.TokenError(400, "start_id must be 8 to 64 letters, digits or dashes")
     history = _clean_history(history)
     voice = _clean_voice(voice)
     briefing = _clean_briefing(briefing)
@@ -1523,7 +1540,8 @@ def create_gpt_live_session(
         return _api_gpt_live_session(sdp, history, live, limiter_key, post or _post_sdp,
                                      briefing_applied=bool(briefing), greeting_applied=False)
     if billing == GPT_LIVE_NOUS:
-        return _nous_gpt_live_session(sdp, history, live, limiter_key, post or _post_sdp, briefing_applied=bool(briefing))
+        return _nous_gpt_live_session(sdp, history, live, limiter_key, post or _post_sdp, briefing_applied=bool(briefing),
+                                      start_id=start_id)
     # Echoed back so Conduit can tell a host that applied the chosen voice from one that ignored it.
     applied_voice = _gpt_live_model_voice(live)[1]
     seeded_briefing = _with_voice_instructions(briefing, voice_instructions) if briefing else None
@@ -1644,7 +1662,8 @@ async def post_gpt_live_session(request: Request, response: Response, profile: O
             profile,
             lambda: create_gpt_live_session(body.get("sdp"), body.get("history"), limiter_key=core._limiter_key(profile), voice=body.get("voice"),
                                             briefing=body.get("briefing"), greeting=body.get("greeting"),
-                                            call_opening=body.get("call_opening"), billing=body.get("billing")))
+                                            call_opening=body.get("call_opening"), billing=body.get("billing"),
+                                            start_id=body.get("start_id")))
     except asyncio.TimeoutError:
         logger.warning("GPT-Live session for Conduit timed out after %ss", GPT_LIVE_REQUEST_TIMEOUT_S)
         raise HTTPException(status_code=504, detail="GPT-Live session timed out", headers={"Cache-Control": "no-store"})
@@ -1661,11 +1680,11 @@ async def post_gpt_live_session(request: Request, response: Response, profile: O
 
 @router.post("/gpt-live/release")
 async def post_gpt_live_release(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
-    """Ends a call on Nous credits at hang-up (``release_id`` from its session answer)."""
+    """Ends a call on Nous credits at hang-up (the ``start_id`` its start was named with)."""
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, 4096)
     release_id = body.get("release_id") if isinstance(body, dict) else None
-    if not isinstance(release_id, str) or not release_id:
+    if not isinstance(release_id, str) or not 0 < len(release_id) <= GPT_LIVE_API_SESSION_ID_MAX:
         raise HTTPException(status_code=400, detail="release_id must name a GPT-Live session",
                             headers={"Cache-Control": "no-store"})
     try:

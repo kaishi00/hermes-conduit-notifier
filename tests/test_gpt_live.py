@@ -1653,6 +1653,7 @@ def nous(hermes, openai, monkeypatch):
         monkeypatch.setattr(api.gpt_live, name, api.gpt_live._PersistentDailyLimiter(
             20, message=getattr(api.gpt_live, name).message, path_fn=lambda: None))
     monkeypatch.setattr(api.gpt_live, "_nous_open", api.gpt_live.OrderedDict())
+    monkeypatch.setattr(api.gpt_live, "_nous_ended", api.gpt_live.OrderedDict())
     monkeypatch.setattr(api.gpt_live, "release_nous_session_later", api.gpt_live.release_nous_session)
     return state
 
@@ -1770,6 +1771,25 @@ def test_hanging_up_closes_the_nous_session_once(client, nous, openai):
     assert openai.calls[1:] == [(NOUS_CLOSE, {"Authorization": "Bearer refreshed-nous-token"}, {})]
     again = client.post(f"{BASE}/gpt-live/release", json={"release_id": release_id})
     assert again.json()["outcome"] == "unknown" and len(openai.calls) == 2
+
+
+def test_conduit_can_name_the_start_it_will_hang_up(client, nous, openai):
+    assert _nous_call(client, start_id="start-0001").json()["release_id"] == "start-0001"
+    openai.reply.update(answer="{}")
+    assert client.post(f"{BASE}/gpt-live/release", json={"release_id": "start-0001"}).json()["outcome"] == "closed"
+    assert openai.calls[-1][0] == NOUS_CLOSE
+    for bad in ("short", "has space 123", 7, "x" * 65):
+        assert _nous_call(client, start_id=bad).status_code == 400
+
+
+def test_a_hang_up_that_beats_the_answer_still_closes_the_session(client, nous, openai):
+    # The call ended while it was connecting: Conduit never saw an answer.
+    assert client.post(f"{BASE}/gpt-live/release", json={"release_id": "start-0001"}).json()["outcome"] == "unknown"
+    assert openai.calls == []
+    response = _nous_call(client, start_id="start-0001")
+    assert response.status_code == 409 and "ended before it started" in response.json()["detail"]
+    assert [call[0] for call in openai.calls] == [f"{NOUS_BASE}/live/sessions", NOUS_CLOSE]
+    assert _nous_call(client, start_id="start-0002").status_code == 200
 
 
 def test_a_release_reaches_only_a_session_this_profile_opened(client, nous, openai, monkeypatch):
