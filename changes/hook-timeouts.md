@@ -6,4 +6,4 @@
 ### Fixes
 
 - One slow moment in the plugin no longer slows every step a bot takes for the next minute, or notes steps and
-  questions that Hermes had already turned away.
+  questions that Hermes had already turned away. A check at the start of a turn can no longer hold it for good.

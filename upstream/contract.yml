@@ -202,9 +202,10 @@ notes:
     A callback past plugins.hook_callback_timeout is left running and isn't asked again for a minute: Hermes blocks a
     tool call itself and carries on past pre_llm_call and transform_tool_result. hook_gap must not take that for a
     reload. It goes by a block among the results (one wins over any other answer, _get_pre_tool_call_directive_details)
-    and by _hooks holding the same callbacks before and after, since every load registers new ones. Were Hermes to keep
-    callbacks through a reload, the two hooks it carries on past wouldn't be asked late. A past-chat search whose check
-    never ended is answered as a failed one when rooms or guests may be in it. upstream/test_hook_timeouts.py runs both.
+    and, for transform_tool_result, by _hooks holding the same callbacks before and after, since every load registers
+    new ones. Were Hermes to keep callbacks through a reload, a past-chat search then would fail instead of being
+    checked late, as one whose check never ended does. pre_llm_call is asked late either way, for 30 s at most.
+    upstream/test_hook_timeouts.py runs both.
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for

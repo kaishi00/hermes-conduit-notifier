@@ -16,8 +16,9 @@ Hermes also passes over a callback that is there: one that took too long is left
 running, and for a minute it isn't asked again (``plugins.hook_callback_timeout``).
 That is no reload, and asking then would run the slow callback on the call's own
 thread, once more for every call (notifier#2005). A tool call Hermes blocked is
-left at that. The two other hooks it gives up on let everything through, so a
-past-chat search whose check never ended is answered by ``unchecked``.
+left at that, and a past-chat search whose check never ended is answered by
+``unchecked``. A turn's start is still asked: it comes once a turn, and carries a
+room's sharing rules and whether a guest may still write. It gets ``LATE_S``.
 
 Unlike the plugin's other guards this one isn't taken off when the plugin
 unloads: that is when it's needed. One serves every load in the process.
@@ -33,6 +34,7 @@ import functools
 import importlib
 import logging
 import sys
+import threading
 import types
 from typing import Any, Callable, Optional
 
@@ -44,6 +46,8 @@ HOOKS = frozenset({"pre_tool_call", "pre_llm_call", "pre_approval_request", "tra
                    "subagent_stop"})
 # A reload takes about a second. One that hangs is given up on, and ``refuse`` answers.
 WAIT_S = 20.0
+# How long a turn's start is waited for when it's asked here: Hermes' own default.
+LATE_S = 30.0
 PLUGINS = "hermes_cli.plugins"
 _SHARED = "conduit_push_hook_gap"
 _HELD = "__conduit_held_hook__"
@@ -55,8 +59,6 @@ ON_DUTY = "conduit_push_hook_gap_guards"
 _REFUSE = "_conduit_hook_gap_refuse"
 # And what answers for a tool result it had no time to check.
 _UNCHECKED = "_conduit_hook_gap_unchecked"
-# Hermes gives up on these after a while and carries on as if they had nothing to say.
-_PASSED_OVER = frozenset({"pre_llm_call", "transform_tool_result"})
 
 
 def _shared() -> Any:
@@ -99,12 +101,34 @@ def _blocked(results: Any) -> bool:
 
 def _unheard(ran: list, results: Any, unchecked: Callable[[], Any]) -> Any:
     """What a rule Hermes didn't wait for would have said: its answer when it came just too late, else
-    ``unchecked``'s. None when each was heard. An older load's asks say only that they were made."""
+    ``unchecked``'s. None when each was heard. An older load's asks say only that they were made: they count as heard."""
     asks = [ask for ask in ran if isinstance(ask, dict)]
     if not ran or any("answer" not in ask for ask in asks):
         return unchecked()
     return next((ask["answer"] for ask in asks if ask["answer"] is not None
                  and not any(result is ask["answer"] for result in results or ())), None)
+
+
+def _in_time(callback: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
+    """The callback's answer, on a thread with this call's context as Hermes runs it; None past LATE_S, when it's
+    left running."""
+    answers: list = []
+    raised: list = []
+
+    def run() -> None:
+        try:
+            answers.append(callback(**kwargs))
+        except Exception as exc:  # noqa: BLE001 - raised again below, on the call's thread
+            raised.append(exc)
+
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(run,), name="conduit-late-hook", daemon=True)
+    thread.start()
+    thread.join(LATE_S)
+    if raised:
+        raise raised[0]
+    if not answers:
+        logger.warning("conduit_push: a turn's start wasn't checked within %.0f s", LATE_S)
+    return answers[0] if answers else None
 
 
 def _asked_late(manager: Any, hook_name: str, kwargs: dict[str, Any]) -> list[Any]:
@@ -116,7 +140,7 @@ def _asked_late(manager: Any, hook_name: str, kwargs: dict[str, Any]) -> list[An
     results = []
     for callback in callbacks:
         try:
-            result = callback(**kwargs)
+            result = _in_time(callback, kwargs) if hook_name == "pre_llm_call" else callback(**kwargs)
         except Exception as exc:  # noqa: BLE001 - as Hermes: a rule that raised made no decision, so the call doesn't run
             logger.warning("conduit_push: %s asked after a plugin reload failed (%s)", hook_name, type(exc).__name__)
             result = {"action": "block", "message": "This couldn't be checked just now. Try again."} \
@@ -161,11 +185,13 @@ def install(ctx: Any, refuse: Callable[..., Any], unchecked: Callable[..., Any])
             _shared().ran.reset(token)
         if not ran and hook_name == "pre_tool_call" and _blocked(results):
             return results
+        # A profile whose copy of the plugin is older has no ``unchecked``: its rules are asked, as before.
+        unchecked = hook_name == "transform_tool_result" and hasattr(self, _UNCHECKED)
         # Every load holds its callbacks anew: the same ones before and after means none was loading in
         # between, so Hermes had them and passed them over.
-        if not ran and not (hook_name in _PASSED_OVER and there and there == _held_by(self, hook_name)):
+        if not ran and not (unchecked and there and there == _held_by(self, hook_name)):
             return [*(results or ()), *_asked_late(self, hook_name, kwargs)]
-        if hook_name != "transform_tool_result" or not hasattr(self, _UNCHECKED):
+        if not unchecked:
             return results
         answer = _unheard(ran, results, lambda: getattr(self, _UNCHECKED)(**kwargs))
         return results if answer is None else [answer, *(results or ())]  # first: Hermes takes the first answer

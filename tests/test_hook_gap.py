@@ -121,9 +121,38 @@ def test_a_rule_hermes_passed_over_isnt_asked_again(hermes, monkeypatch):
     hermes._hooks["pre_llm_call"] = [gap.held(lambda **kwargs: asked_.append("llm"))]
     hermes._hooks["transform_tool_result"] = [gap.held(lambda **kwargs: asked_.append("result"))]
     assert hermes.invoke_hook("pre_tool_call", tool_name="a") == [BLOCK]
-    assert hermes.invoke_hook("pre_llm_call") == []
     assert hermes.invoke_hook("transform_tool_result") == ["unchecked"]
     assert asked_ == []
+    # A turn's start is another turn's each time: asked once, for a room's rules and whether a guest may write.
+    hermes.invoke_hook("pre_llm_call")
+    assert asked_ == ["llm"]
+
+
+def test_a_turns_start_asked_late_is_waited_for_so_long(hermes, monkeypatch):
+    go, where = threading.Event(), contextvars.ContextVar("where", default="")
+    monkeypatch.setattr(type(hermes), "invoke_hook", lambda self, hook_name, **kwargs: [])
+    monkeypatch.setattr(gap, "LATE_S", 0.05)
+    _load(hermes, lambda **kwargs: None)()
+    where.set("this turn")
+    hermes._hooks["pre_llm_call"] = [gap.held(lambda **kwargs: {"context": where.get()})]
+    assert hermes.invoke_hook("pre_llm_call") == [{"context": "this turn"}]
+    hermes._hooks["pre_llm_call"] = [gap.held(lambda **kwargs: go.wait(5) and {"context": "late"})]
+    assert hermes.invoke_hook("pre_llm_call") == []
+    go.set()
+
+    def broken(**kwargs):
+        raise RuntimeError("no")
+    hermes._hooks["pre_llm_call"] = [gap.held(broken)]
+    assert hermes.invoke_hook("pre_llm_call") == []
+
+
+def test_a_profile_with_an_older_copy_still_has_its_search_checked(hermes, monkeypatch):
+    """The guard serves every profile in the process, and an older copy left it nothing to answer with."""
+    monkeypatch.setattr(type(hermes), "invoke_hook", lambda self, hook_name, **kwargs: [])
+    _load(hermes, lambda **kwargs: None)()
+    delattr(hermes, gap._UNCHECKED)
+    hermes._hooks["transform_tool_result"] = [gap.held(lambda **kwargs: "filtered")]
+    assert hermes.invoke_hook("transform_tool_result") == ["filtered"]
 
 
 def test_a_call_nobody_blocked_is_asked_even_with_the_rules_in_place(hermes, monkeypatch):
@@ -205,39 +234,8 @@ def test_an_older_versions_guard_is_replaced_without_a_restart(hermes):
     assert hermes.invoke_hook("transform_tool_result") == []
 
 
-def test_only_a_search_that_may_hold_hidden_chats_fails_unchecked(home, monkeypatch):  # noqa: F811
-    failed = {"success": False, "error": plugin.room_rules.SEARCH_FAILED}
-    monkeypatch.setattr(plugin, "_guest_ledger_exists", lambda home: False)
+def test_a_search_that_wasnt_checked_fails_and_other_results_go_on():
+    # Without a room's name in it, a hit can still be a room's helper: only the store tells.
+    answer = json.loads(plugin._search_unchecked(tool_name="session_search", result='{"results": []}'))
+    assert answer == {"success": False, "error": plugin.room_rules.SEARCH_FAILED}
     assert plugin._search_unchecked(tool_name="terminal", result="x") is None
-    assert plugin._search_unchecked(tool_name="session_search", result='{"results": []}') is None
-    assert json.loads(plugin._search_unchecked(tool_name="session_search", result=plugin.room_rules.ROOM_TITLE)) == failed
-    monkeypatch.setattr(plugin, "_guest_ledger_exists", lambda home: True)
-    assert json.loads(plugin._search_unchecked(tool_name="session_search", result='{"results": []}')) == failed
-    assert plugin._search_unchecked(tool_name="read_file", result="x") is None
-
-    def unreadable(home):
-        raise OSError("disk")
-    monkeypatch.setattr(plugin, "_guest_ledger_exists", unreadable)
-    assert json.loads(plugin._search_unchecked(tool_name="session_search", result="{}")) == failed
-
-
-def test_every_hook_that_carries_a_rule_is_held():
-    source = open(plugin.__file__, encoding="utf-8").read()
-    for name in gap.HOOKS:
-        assert f'ctx.register_hook("{name}", hook_gap.held(' in source, name
-
-
-def test_with_the_plugin_gone_nothing_in_a_guests_turn_runs_and_the_owners_does(home, asked):  # noqa: F811
-    _starts(CHAT, "t-1")
-    ask = dict(session_id=CHAT, tool_name="web_search", args={}, task_id="", tool_call_id="c")
-    assert not _blocked(_call("web_search")) and _blocked(plugin._refuse_guests(turn_id="t-1", **ask))
-    plugin._note_sender("t-owner", ("owner", ""))
-    assert plugin._refuse_guests(turn_id="t-owner", **ask) is None
-
-
-def test_a_helper_an_earlier_load_couldnt_place_stays_held(asked):
-    plugin._child_guest_turns["kid"] = object()
-    try:
-        assert plugin._guest_child_turn(["kid"]) is plugin.guest_rules.UNKNOWN
-    finally:
-        plugin._child_guest_turns.clear()

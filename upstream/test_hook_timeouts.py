@@ -77,13 +77,18 @@ def _run(tmp_path: Path, **env: str) -> tuple[list, list]:
 def test_a_rule_that_took_too_long_isnt_run_again_for_every_call(tmp_path: Any) -> None:
     answers, asked = _run(tmp_path, SLOW=str(SLOW_S))
     for name, number, results, took in answers:
+        if name == "pre_llm_call" and number:
+            # Another turn's start: asked, once.
+            assert results == [{"context": "note"}], answers
+            continue
         # The first is given up on after the timeout; the ones after it aren't asked, and wait for nothing.
-        assert took < (SLOW_S - 0.5 if number == 0 else TIMEOUT_S / 2), answers
+        assert took < SLOW_S - 0.5, answers
         if name == "pre_tool_call":
             assert [result["action"] for result in results] == ["block"] and results[0]["message"] != "no", answers
         else:
             assert results == ([] if name == "pre_llm_call" else ["unchecked"]), answers
-    assert [entry[1] for entry in asked] == ["pre_tool_call-0", "pre_llm_call-0", "transform_tool_result-0"], asked
+    assert [entry[1] for entry in asked] == ["pre_tool_call-0", "pre_llm_call-0", "pre_llm_call-1", "pre_llm_call-2",
+                                          "transform_tool_result-0"], asked
 
 
 def test_a_rule_a_reload_took_away_is_still_asked(tmp_path: Any) -> None:
