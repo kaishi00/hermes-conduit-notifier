@@ -6196,8 +6196,13 @@ a chat they miss is read at the usual time.
   phone and its calendar or list, and Add takes the old change back and asks
   there instead: never without that tap, and the host never decides that two
   devices are the same phone. That card's `id` is one of its own, so Add from
-  an app still showing the card without the offer asks the first phone. Not now takes the change back, so it can't
-  arrive later. A change the phone was already offered is never asked for
+  an app still showing the card without the offer asks the first phone.
+  An offer that's gone answers 409 `changed`, with a `note`. Not now takes
+  the change back, so it can't arrive later, and so do the suggestion's time
+  passing (15 minutes after Add at the earliest, so one tapped at the last
+  minute still arrives) and an Add again that's refused. If Hermes stops in the middle of
+  that, the next read or tap finishes it: Not now's card goes, and one on its
+  way to another phone still offers that phone and waits for a new tap. A change the phone was already offered is never asked for
   again: after two days without a word from that phone the card says
   `failed`, with a `note` to check the phone, and still follows what the
   phone says if it comes back.
@@ -6208,7 +6213,11 @@ a chat they miss is read at the usual time.
   same way, and another device asks first.
   Until the phone says it added it, Undo gets 409 `not_added`, and until a
   sync has sent the new event or reminder, it gets `unknown_event` or
-  `unknown_reminder`.
+  `unknown_reminder`. A delete no phone has picked up 15 minutes after Undo
+  puts the card back to `added` (or `changed`, with its `note`), with Undo,
+  and its `line` says so; Undo then
+  asks for the same delete again, of the phone that added it and never
+  another. The same after two days without a word from a phone that got it.
 - While a Pulse turn is on its way in the Pulse chat, changes asked for from
   that chat through `conduit_calendar` or `conduit_phone` are refused
   (`pulse_turn`), and so are changes from a call Hermes names no chat for,

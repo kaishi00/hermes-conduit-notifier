@@ -534,9 +534,13 @@ CREATE TABLE IF NOT EXISTS proposals (
     change_id TEXT NOT NULL DEFAULT '',
     undo_id TEXT NOT NULL DEFAULT '',
     -- Where Add would send it instead, while its phone never came for the
-    -- change and another is in use: {device, name, fields, line} as its card
-    -- says it, or "" (pulse_proposals.look_elsewhere).
+    -- change and another is in use: {id, device, name, fields, line} as its
+    -- card says it, or "" (pulse_proposals.look_elsewhere). It stays until
+    -- the other phone's change is written, and device, fields and line are
+    -- the first phone's until then.
     offer TEXT NOT NULL DEFAULT '',
+    -- How many offers it has had: each one's id comes from it.
+    offers INTEGER NOT NULL DEFAULT 0,
     card_id INTEGER,
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL,
@@ -617,8 +621,8 @@ CARD_COLUMNS = ("kind", "item_id", "level", "title", "quote", "news", "why", "pr
                 "message_id", "topic", "brief", "created_at", "learned", "place", "band", "looked", "proposal",
                 "moment", "look", "subject")
 # The suggestion columns a tap moves (PulseStore.swap_proposal).
-_PROPOSAL_MOVES = ("state", "change_id", "undo_id", "decided_at", "asked_at", "undo_at", "offer", "device", "fields",
-                   "line")
+_PROPOSAL_MOVES = ("state", "change_id", "undo_id", "decided_at", "asked_at", "undo_at", "offer", "offers", "device",
+                   "fields", "line")
 # Card columns added after the first build, oldest first, with their types.
 # Columns a table gained after stores existed, added to a store from before.
 _ADDED_COLUMNS = (("calendar_seen", "title", "TEXT NOT NULL DEFAULT ''"), ("cards", "topic", "TEXT NOT NULL DEFAULT ''"), ("cards", "brief", "TEXT NOT NULL DEFAULT ''"),
@@ -652,7 +656,8 @@ _ADDED_COLUMNS = (("calendar_seen", "title", "TEXT NOT NULL DEFAULT ''"), ("card
                   # Something the user asked Pulse to bring up (pulse_asks): where they
                   # asked, "chat" or "screen"; "" for what memory found.
                   ("items", "asked", "TEXT NOT NULL DEFAULT ''"),
-                  ("proposals", "offer", "TEXT NOT NULL DEFAULT ''"))
+                  ("proposals", "offer", "TEXT NOT NULL DEFAULT ''"),
+                  ("proposals", "offers", "INTEGER NOT NULL DEFAULT 0"))
 # What report cards said for Why? before a candidate's reason did (an item's card,
 # never shown; a whole report's card), and the setting that says a store has
 # cleared them.

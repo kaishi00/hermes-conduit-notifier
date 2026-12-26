@@ -37,7 +37,7 @@ class Refused(Exception):
       one from, changed meanwhile; try again.
     - ``invalid``: a setting's value isn't one Pulse takes (``field``).
     - A suggestion's (pulse_proposals.ProposalError): ``already_added``,
-      ``dismissed``, ``expired``, ``not_found``, ``not_added``,
+      ``dismissed``, ``expired``, ``not_found``, ``changed``, ``not_added``,
       ``already_undone``, or the phone store's code with its ``note``.
     """
 
@@ -597,6 +597,7 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
             entry["do_it_like"] = likes[card["id"]]
         proposal = pulse_store.proposal(card.get("proposal")) if card["kind"] == pulse_proposals.PROPOSAL else None
         if proposal is not None and home is not None:
+            proposal = pulse_proposals.finish(pulse_store, proposal, Path(home), now)
             proposal = pulse_proposals.look_elsewhere(pulse_store, proposal, Path(home), now)
         if proposal is not None:
             entry["proposal"] = pulse_proposals.entry(proposal, Path(home) if home is not None else Path("."), now)
