@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import types
@@ -42,7 +43,18 @@ class Host:
         self.release("0.340.0")
         self.plugin = tmp_path / "home" / "plugins" / "conduit_push"
         self.plugin.parent.mkdir(parents=True)
-        git(tmp_path, "clone", "-q", "--depth", "1", f"file://{self.origin}", str(self.plugin))
+        self.install()
+
+    def install(self):
+        """A fresh copy of main's newest, as Hermes clones it: with none of its history."""
+        shutil.rmtree(self.plugin, ignore_errors=True)
+        git(self.origin.parent, "clone", "-q", "--depth", "1", f"file://{self.origin}", str(self.plugin))
+
+    def merge(self, text):
+        """A change on main that makes no version of its own."""
+        (self.origin / "README.md").write_text(text)
+        git(self.origin, "add", "-A")
+        git(self.origin, "commit", "-qm", text)
 
     def release(self, version, tag=True):
         (self.origin / "plugin.yaml").write_text(f"version: {version}\n")
@@ -62,7 +74,9 @@ class Host:
 
     @property
     def follows(self):
-        return git(self.plugin, "config", "branch.main.merge")
+        """What a pull goes to: a ref of the origin's, or "itself"."""
+        remote = git(self.plugin, "config", "branch.main.remote")
+        return "itself" if remote == "." else git(self.plugin, "config", "branch.main.merge")
 
 
 @pytest.fixture()
@@ -74,7 +88,12 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(api.core, "_profile_scope", lambda _profile: contextlib.nullcontext())
     monkeypatch.setattr(api.capabilities, "is_managed", lambda: False)
     monkeypatch.setattr(channel, "_limiter", api.core._MintLimiter(1000, 60.0))
-    return made
+    loaded = set(sys.modules)
+    yield made
+    # What /capabilities imports by the plugin's folder is this made-up one's.
+    for name in set(sys.modules) - loaded:
+        if name.startswith("conduit_push_dashboard_package"):
+            del sys.modules[name]
 
 
 @pytest.fixture()
@@ -108,6 +127,95 @@ def test_a_host_already_past_it_stays_where_it_is(client, host):
     assert pick(client, channel="stable", version="0.340.0").status_code == 200
     host.release("0.342.0")
     assert host.nightly() == "0.341.0"
+
+
+@pytest.mark.parametrize("past_its_tag", [False, True])
+@pytest.mark.parametrize("stable", ["0.341.0", "0.342.0"])
+def test_a_fresh_install_past_the_stable_version_is_current_until_a_later_one(client, host, stable, past_its_tag):
+    """notifier#2029: the clone has no history, so git can't tell an older tag is behind it."""
+    host.release("0.341.0")
+    host.release("0.342.0")
+    if past_its_tag:
+        host.merge("docs")
+    host.install()
+    assert pick(client, channel="stable", version=stable).json()["update_channel"]["version"] == stable
+    assert host.nightly() == "0.342.0"
+    host.release("0.343.0")
+    assert host.nightly() == "0.342.0"  # held: 0.343.0 isn't a stable one
+    channel._apply_at_start()
+    assert host.nightly() == "0.342.0"
+    with channel.updating_to(stable) as refused:
+        assert refused is None and host.nightly() == "0.342.0"
+    # The person's edits to it don't change that.
+    (host.plugin / "plugin.yaml").write_text("version: 0.342.0\n# mine\n")
+    assert host.nightly() == "0.342.0"
+    git(host.plugin, "checkout", "-q", "plugin.yaml")
+    assert pick(client, channel="stable", version="0.343.0").status_code == 200
+    host.release("0.344.0")
+    assert host.nightly() == "0.343.0"
+
+
+def test_a_held_host_goes_to_the_newest_when_asked_and_when_chosen(client, host):
+    host.release("0.341.0")
+    host.install()
+    pick(client, channel="stable", version="0.340.0")
+    assert host.follows == "itself"
+    host.release("0.342.0")
+    with channel.updating_to(None) as refused:
+        assert refused is None and host.follows == channel.MAIN and host.nightly() == "0.342.0"
+    host.release("0.343.0")
+    assert host.nightly() == "0.342.0"
+    assert pick(client, channel="latest").status_code == 200
+    assert host.follows == channel.MAIN and host.nightly() == "0.343.0"
+
+
+def test_a_checkout_half_way_to_held_is_put_right(client, host, monkeypatch):
+    host.release("0.341.0")
+    host.install()
+    real = channel._git
+
+    def broken(*args, **kwargs):
+        if args[:3] == ("config", "--local", "branch.main.merge") and args[3] == channel.MAIN:
+            return subprocess.CompletedProcess(args, 1, "", "no space left")
+        return real(*args, **kwargs)
+
+    git(host.plugin, "config", "branch.main.merge", "refs/tags/v0.340.0")
+    with monkeypatch.context() as patched:
+        patched.setattr(channel, "_git", broken)
+        assert pick(client, channel="stable", version="0.340.0").status_code == 409
+    assert host.follows == "refs/tags/v0.340.0" and channel.chosen()["channel"] is None
+    git(host.plugin, "config", "branch.main.remote", ".")  # a host that stopped in between
+    assert pick(client, channel="latest").status_code == 200
+    assert host.follows == channel.MAIN
+
+
+def test_the_checkout_never_follows_main_on_the_way(client, host, monkeypatch):
+    """Hermes' nightly pull can come between the two settings."""
+    host.release("0.341.0")
+    host.install()
+    host.release("0.342.0")
+    pick(client, channel="stable", version="0.340.0")
+    real, seen = channel._git, []
+
+    def watched(*args, **kwargs):
+        done = real(*args, **kwargs)
+        if args[:2] == ("config", "--local") and args[2] != "--get-regexp":
+            seen.append(host.follows)
+        return done
+
+    monkeypatch.setattr(channel, "_git", watched)
+    pick(client, channel="stable", version="0.342.0")
+    assert host.nightly() == "0.342.0"
+    channel._apply_at_start()  # reached: it follows itself again
+    assert host.follows == "itself" and len(seen) == 4 and channel.MAIN not in seen
+
+
+def test_a_checkout_of_another_remotes_keeps_it(client, host):
+    git(host.plugin, "remote", "rename", "origin", "fork")
+    git(host.plugin, "remote", "add", "origin", f"file://{host.origin}")
+    assert pick(client, channel="stable", version="0.340.0").status_code == 200
+    assert git(host.plugin, "config", "branch.main.remote") == "fork"
+    assert host.follows == "refs/tags/v0.340.0"
 
 
 def test_every_new_version_follows_main_again(client, host):
@@ -196,7 +304,7 @@ def test_an_update_goes_to_the_version_it_names_and_the_choice_stands_after(clie
     host.release("0.342.0")
     with channel.updating_to("0.341.0") as refused:
         assert refused is None and host.nightly() == "0.341.0"
-    assert host.follows == "refs/tags/v0.340.0"
+    assert host.nightly() == "0.341.0"
     # A Conduit that names no version asks for the newest, once.
     with channel.updating_to(None) as refused:
         assert refused is None and host.nightly() == "0.342.0"
@@ -214,14 +322,22 @@ def test_a_failed_update_leaves_the_choice_standing(client, host):
     pick(client, channel="stable", version="0.340.0")
     with pytest.raises(RuntimeError), channel.updating_to(None):
         raise RuntimeError("the pull died")
-    assert host.follows == "refs/tags/v0.340.0"
+    host.release("0.341.0")
+    assert host.nightly() == "0.340.0"
 
 
 def test_a_reinstall_goes_back_to_what_was_chosen(client, host):
-    pick(client, channel="stable", version="0.340.0")
+    host.release("0.341.0")
+    host.release("0.342.0")
+    pick(client, channel="stable", version="0.341.0")
     git(host.plugin, "config", "branch.main.merge", channel.MAIN)  # as a fresh clone has it
     channel._apply_at_start()
-    assert host.follows == "refs/tags/v0.340.0"
+    assert host.follows == "refs/tags/v0.341.0" and host.nightly() == "0.341.0"
+    # Usually it's a copy of main's newest, past the stable one.
+    host.install()
+    channel._apply_at_start()
+    host.release("0.343.0")
+    assert host.nightly() == "0.342.0"
 
 
 def test_the_update_route_hands_the_version_to_hermes_pull(client, host, monkeypatch):
