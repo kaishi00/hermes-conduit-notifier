@@ -172,7 +172,7 @@ MODEL_ONLY = json.dumps({"model_only": True})
 
 @pytest.mark.parametrize("joins", [(PEER,), (SEND,), (SEND, PEER), (SEND + "\n" + PEER,)])
 def test_another_note_of_conduits_joining_the_turn_changes_nothing(chat, joins):
-    """Seven of nine warnings on 2026-12-24 to 26, most on turns that had just begun a wait."""
+    """Most of 11 warnings on 2026-12-24 to 26, on turns that had just begun a wait."""
     chat.record(NOTE, kind="answer"), chat.record(SEND), chat.record(PEER, kind="peer")
     chat.sent(), chat.turn(NOTE)
     for text in joins:

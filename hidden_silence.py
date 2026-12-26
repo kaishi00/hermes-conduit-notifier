@@ -31,7 +31,7 @@ Conduit's, or the summary a compaction writes. Each user row since the turn
 began must be Hermes' own or made up of texts Conduit sent, whole
 (work_coord.nothing_of_theirs); anything else leaves the turn to Hermes' rule. Until 2026-12-26 only the
 newest row was looked at, so a message a bot added to a turn, or a compaction,
-brought the warning back (9 in 3 days, most on turns that had just begun a wait).
+brought the warning back (11 in 3 days, most on turns that had just begun a wait).
 """
 
 from __future__ import annotations
