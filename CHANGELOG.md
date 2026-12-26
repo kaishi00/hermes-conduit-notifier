@@ -15,6 +15,44 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.344.0 (2026-12-26)
+
+### New and improved
+
+- A guest can ask your bot to remind them of something, once or on repeat. It comes to their own phone or computer at that time where they are, never to you, and it runs nothing on your computer. They can see, pause and delete their reminders in Conduit (a Conduit update is needed for that list). Revoking a guest or taking the bot away deletes them.
+
+## 0.343.20 (2026-12-25)
+
+### Fixes
+
+- A workstream's result or a scheduled job's report no longer shows as your own message after a long chat is condensed, joined
+  to a work update or to what you wrote next. Your words show on their own, a result alone keeps its card, and chats that
+  already have such messages are put right once, when Hermes starts.
+
+## 0.343.19 (2026-12-25)
+
+### Fixes
+
+- The chat list's preview, Pulse, and the quote of you that goes to another bot no longer take a bot's note for your words
+  when Hermes stored the two as one message.
+
+## 0.343.18 (2026-12-25)
+
+### Fixes
+
+- With the new way of working on, a bot's tool list no longer cuts off what asking and telling another bot do, so it can tell
+  from the list that it can.
+
+## 0.343.17 (2026-12-25)
+
+### Fixes
+
+- A finished workstream's card no longer says its bot still has to check it because several background jobs ended close
+  together, or because Hermes restarted while one of its steps ran. A card already stuck on such a step is put right when
+  Hermes starts.
+- A workstream from before the new way of working no longer keeps saying its bot still has to check it after its report. It's
+  reminded to say when it's done, and its bot to put finished work away.
+
 ## 0.343.16 (2026-12-25)
 
 ### Security

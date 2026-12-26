@@ -319,6 +319,14 @@ _NOTE_PREFIX = "[An earlier attempt at this message"
 _RETRY_NOTE = re.compile(r"\A" + re.escape(_NOTE_PREFIX) + r" [^\n]*\]\n")
 
 
+# A guest's reminder as it's written into their chat (guest_reminders): a note, so no turn answers it.
+_REMINDER = re.compile(r"\A\[Reminder for [^\]\n]{1,200}: shown in the chat, no reply asked for\]\n")
+
+
+def reminder_note(name: str, text: str) -> str:
+    return f"[Reminder for {name}: shown in the chat, no reply asked for]\n{text}"
+
+
 def quote_guest_markers(text: str) -> str:
     """Label literal guest lines before adding trusted framing. Keep line endings,
     and don't rely on indentation surviving a client's whitespace trimming."""
@@ -345,10 +353,17 @@ def _with_authors(page: dict, chat: Optional[guest_ledger.Chat], names: Mapping[
     retry_prompts = None
     messages = []
     for message in page["messages"]:
+        noted = bool(message.get("note"))
+        message = {key: value for key, value in message.items() if key != "note"}
         if message["role"] != "user":
             messages.append(message)
             continue
         text, author = message.get("text") or "", "owner"
+        reminder = _REMINDER.match(text.lstrip()) if noted else None
+        if reminder:
+            # The bot's own words to the guest. Only Hermes' note mark says so: typed text never does.
+            messages.append({**message, "role": "assistant", "text": text.lstrip()[reminder.end():]})
+            continue
         framed = _FRAME.match(text)
         if framed:
             text = text[framed.end():]

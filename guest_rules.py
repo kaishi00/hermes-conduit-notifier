@@ -47,8 +47,9 @@ from typing import Any, Callable, Optional
 
 from . import chat_done_tool, guest_chats, guest_ledger, guest_records, room_rules, show_tool
 
-# Stage 2: cards in the reply and the reply's own marks. Later stages add theirs.
-GUEST_CONDUIT_TOOLS: frozenset[str] = frozenset({show_tool.TOOL_NAME, chat_done_tool.TOOL_NAME})
+REMINDERS_TOOL = "conduit_reminders"
+# Stage 2: cards in the reply and the reply's own marks. Stage 5: the guest's own reminders, which reach only them.
+GUEST_CONDUIT_TOOLS: frozenset[str] = frozenset({show_tool.TOOL_NAME, chat_done_tool.TOOL_NAME, REMINDERS_TOOL})
 # Hermes' tools that run things on the host: a guest's turn has them only with the owner's ``commands`` switch on.
 # A scheduled job runs later as the owner, with none of the guest's rules.
 # ``process`` and ``cronjob`` are an older Hermes' names for ``process_manage`` and ``cronjob_manage``.
@@ -61,6 +62,8 @@ COMMAND_TOOLS: frozenset[str] = frozenset({"terminal", "process_manage", "proces
 FILE_TOOLS: frozenset[str] = frozenset({"read_file", "write_file", "patch", "search_files"})
 COMMANDS_BLOCK = ("{tool} isn't available in this chat: running commands, code and scheduled jobs on this "
                   "computer is off for you. The person who shared this bot can turn it on.")
+# Added for a scheduled job: what a guest most often means by one works without the switch.
+REMINDERS_HINT = f" To remind them of something, use {REMINDERS_TOOL}."
 FILES_BLOCK = ("{tool} can't reach that folder in this chat: it holds the host's own settings and chats. "
                "Other files can be read and written as usual.")
 # Every Conduit tool's name starts so; a name register didn't see is still taken for one.
@@ -229,7 +232,8 @@ def commands_block(tool_name: Any, turn: Any, args: Any = None, home: Any = None
         calls = [(str(tool_name or ""), args)]
     for name, called_args in calls:
         if name in COMMAND_TOOLS:
-            return (message or COMMANDS_BLOCK).format(tool=name)
+            return (message or COMMANDS_BLOCK).format(tool=name) + (
+                REMINDERS_HINT if message is None and name in ("cronjob_manage", "cronjob") else "")
         if name in FILE_TOOLS and _reaches_root(name, called_args, home) \
                 and not _reads_a_file_sent_here(name, called_args, home, turn):
             return (message or FILES_BLOCK).format(tool=name)

@@ -359,6 +359,13 @@ def test_a_call_keeps_to_one_chat(loop, lane, api, records, root, openai):  # no
     assert len(api.streams()) == 2
 
 
+def test_at_five_in_a_call_is_five_where_the_guest_is(loop, lane, api, records, openai):  # noqa: F811
+    guest, device, marker, _ = begin(loop, lane, records)
+    deliver(loop, lane, device, protocol.LIVE_TURN, live_turn("turn-0001", marker, text="Remind me at five", zone="Asia/Tokyo"))
+    settle(loop)
+    assert loop.reminders.store.zone_for(guest.id, "turn-0001") == "Asia/Tokyo"
+
+
 def test_a_refused_request_is_said_at_once(loop, lane, api, records, openai):  # noqa: F811
     guest, device, marker, _ = begin(loop, lane, records)
     session = openai.sessions[0]

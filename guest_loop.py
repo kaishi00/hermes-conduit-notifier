@@ -113,7 +113,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
 from . import (guest_admissions, guest_chats, guest_desk, guest_files, guest_handlers, guest_lane, guest_ledger, guest_live,
-               guest_protocol, guest_records, guest_stream, guest_turns, room_envelope, room_links, room_mailbox)
+               guest_protocol, guest_records, guest_reminders, guest_stream, guest_turns, room_envelope, room_links,
+               room_mailbox, room_rules)
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,9 @@ REQUEST_POLL_S = 1.0
 # How often the inbox's invite senders are checked against the invites still kept (``sweep_invite_senders``).
 INVITE_SWEEP_S = 3600.0
 _GUEST_ID = guest_records.ID
+# Answered with how things stand now, never from the reply cache: asking twice changes nothing more.
+_CURRENT = frozenset({guest_protocol.BOTS, guest_protocol.REMINDERS, guest_protocol.LIVE, guest_protocol.LIVE_ON,
+                      guest_protocol.LIVE_END})
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
 # Failures of this side's stream (guest_turns), not the run's: the run is stopped so nothing more of it runs.
@@ -290,10 +294,6 @@ def _profile_names(root: Path) -> set[str]:
     return names
 
 
-# Answered as things are now, never from an earlier answer: the bots shared, and a Live call.
-_AS_IT_IS = frozenset({guest_protocol.BOTS, guest_protocol.LIVE, guest_protocol.LIVE_ON, guest_protocol.LIVE_END})
-
-
 class GuestLoop:
     def __init__(self, root: Any, *, home: Any, clock: Callable[[], float] = time.time, lane: Any = None,
                  records: Optional[guest_records.GuestRecords] = None,
@@ -313,6 +313,8 @@ class GuestLoop:
         self.files = guest_files.GuestFiles(self.root, self.ledger, clock=clock)
         # The Live calls this process holds (stage 4B).
         self.calls = guest_live.Calls(self)
+        # Guests' reminders, fired from the watcher while this loop holds the lease (stage 5).
+        self.reminders = guest_reminders.Clockwork(self)
         # The pumps of the turns this process is running, by turn id (Task 7's Reconnect).
         self.live: dict[str, guest_stream.StreamPump] = {}
         # Who each of those turns' envelopes go to (``live_audience``), from when the turn is queued.
@@ -324,6 +326,8 @@ class GuestLoop:
         self._chores = _TurnPool(MAX_CHORES, "Guest chore")
         # File windows and push claims wait on the mailbox/relay; keep them off the Leave/revoke pool.
         self._io = _TurnPool(MAX_CHORES, "Guest file/push job")
+        # A due reminder can wait on a busy chat and the relay: never in the way of files and pairing.
+        self._reminders = _TurnPool(MAX_CHORES, "Guest reminder")
         self._file_windows = 0
         self._push_claims: set[str] = set()
         self._lock = threading.Lock()
@@ -416,6 +420,7 @@ class GuestLoop:
         for every chore (a Leave, a file window, a push claim) to finish. For tests."""
         deadline = time.monotonic() + timeout
         return (self._chores.wait_idle(timeout) and self._io.wait_idle(max(0.0, deadline - time.monotonic()))
+                and self._reminders.wait_idle(max(0.0, deadline - time.monotonic()))
                 and self._pool.wait_idle(max(0.0, deadline - time.monotonic())))
 
     def run_chore(self, key: str, job: Callable[[], None]) -> None:
@@ -428,6 +433,10 @@ class GuestLoop:
         """Runs a file window or push claim off the reading thread, on its own
         pool so concurrent Leaves/revokes can't hold up every guest's files."""
         self._io.submit(key, job)
+
+    def run_reminder(self, key: str, job: Callable[[], None]) -> None:
+        """Runs one due reminder's delivery, on a pool of its own."""
+        self._reminders.submit(key, job)
 
     def file_window_slot(self) -> bool:
         """Takes a slot for one file window about to be queued; False when too
@@ -457,13 +466,19 @@ class GuestLoop:
 
     def _watch(self, stop: threading.Event) -> None:
         """Takes the revokes other processes hand this loop (``take_requests``)
-        while it holds the lease: apart from the reader, whose inbox read
-        waits up to ``room_mailbox.MAX_WAIT_S``."""
+        and sends the reminders that come round, while it holds the lease:
+        apart from the reader, whose inbox read waits up to
+        ``room_mailbox.MAX_WAIT_S``."""
         while not stop.wait(REQUEST_POLL_S):
             try:
                 self.take_requests()
             except Exception as exc:  # noqa: BLE001 - the next look tries again
                 logger.warning("The guest lane couldn't take a revoke handed to it (%s)", type(exc).__name__)
+            try:
+                self.reminders.tick()
+            except Exception as exc:  # noqa: BLE001 - what's due stays due for the next look
+                room_rules.warn_often("guest reminders", "Guests' reminders unreadable (%s): they wait",
+                                      getattr(exc, "code", type(exc).__name__), exc_info=False)
 
     def _run(self, stop: threading.Event) -> None:
         backoff = 0
@@ -556,7 +571,7 @@ class GuestLoop:
             # history to this grant, including changes made on another device.
             history = opened.header.kind in (guest_protocol.CHATS, guest_protocol.PAGE)
             cache_key = (f"history:{guest.grant_revision}:{request['req']}" if history else request["req"])
-            if opened.header.kind in _AS_IT_IS or (history and guest.unavailable_bots):
+            if opened.header.kind in _CURRENT or (history and guest.unavailable_bots):
                 cached = None
             else:
                 cached = self.ledger.reply(guest.id, cache_key)
@@ -577,7 +592,7 @@ class GuestLoop:
             logger.warning("A guest %s slipped (%s): refused unavailable", kind, type(exc).__name__)
             reply = guest_handlers.refused(request, "unavailable")
         if reply is not None:
-            self._send_reply(None if opened.header.kind in _AS_IT_IS else guest, peer, reply,
+            self._send_reply(None if opened.header.kind in _CURRENT else guest, peer, reply,
                              cache_key=cache_key)
         return True
 

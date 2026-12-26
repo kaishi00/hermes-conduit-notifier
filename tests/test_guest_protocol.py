@@ -201,6 +201,7 @@ GOOD = {
     protocol.FILE: {"req": "req-0014", "file": "f." + "0" * 32, "from": 0},
     protocol.PUSH: {"req": "req-0015", "relay_url": "https://push.milim.dev", "code": "ABCDE",
                     "installation_id": "inst", "e2e": {"kid": "0" * 32, "secret": "A" * 43}},
+    protocol.REMINDERS: {"req": "req-0016", "do": "pause", "id": "0" * 16, "zone": "Europe/Paris"},
 }
 
 
@@ -419,7 +420,7 @@ def test_bot_avatar_is_an_offer_and_revision():
 
 def test_a_welcome_names_the_owners_features():
     body = protocol.welcome_body("req_00000110", "g_mei", "Eric", "tok", [])
-    assert body["features"] == ["files", "push"]
+    assert body["features"] == ["files", "push", "reminders"]
 
 
 @pytest.mark.parametrize("kind, change", [

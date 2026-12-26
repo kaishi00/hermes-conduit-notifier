@@ -46,6 +46,10 @@ watch_paths:
   - session_retention.py
   - gateway/session_ingress_media.py
   - session_rules/session_ids.py
+  # How user rows that follow each other are joined, and by what the joined row names them (carried_display.joined).
+  - session_rules/turns.py
+  - session_rules/turn_spans.py
+  - session_rules/user_provenance.py
   - hermes_state.py
   - gateway/hosted_room*.py
   # reactions.py: conduit_react runs Hermes' react_to_message_tool (loaded with importlib), which
@@ -59,6 +63,7 @@ watch_paths:
   # session_route.py wraps tui_gateway.server._runtime_model_config through sys.modules,
   # which the scanner can't see; a rename there brings back picks snapping back to an old provider.
   - tui_gateway/server.py
+  - tui_gateway/session_history.py
   - tui_gateway/agent_factory*.py
   - tui_gateway/transport.py
   - tui_gateway/methods_session*.py
@@ -145,6 +150,10 @@ notes:
     distinct owner alert. Without that lookup, an ambiguous alert stays suppressed.
     A muted source's held approval (_queued_approval) finds its own request with list_gateway_approvals and
     sends its push only while that request waits; without it, while any does.
+  guest reminder time zone: >-
+    hermes_time.get_timezone_name feeds guest_reminders_tool.host_zone, the zone a guest's "at five" is read in when
+    none of their devices has said where it is. Without it the machine's own /etc/localtime is used, then UTC, and
+    the bot is told to check the time with the guest either way.
   guest lane chat queue: >-
     guest_admissions reads the session authority's queue, state.db's session_admissions (admission_id,
     principal_id uid:/sid: for the owner and api for the API server, request_id, payload_json with
@@ -763,7 +772,17 @@ notes:
     message_uid, role and content), and once per profile re-stamps stored rows the same way; the
     display columns are outside the row version a commit compares
     (persistence.sqlite.conversation._store.transcript_repair). upstream/test_carried_display.py
-    runs Hermes' resolver with a lossy engine and checks both.
+    runs Hermes' resolver with a lossy engine and checks both. Hermes also joins
+    user rows that follow each other before a turn (session_rules.turns._merge_consecutive_users,
+    "\\n\\n" between them, the first row's message_uid, the others in _absorbed_message_uids), and a
+    compaction stored a posted result and the hidden update after it as one message of the user's
+    (Eric, 2026-12-25). From v1.1.1 a posted result stays apart (user_provenance.can_fold_user_sources),
+    a hidden update is still joined to the user's next message. The same guard and repair read the named rows and put what to draw in
+    display_metadata.withheld_prompt, which Hermes' two history routes serve in place of a user
+    row's content (hermes_cli.web_routers.sessions as display_content, tui_gateway.server's
+    _history_to_messages, from tui_gateway/session_history.py, as text). conduit_joined beside it
+    tells the plugin's own mark from a message Hermes withheld from the model.
+    upstream/test_joined_rows_drawn.py joins, stores and draws such rows on Hermes' code.
   a slow resume's trace: >-
     resume_trace wraps gateway.session_controls.AuthorityConnection.resume (the canonical
     session.resume, which the phone sends on every return that needs a new socket; feature map
@@ -1260,7 +1279,7 @@ imports:
   hermes_state_wal:
     optional: ["apply_wal_with_fallback"]
   hermes_time:
-    optional: ["now"]
+    optional: ["get_timezone_name", "now"]
   hermes_yaml:
     optional: ["*"]
   plugins.memory:
