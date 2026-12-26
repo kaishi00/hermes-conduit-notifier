@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.345.1 (2026-12-26)
+
+### Fixes
+
+- In the Folder tab, a search of a very large folder could stop inside one big
+  subfolder and miss a file close to the top. Search and Recently Changed now
+  look at the files nearest the top first (not for SSH profiles yet).
+
 ## 0.345.0 (2026-12-26)
 
 ### New and improved
