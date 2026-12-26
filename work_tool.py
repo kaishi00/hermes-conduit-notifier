@@ -4664,7 +4664,7 @@ def _deliver(store: work_store.Store, broker: work_broker.Broker, work: work_sto
         store.update(work.ref, closed_at=0.0, resolved_by="", error="")
     elif not store.reopen(work.ref, running_limit=store.max_running()):
         store.outbox_done(item, "refused")
-        return {"ok": False, "ref": work.ref, "title": work.title, "error": "busy",
+        return {"ok": False, "ref": work.ref, "title": work.title, "error": "busy", "capacity": store.capacity(),
                 "note": f"This bot already has {store.max_running()} workstreams running, its limit. One waiting on its own job counts too. Wait for one, "
                         "stop one, or send this to one that's running."}
     pending = (str(home), work.ref)

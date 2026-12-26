@@ -312,6 +312,24 @@ def test_a_notice_hermes_refused_frees_the_slot_and_starts_nothing(runtime,on,ho
     assert not snapshot(on)['jobs'][JOB]['seen']  # nobody heard it, so it can't be passed over as done
 
 
+@pytest.mark.parametrize('case',['nothing watches it','its watcher runs','Hermes says nothing','Hermes says nothing, later','forgotten'])
+def test_a_failed_job_nobody_will_tell_of_frees_its_slot(runtime,on,home,hermes,woken,monkeypatch,registry,case):
+    """Its bot was told it failed. Once no notice can come it starts nothing, so it can't keep a slot for good."""
+    assign(on,hermes);job=launch(runtime,JOB,61);end(runtime,'[SILENT]',None);job.exited=True;job.exit_code=2
+    if case=='its watcher runs':registry.watchers.add(JOB)
+    if case.startswith('Hermes says'):monkeypatch.delitem(sys.modules,'gateway.run_api')
+    rt.reconcile(on,'W1',snapshot(on)['id']);work.flush_wakes();assert snapshot(on)['state']=='blocked' and len(woken)==1 and 'exit 2' in woken[0]
+    if case=='forgotten':runtime.jobs.pop(JOB)
+    if case.endswith('later'):
+        a=snapshot(on);a['jobs'][JOB]['failure']['at']-=rt.UNTOLD+1;set_(on,jobs=a['jobs'])
+    hermes.calls.clear();rt.tend(on,'W1')
+    assert on.capacity()['held']==int(case in ('its watcher runs','Hermes says nothing'))
+    a=snapshot(on);assert not submitted_to(hermes,WORKER) and len(woken)==1 and (not a['jobs'][JOB]['seen'] or JOB in a['lost'])  # its owner hasn't heard
+    # A notice that comes after all is the owner's turn as ever.
+    admit(runtime,job);job.exit_code=2;runtime.jobs[JOB]=job;on.update('W1',status='running');work.turn_started(WORKER)
+    assert snapshot(on)['state']=='working' and on.capacity()['working']==1
+
+
 def test_each_notice_a_finished_card_is_still_due_keeps_its_slot(runtime,on,hermes,woken):
     """The first starts it again as new work; the second does so later, and its slot has to be there."""
     assign(on,hermes);jobs=[launch(runtime,JOB,61),launch(runtime,NEXT,62)]

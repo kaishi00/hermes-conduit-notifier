@@ -398,17 +398,22 @@ def left_behind(home,a,name,j):
     return 'delivered' if word=='missing' and looked(home,a,name,j) else word
 
 
+def unwatched(name):
+    """Whether nothing in this Hermes could still tell of the job. False when that can't be read."""
+    watched=getattr(getattr(sys.modules.get('gateway.run_api'),'_ACTIVE_RUNNER',None),'_live_process_watchers',None)
+    to_come=getattr(registry(),'pending_watchers',None)  # watched once the turn that started it ends
+    return watched is not None and isinstance(to_come,list) and name not in watched and not any(x.get('session_id')==name for x in to_come)
+
+
 def dropped(name,j):
     """Whether this very Hermes started the job, holds it no more and has nothing left that could still tell of it. It
     forgets a job that ran over half an hour as soon as any chat starts another, and a watcher that hadn't looked yet
     then ends without a word (W100, 2026-12-26; NousResearch/hermes-agent#156310). False when that can't be read."""
     if j.get('host')!=work_store.host_stamp():return False
     reg=registry();held=[getattr(reg,x,None) for x in ('_running','_finished')]
-    watched=getattr(getattr(sys.modules.get('gateway.run_api'),'_ACTIVE_RUNNER',None),'_live_process_watchers',None)
-    to_come=getattr(reg,'pending_watchers',None)  # watched once the turn that started it ends
-    if not all(isinstance(x,dict) for x in held) or watched is None or not isinstance(to_come,list):return False
+    if not all(isinstance(x,dict) for x in held):return False
     # Its watcher first: one that ends now has put the notice on record, or has left the job in the registry.
-    return name not in watched and not any(x.get('session_id')==name for x in to_come) and not any(name in x for x in held)
+    return unwatched(name) and not any(name in x for x in held)
 
 
 def looked(home,a,name,j):
@@ -678,7 +683,7 @@ def failure_delivery(home,con,a,name,job,*,finishing=False):
     entry=a['jobs'][name]
     delivered=admission(home,started_in(a,entry),name,entry['started'],job.session_key,finishing=finishing,now=a['session'])
     if 'failure' not in entry:
-        entry['failure']=dict(exit=job.exit_code,turn=a['turn'])
+        entry['failure']=dict(exit=job.exit_code,turn=a['turn'],at=time.time())
         trace(con,a['ref'],'job-failed',handle=name,exit=job.exit_code,delivery=delivered)
     if delivered=='delivered':
         entry['seen']=True
@@ -856,6 +861,7 @@ def reconcile(store,ref,generation):
 
 
 IDLE=('waiting','ready','done','failed','interrupted')
+UNTOLD=900  # a failed job's notice that hasn't come by now won't, where Hermes doesn't say what it still watches
 # Why a card was left for its bot though it only waited: a job that couldn't be read or a turn that didn't say. Every other
 # reason (its deadline, a refused notice, changed settings, its own word) was meant, and holds.
 UNREAD=('job-receipt-missing','needs-reconciliation','job or dependency ownership uncertain')
@@ -884,13 +890,17 @@ def tend(store,ref,*,starting=False):
         for name,j in a['jobs'].items():
             if j['seen']:continue
             try:
+                over=unwatched(name)  # before its notice is looked for: a watcher that ends now has put it on record
                 word='delivered' if withdrawn(a,name,j) else left_behind(store.home,a,name,j)
-                if not word:
+                if word:over=True
+                else:
                     job,word=inspect_job(store.home,a,name,j)
                     if word=='failure':word=failure_delivery(store.home,con,a,name,job)
-                    if word=='missing':word='delivered' if read_by_owner(store.home,a,name,j,job) else ''  # still to be given
+                    if word=='missing' and read_by_owner(store.home,a,name,j,job):word='delivered'
+                    elif word=='missing' and 'failure' not in j:word=''  # still to be given
                 if word=='delivered':j['seen']=True;trace(con,ref,'job-accounted',handle=name)
-                elif word=='refused':  # Hermes won't give it any more, so it starts nothing; still unheard, for whoever goes on
+                elif word=='refused' or word=='missing' and 'failure' in j and (over or time.time()-j['failure'].get('at',0)>UNTOLD):
+                    # Hermes won't tell of it any more, so it starts nothing; still unheard, for whoever goes on.
                     j['refused']=True;trace(con,ref,'job-refused',handle=name)
                 elif word=='missing' and 'failure' not in j:lost=True;here=here and j.get('host')==work_store.host_stamp()
                 else:live=True
