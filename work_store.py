@@ -1214,11 +1214,11 @@ class Store:
                     out[ref] = "waiting" if jobs else "unclear"
         return out
 
-    def capacity(self) -> dict[str, int]:
+    def capacity(self, slots: Optional[dict[str, str]] = None) -> dict[str, int]:
         """How much more this bot can take, by the count a start is refused by: ``free`` is how many it could start now.
-        ``working``, ``waiting``, ``needs_you`` and ``unclear`` add up to ``held``."""
+        ``working``, ``waiting``, ``needs_you`` and ``unclear`` add up to ``held``. ``slots``: those just read."""
         limit = self.max_running()
-        doing = list(self.slots().values())
+        doing = list((self.slots() if slots is None else slots).values())
         return {"limit": limit, "held": len(doing), "free": max(0, limit - len(doing)),
                 **{one: doing.count(one) for one in ("working", "waiting", "needs_you", "unclear")}}
 

@@ -99,6 +99,14 @@ def test_everyone_is_given_the_same_numbers(runtime,on,home,hermes):
     assert work.app_list(home)['capacity']==refused['capacity']
 
 
+def test_the_apps_tell_work_from_waits_and_a_calls_job_is_work(on,home):
+    for status,state,by in (('running','waiting','user'),('running','working','user'),('running','','phone'),('waiting','blocked','user')):
+        w=on.add('workstream',title='x',requested_by={'by':by});on.update(w.ref,status=status)
+        on.set_meta(rt.PREFIX+w.ref,json.dumps(dict(ref=w.ref,state=state,jobs={JOB:{'seen':False}} if state in ('waiting','blocked') else {})))
+    out=work.app_list(home);assert (out['counts']['working'],out['counts']['at_work'])==(3,2)  # an older app's count is as it was
+    assert (out['capacity']['held'],out['capacity']['working'],out['capacity']['waiting'])==(3,1,2)
+
+
 def test_a_bot_with_no_work_yet_shows_every_slot(tmp_path):
     fresh=tmp_path/'new';fresh.mkdir()
     assert store.Store(fresh).capacity()==dict(limit=4,held=0,free=4,working=0,waiting=0,needs_you=0,unclear=0)

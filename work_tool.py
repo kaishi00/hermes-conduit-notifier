@@ -2688,7 +2688,7 @@ def _list(store: work_store.Store, args: dict) -> dict:
         for item in items:
             item.pop("checklist", None)
             item.pop("result", None)
-    return {"ok": True, "filter": which, "capacity": store.capacity(), "work": items, "note": note}
+    return {"ok": True, "filter": which, "capacity": store.capacity(slots), "work": items, "note": note}
 
 
 def _reasoning_phrase(effort: str) -> str:
@@ -2774,7 +2774,7 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     if work is None:
         slots = store.slots()
         running = [{**_row(work), "slot": slots[work.ref]} for work in store.list(limit=-1) if work.ref in slots]
-        return {"ok": False, "error": "busy", "running": running, "capacity": store.capacity(),
+        return {"ok": False, "error": "busy", "running": running, "capacity": store.capacity(slots),
                 "note": f"This bot already has {limit} workstreams running, its limit (the user sets it in "
                         "Conduit: Edit Bot > Work). One waiting on its own job counts too, since it goes on by itself. "
                         "Wait for one, stop one, or send this to one of them."}
@@ -8902,7 +8902,7 @@ def app_list(home: Path, *, resolved: bool = False, before: Optional[float] = No
     mode = policy(home)
     out = {"policy": mode, "bot": _bot_name(home), "bot_chat": _bot_chat_of(home),
            "bot_chat_agents": bot_chat_agents(home), "work": [],
-           "counts": {"working": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0, "background": 0},
+           "counts": {"working": 0, "at_work": 0, "needs_you": 0, "ready": 0, "waiting": 0, "questions": 0, "background": 0},
            "max_running": work_store.DEFAULT_MAX_RUNNING, "capacity": work_store.Store(home).capacity(), "resolved_count": 0,
            "workstream_sessions": [], "workstream_sessions_rev": sessions_revision([])}
     # Who drives the bot's screen now, apart from who used it last
@@ -8936,7 +8936,8 @@ def _app_listed(home: Path, store: work_store.Store, out: dict, background: dict
     """``app_list`` past what it needs no work for, all of it one look at the registry."""
     mode = out["policy"]
     out["max_running"] = store.max_running()
-    out["capacity"] = store.capacity()
+    slots = store.slots()
+    out["capacity"] = store.capacity(slots)
     from . import work_resolution
     kept = work_resolution.listed(store)
     out["resolved_count"] = store.count(closed=True) - len(kept)
@@ -8957,6 +8958,7 @@ def _app_listed(home: Path, store: work_store.Store, out: dict, background: dict
     for work in open_rows:
         if work.kind == "workstream" and work.status in ("starting", "running"):
             counts["working"] += 1
+            counts["at_work"] += slots.get(work.ref) != "waiting"  # a call's job holds no slot, but it's at work
         elif waits_on_user(work):
             counts["needs_you"] += 1
         elif work.kind == "workstream" and work.status == "ready":

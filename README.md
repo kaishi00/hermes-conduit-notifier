@@ -2754,8 +2754,9 @@ its next digest. A secondary bot is named with `?conduit_profile=`.
   add up to `held`. `waiting` ones go on by themselves (a background job, an
   answer or their agents) and so keep their slot, whatever their card says;
   `unclear` ones have records the plugin can't read, and never count as free.
-  `counts` stays as it was for older apps: its `working` includes healthy waits.
-  An older plugin sends no `capacity`; show no free number then.
+  An older plugin sends no `capacity`; show no free number then. `counts` stays
+  as it was for older apps, whose `working` includes healthy waits; its
+  `at_work` leaves them out and has a call's jobs, which hold no slot.
 - `screen` says who holds the bot's screen now (`controlling`, null when
   nobody), who used it last (`last`) and who waits for it (`waiting`), each
   with `session_id`, `kind` (`workstream`, `bot_chat` or `chat`), `ref`,
