@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.349.0 (2026-12-26)
+
+### New and improved
+
+- GPT-Live can run on your Nous credits: a third billing choice in Conduit, next to the ChatGPT plan and the API key, that says so on every call, has a daily limit of its own and stops billing when you hang up. It needs a paid Nous login on your Hermes server, and either `voice.gpt_live.auth: nous` or `voice.gpt_live.conduit_nous_billing: true` in the profile's config.
+
 ## 0.348.2 (2026-12-26)
 
 ### Security
