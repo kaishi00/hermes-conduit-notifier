@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import random
 import re
 from datetime import date, datetime, time as clock, timedelta, timezone
 from pathlib import Path
@@ -56,6 +57,11 @@ UNCLAIMED_S = 900.0
 # saying how it went (pulse_access's two days): nobody knows whether it added
 # it, so nothing asks again.
 QUIET_S = 2 * 86400.0
+# A card that offers another phone has an id of its own, its suggestion's plus a
+# random multiple of this: the apps send back the id they show, so a tap on a
+# card read before the offer still means the first phone. At most 2**52, which
+# the desktop's numbers hold exactly.
+OFFER_IDS = 2 ** 32
 WAITING, APPROVED, DISMISSED, EXPIRED = "waiting", "approved", "dismissed", "expired"
 
 PROPOSED = "Suggested, not added: the user gets an Add button for it. Say you suggested it; don't say it's done."
@@ -70,8 +76,7 @@ UNDO_REASON = "You tapped Undo on Pulse's suggestion."
 # by the name it gave; whether that's the same phone set up again isn't known.
 UNCLAIMED = "Your phone hasn't picked this up yet. Add asks it again."
 ELSEWHERE = "The phone this was sent to hasn't picked it up. Add sends it to {name}, the phone in use now, instead."
-QUIET_NOTE = ("Your phone got this, then went quiet before saying whether it was added. Check your phone before "
-              "adding it again.")
+QUIET_NOTE = "Your phone got this, then went quiet. Check your phone to see whether it was added."
 # What Hermes reads on a change the card took back.
 NOT_NOW_NOTE = "The user tapped Not now on Pulse's suggestion before the phone got it."
 MOVED_NOTE = "The phone never picked this up, and the user sent it to another one from Pulse's suggestion."
@@ -414,7 +419,8 @@ def entry(proposal: dict, home: Path, now: float) -> dict[str, Any]:
     answer: dict[str, Any] = {"id": proposal["id"], "kind": proposal["kind"], "line": proposal["line"],
                               "state": state, "expires_at": proposal["expires_at"]}
     if state == WAITING and note:
-        answer["line"] = f"{(proposal['offer'] or proposal)['line']}. {note}"
+        shown = proposal["offer"] or proposal
+        answer["id"], answer["line"] = shown["id"], f"{shown['line']}. {note}"
     elif note:
         answer["note"] = note
     for key in ("change_id", "undo_id"):
@@ -497,8 +503,8 @@ def look_elsewhere(pulse_store: store.PulseStore, proposal: dict, home: Path, no
     if checked["device_id"] == proposal["device"] or (checked["device_seen"] or 0) <= quiet_from:
         return proposal
     checked = phone_tool.naming_calendar(checked)
-    offer = {"device": checked["device_id"], "name": checked["device_name"], "fields": checked["fields"],
-             "line": line(checked)}
+    offer = {"id": proposal["id"] + OFFER_IDS * random.randrange(1, 2 ** 20), "device": checked["device_id"],
+             "name": checked["device_name"], "fields": checked["fields"], "line": line(checked)}
     pulse_store.swap_proposal(proposal["id"], {"state": APPROVED, "change_id": proposal["change_id"],
                                                "decided_at": proposal["decided_at"], "offer": ""},
                               offer=json.dumps(offer))
@@ -520,14 +526,17 @@ def add(pulse_store: store.PulseStore, proposal_id: Any, home: Path, now: float)
     or another device gets "already_added"), then asks the phone for the
     change from the stored fields, always asking there. A change the phone
     store refuses puts the suggestion back, with the reason. For one no phone
-    came for, asks again for the same change, or, when the card offered
-    another phone, takes it back and asks that one. Its entry."""
+    came for, asks again for the same change, or, when the card tapped
+    offered another phone (its id says so), takes it back and asks that one.
+    Its entry."""
     proposal = _open(pulse_store, proposal_id, home, now)
     phone = _written(proposal, home)
-    if phone is not None:
-        if not proposal["offer"]:
-            return _ask_again(pulse_store, proposal, phone, home, now)
+    if proposal_id != proposal["id"]:
+        if phone is None or not proposal["offer"] or proposal["offer"]["id"] != proposal_id:
+            raise ProposalError(_taken(pulse_store, proposal["id"]))
         proposal = _move(pulse_store, proposal, phone)
+    elif phone is not None:
+        return _ask_again(pulse_store, proposal, phone, home, now)
     # The change's id goes with the approval, before the phone store is asked:
     # asking again for one never written uses that id, and the phone store
     # keeps one change per id.
@@ -561,16 +570,19 @@ def _written(proposal: dict, home: Path) -> Optional[PhoneStore]:
 def _ask_again(pulse_store: store.PulseStore, proposal: dict, phone: PhoneStore, home: Path,
                now: float) -> dict[str, Any]:
     """Add again on a change its phone hasn't come for: the same change and
-    id, so a phone that was only offline gets it once, and a new push."""
+    id, so a phone that was only offline gets it once, and a new push unless
+    Not now or the phone got there first. Any offer of another phone is
+    looked for afresh the next time nobody comes."""
     try:
         checked = phone.check_change(proposal["kind"], proposal["fields"], device=proposal["device"])
     except PhoneError as error:
         raise ProposalError(error.code, str(error)) from None
     if not pulse_store.swap_proposal(proposal["id"], {"state": APPROVED, "decided_at": proposal["decided_at"]},
-                                     decided_at=now):
+                                     decided_at=now, offer=""):
         raise ProposalError(_taken(pulse_store, proposal["id"]))
-    phone_tool.nudge({"id": proposal["change_id"], "kind": proposal["kind"], "auto": False,
-                      "summary": checked["summary"]}, proposal["profile"] or "default", again=str(int(now)))
+    if (phone.change_outcome(proposal["change_id"]) or {}).get("state") == "pending":
+        phone_tool.nudge({"id": proposal["change_id"], "kind": proposal["kind"], "auto": False,
+                          "summary": checked["summary"]}, proposal["profile"] or "default", again=str(int(now)))
     return entry(pulse_store.proposal(proposal["id"]), home, now)
 
 
@@ -663,8 +675,10 @@ def _open(pulse_store: store.PulseStore, proposal_id: Any, home: Path, now: floa
 
 
 def _usable(pulse_store: store.PulseStore, proposal_id: Any, now: float) -> dict:
-    """The suggestion a card's button names, while its card stands."""
-    proposal = pulse_store.proposal(proposal_id)
+    """The suggestion a card's button names, while its card stands: by its
+    id, or by its offer's (OFFER_IDS)."""
+    known = isinstance(proposal_id, int) and not isinstance(proposal_id, bool) and 0 < proposal_id < 2 ** 53
+    proposal = pulse_store.proposal(proposal_id % OFFER_IDS) if known else None
     if proposal is None or proposal["card_id"] is None:
         raise ProposalError("not_found")
     card = pulse_store.card(proposal["card_id"])

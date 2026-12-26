@@ -6054,7 +6054,8 @@ a chat they miss is read at the usual time.
   shares what the change needs has been in touch since, the `line` names that
   phone and its calendar or list, and Add takes the old change back and asks
   there instead: never without that tap, and the host never decides that two
-  devices are the same phone. Not now takes the change back, so it can't
+  devices are the same phone. That card's `id` is one of its own, so Add from
+  an app still showing the card without the offer asks the first phone. Not now takes the change back, so it can't
   arrive later. A change the phone was already offered is never asked for
   again: after two days without a word from that phone the card says
   `failed`, with a `note` to check the phone, and still follows what the
