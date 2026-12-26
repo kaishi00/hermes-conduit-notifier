@@ -32,7 +32,8 @@ router = core.router
 # reads every chat (no session_id) and a chat's own sheet reads one (each id
 # it's known by as a session_id, with the sessions it continues). Paged by
 # message id: pass the previous page's next_before as before. missing=hide
-# leaves out files no longer on the host (an older plugin ignores it). A
+# leaves out files no longer on the host (an older plugin ignores it), and
+# removed=show lists what Remove from Artifacts took out, marked. A
 # profile whose files are on its SSH machine lists them without exists/size:
 # this host can't say, and Conduit reads a row without exists as present.
 
@@ -162,7 +163,8 @@ def _artifact_sizes(profile: Optional[str]) -> Optional[Callable[[List[str]], Op
 
 def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]] = None,
                    kind: Optional[str] = None, q: str = "", limit: Optional[int] = None,
-                   missing: Optional[str] = None, profile: Optional[str] = None) -> Dict[str, Any]:
+                   missing: Optional[str] = None, profile: Optional[str] = None,
+                   removed: Optional[str] = None) -> Dict[str, Any]:
     """One page of the profile's artifacts (called inside the profile scope)."""
     from hermes_constants import get_hermes_home
 
@@ -171,6 +173,8 @@ def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]
         raise core.TokenError(400, "kind must be images, videos, audios, pages, files or links")
     if missing not in (None, "", "show", "hide"):
         raise core.TokenError(400, "missing must be show or hide")
+    if removed not in (None, "", "show", "hide"):
+        raise core.TokenError(400, "removed must be show or hide")
     try:
         conn = index.open_db(get_hermes_home())
     except FileNotFoundError:
@@ -185,6 +189,8 @@ def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]
         return index.list_artifacts(conn, before=before, session_ids=ids, group=kind or None,
                                     query=q or "", limit=index.DEFAULT_LIMIT if limit is None else limit,
                                     include_missing=missing != "hide",
+                                    removed=_artifact_pins().RemovedStore(core._calls_home()).view(),
+                                    show_removed=removed == "show",
                                     stat=(stat := _artifact_stat(profile)),
                                     sizes=_artifact_sizes(profile) if stat is None else None,
                                     workstreams=[] if ids else _workstreams(get_hermes_home()))
@@ -196,7 +202,7 @@ def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]
 async def get_artifacts(response: Response, profile: Optional[str] = None, before: Optional[int] = None,
                         session_id: Optional[List[str]] = Query(None), kind: Optional[str] = None,
                         q: Optional[str] = None, limit: Optional[int] = None,
-                        missing: Optional[str] = None) -> Dict[str, Any]:
+                        missing: Optional[str] = None, removed: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     # The slot is freed exactly once: by the read when it ran, else by this
     # request (a read it gave up on before it started never runs).
@@ -209,7 +215,7 @@ async def get_artifacts(response: Response, profile: Optional[str] = None, befor
                 return {"items": [], "next_before": None}
             state["started"] = True
         try:
-            return list_artifacts(before, session_id, kind, q or "", limit, missing, profile)
+            return list_artifacts(before, session_id, kind, q or "", limit, missing, profile, removed)
         finally:
             _artifacts_slots.release()
 
@@ -488,98 +494,29 @@ async def delete_artifact_pin(response: Response, id: str, profile: Optional[str
     return await _artifact_pins_route(profile, lambda: artifact_pins("remove", id))
 
 
+# POST /artifacts/removed: Remove from Artifacts. {"remove": [ids]} takes
+# artifacts out of the profile's lists (GET /artifacts leaves them out, or
+# marks them with removed=show) and {"restore": [ids]} puts them back; an id is
+# a row's path, else its url. No file, saved copy or chat is touched.
 
-# DELETE /artifacts?id=<path>: delete the file itself from the host, its
-# saved copy and its Saved pin. A file already gone still unsaves, so a
-# retry answers the same. Refuses, as the Folder does, a file Conduit
-# doesn't touch (one holding keys or passwords, or past a hosted install's
-# folder); a link to one is removed itself, never its target. An SSH
-# profile isn't deleted here (its files are on its machine, which the
-# Folder's own delete reaches from within a root).
-
-def _artifact_target(profile: Optional[str], path: str) -> Optional[str]:
-    """The host path to delete for an artifact's path, or None with why:
-    where the profile's files aren't on this host, its routing can't be
-    read, the path is past a hosted install's folder, or the file is one
-    Conduit doesn't touch. Refusals name themselves; a missing file is
-    the caller's to answer."""
-    try:
-        from hermes_cli.web_routers.files import _fs_backend, _fs_profile_home
-        if _fs_backend(profile) is not None:
-            raise core.TokenError(400, "This artifact's file is on another machine; delete it from its folder there")
-        home = _fs_profile_home(profile)
-    except core.TokenError:
-        raise
-    except Exception:
-        # Without Hermes' own routing, a Docker or SSH profile's path
-        # would be read on this host: delete nothing.
-        raise core.TokenError(501, "This Hermes can't route its files here; update Hermes")
-    try:
-        from hermes_cli.web_server_files import _agent_fs_path
-    except Exception:
-        _agent_fs_path = None
-    try:
-        target = str(_agent_fs_path(path, profile_home=home)) if _agent_fs_path is not None else path
-    except Exception as exc:
-        raise core.TokenError(400, str(exc) or "Hermes can't place this file") from exc
-    try:
-        boundary = _managed_boundary()
-    except _BoundaryUnknown as exc:
-        raise core.TokenError(503, "Hermes couldn't read which folder its files are kept in; try again shortly") from exc
-    if boundary is not None:
-        try:
-            real = os.path.realpath(target)
-        except (OSError, ValueError):
-            raise core.TokenError(403, "That's outside Hermes' files folder")
-        if real != boundary and not real.startswith(boundary.rstrip(os.sep) + os.sep):
-            raise core.TokenError(403, "That's outside Hermes' files folder")
-    if _secret_path(target) or _secret_path(path):
-        raise core.TokenError(403, "Conduit doesn't touch files that hold keys or passwords")
-    return target
+ARTIFACTS_REMOVED_MAX_BODY_BYTES = 1024 * 1024
 
 
-def delete_artifact(path: str, profile: Optional[str] = None) -> Dict[str, Any]:
-    """Deletes one artifact's file (called inside the profile scope).
-
-    A link's path: the link itself goes, never what it points to (as the
-    Folder's delete). A folder isn't deleted here: an artifact is a file.
-    A file already gone (or a link whose target is gone) still drops its
-    Saved pin and copy, so Saved doesn't keep a copy of a file the user
-    just deleted."""
-    if not isinstance(path, str) or not path or len(path) > 4096 or "\x00" in path:
-        raise core.TokenError(400, "id must be the artifact's path")
-    target = _artifact_target(profile, os.path.expanduser(path))
-    # The link itself, not what it points to.
-    parent = os.path.realpath(os.path.dirname(target) or ".")
-    victim = os.path.join(parent, os.path.basename(target))
-    removed = False
-    if os.path.lexists(victim):
-        try:
-            info = os.lstat(victim)
-        except OSError:
-            info = None
-        if info is not None and not stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode):
-            raise core.TokenError(403, "Only files can be deleted here")
-        if not os.path.islink(victim) and _secret_path(os.path.realpath(victim)):
-            raise core.TokenError(403, "Conduit doesn't touch files that hold keys or passwords")
-        try:
-            os.unlink(victim)
-        except PermissionError:
-            raise core.TokenError(403, "Hermes can't delete this")
-        except IsADirectoryError:
-            raise core.TokenError(403, "Only files can be deleted here")
-        removed = not os.path.lexists(victim)
-    # Its Saved pin and copy go too (a saved file's copy is this profile's).
+def artifacts_removed(body: Any) -> Dict[str, Any]:
+    """Runs inside the profile scope: what's removed is the profile's."""
     module = _artifact_pins()
-    store = module.PinStore(core._calls_home(), sensitive=_secret_path)
-    unsaved = bool(store.remove(path).get("removed"))
-    return {"deleted": removed, "unsaved": unsaved}
+    try:
+        return module.RemovedStore(core._calls_home()).change(body)
+    except module.PinError as exc:
+        raise core.TokenError(409 if exc.code == "too_many" else 400, str(exc))
 
 
-@router.delete("/artifacts")
-async def delete_artifact_route(response: Response, id: str, profile: Optional[str] = None) -> Dict[str, Any]:
+@router.post("/artifacts/removed")
+async def post_artifacts_removed(request: Request, response: Response,
+                                 profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    return await _artifact_pins_route(profile, lambda: delete_artifact(id, profile))
+    body = await core._read_json_body(request, ARTIFACTS_REMOVED_MAX_BODY_BYTES)
+    return await _artifact_pins_route(profile, lambda: artifacts_removed(body))
 
 
 # GET /workspace/resolve: where a file a chat's reply names by its name or a
@@ -1001,3 +938,43 @@ async def post_workspace(action: str, request: Request, response: Response,
             raise HTTPException(status_code=400, detail="data must be base64", headers=no_store)
         op = lambda ws: ws.upload(root, folder, name, data, overwrite)
     return await _workspace_call(profile, op, name=action, limited=True, changes=True)
+
+
+# --- Delete from Host ----------------------------------------------------------
+#
+# POST /artifacts/files/check {"ids": [paths]} says what Delete from Host would
+# remove: each file's real path, size and version, or why it stays. POST
+# /artifacts/files/delete {"files": [{"id", "version"}]} deletes those, each only
+# while it is still the file the check saw, and answers for each one. The
+# Folder's backends do both, so a sandbox's paths, an SSH profile's machine, a
+# hosted install's folder and the files Conduit doesn't touch hold here too. A
+# link goes itself, never what it points to; a folder never does. The copy
+# Saved keeps stays: Remove from Saved clears that.
+
+ARTIFACT_FILES_MAX_BODY_BYTES = 1024 * 1024
+
+
+async def _artifact_files(request: Request, response: Response, profile: Optional[str], *, delete: bool) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    await core._scoped_acquire(_workspace_limiter, profile)
+    body = await core._read_json_body(request, ARTIFACT_FILES_MAX_BODY_BYTES)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Request body must be an object",
+                            headers={"Cache-Control": "no-store"})
+    if delete:
+        return await _workspace_call(profile, lambda ws: ws.delete_artifacts(body.get("files")),
+                                     name="delete artifacts", limited=True, changes=True)
+    return await _workspace_call(profile, lambda ws: ws.check_artifacts(body.get("ids")),
+                                 name="check artifacts", limited=True)
+
+
+@router.post("/artifacts/files/check")
+async def post_artifact_files_check(request: Request, response: Response,
+                                    profile: Optional[str] = None) -> Dict[str, Any]:
+    return await _artifact_files(request, response, profile, delete=False)
+
+
+@router.post("/artifacts/files/delete")
+async def post_artifact_files_delete(request: Request, response: Response,
+                                     profile: Optional[str] = None) -> Dict[str, Any]:
+    return await _artifact_files(request, response, profile, delete=True)

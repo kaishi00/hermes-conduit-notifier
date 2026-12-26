@@ -370,8 +370,11 @@ ROUTE_CAPABILITIES = (
     # /artifacts/pins: artifacts saved in Conduit, with a copy of each file
     # kept on the host (hermes-conduit#2467).
     "artifact-pins",
-    # DELETE /artifacts?id=<path>: delete the file itself from the host,
-    # with its saved copy and pin (hermes-conduit artifact delete).
+    # POST /artifacts/removed and GET /artifacts?removed=show: Remove from
+    # Artifacts, which takes one out of the lists and leaves its file alone.
+    "artifact-remove",
+    # POST /artifacts/files/check and /delete: Delete from Host, the file
+    # itself, once the user has seen which files go.
     "artifact-delete",
     # /pages: the HTML documents Hermes published with conduit_page_publish, each
     # version's HTML and each page's data for window.hermes.storage (page_store,

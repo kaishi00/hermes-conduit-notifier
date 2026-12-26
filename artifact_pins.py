@@ -17,7 +17,11 @@ the copies together stay under ``MAX_TOTAL_COPY_BYTES``; a file past either
 is saved without one (``copy`` says why), and still opens while the
 original is there.
 
-State lives in the profile's ``conduit-artifact-pins.json``. The dashboard
+``RemovedStore`` keeps what the user took out of the Artifacts lists with
+Remove from Artifacts, which touches no file, copy or chat.
+
+State lives in the profile's ``conduit-artifact-pins.json`` and
+``conduit-artifacts-removed.json``. The dashboard
 loads this module by path, so it imports nothing from the plugin package.
 """
 
@@ -48,8 +52,12 @@ except ImportError:  # everything but Windows
 
 FILE_NAME = "conduit-artifact-pins.json"
 COPY_DIR = "conduit-saved-artifacts"
+REMOVED_FILE_NAME = "conduit-artifacts-removed.json"
 VERSION = 1
 
+# Artifacts taken out of the lists, in all and by one request.
+MAX_REMOVED = 5_000
+MAX_REMOVED_IDS = 200
 MAX_PINS = 500
 MAX_NOTE_CHARS = 200
 MAX_NAME_CHARS = 200
@@ -94,7 +102,56 @@ class PinError(ValueError):
         self.code = code
 
 
-class PinStore:
+class _StateFile:
+    """One of the profile's JSON files, changed whole under a file lock."""
+
+    def __init__(self, path: Path, normalized: Callable[[Any], dict]) -> None:
+        self.path = path
+        self._normalized = normalized
+
+    def _load(self, *, for_write: bool = False) -> dict[str, Any]:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, RecursionError):
+            raw = None
+        except OSError:
+            # Unreadable for now (not missing, not corrupt): a write would
+            # replace the rows it couldn't read, so it fails instead.
+            if for_write:
+                raise
+            raw = None
+        return self._normalized(raw)
+
+    @contextmanager
+    def _locked(self) -> Iterator[dict[str, Any]]:
+        """Load, let the caller change, then save: all under the file lock."""
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        lock_path = self.path.with_name(f".{self.path.name}.lock")
+        with _thread_lock, open(lock_path, "a+b") as handle, _exclusive(handle):
+            state = self._load(for_write=True)
+            before = _encoded(state)
+            yield state
+            after = _encoded(state)
+            if after != before:
+                self._save(after)
+
+    def _save(self, encoded: str) -> None:
+        temporary = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(encoded)
+            temporary.chmod(0o600)
+            temporary.replace(self.path)  # already private: nothing after this can fail
+        except BaseException:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            raise
+
+
+class PinStore(_StateFile):
     """``sensitive`` says whether a path is a secret the Folder won't show
     (``.env``, keys, credentials); such a file is saved without a copy, so
     its contents never land under another name. ``source`` gives the path
@@ -111,7 +168,7 @@ class PinStore:
                  stat: Optional[Callable[[str], Optional[int]]] = _file_size,
                  sizes: Optional[Callable[[list], Optional[dict]]] = None) -> None:
         self.home = Path(home)
-        self.path = self.home / FILE_NAME
+        super().__init__(self.home / FILE_NAME, _normalized)
         self.copies = self.home / COPY_DIR
         self.clock = clock
         self.sensitive = sensitive
@@ -306,48 +363,41 @@ class PinStore:
                 row["not_kept"] = "missing"
         return row
 
-    # --- The file ----------------------------------------------------------------
 
-    def _load(self, *, for_write: bool = False) -> dict[str, Any]:
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError, RecursionError):
-            raw = None
-        except OSError:
-            # Unreadable for now (not missing, not corrupt): a write would
-            # replace the rows it couldn't read, so it fails instead.
-            if for_write:
-                raise
-            raw = None
-        return _normalized(raw)
+class RemovedStore(_StateFile):
+    """What Remove from Artifacts took out of the profile's lists: each
+    artifact's path or URL and when, by this host's clock. A mention from
+    then or before stays out (artifacts_index); a newer one lists it again,
+    since Hermes made or sent it anew. Taking one out leaves its file, its
+    saved copy and its chat as they are."""
 
-    @contextmanager
-    def _locked(self) -> Iterator[dict[str, Any]]:
-        """Load, let the caller change, then save: all under the file lock."""
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock_path = self.path.with_name(f".{self.path.name}.lock")
-        with _thread_lock, open(lock_path, "a+b") as handle, _exclusive(handle):
-            state = self._load(for_write=True)
-            before = _encoded(state)
-            yield state
-            after = _encoded(state)
-            if after != before:
-                self._save(after)
+    def __init__(self, home: Path, clock: Callable[[], float] = time.time) -> None:
+        super().__init__(Path(home) / REMOVED_FILE_NAME, _normalized_removed)
+        self.clock = clock
 
-    def _save(self, encoded: str) -> None:
-        temporary = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        try:
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(encoded)
-            temporary.chmod(0o600)
-            temporary.replace(self.path)  # already private: nothing after this can fail
-        except BaseException:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise
+    def view(self) -> dict[str, float]:
+        return self._load()["removed"]
+
+    def change(self, body: Any) -> dict[str, Any]:
+        """``{"remove": [ids]}`` or ``{"restore": [ids]}``."""
+        actions = [name for name in ("remove", "restore") if isinstance(body, dict) and name in body]
+        if len(actions) != 1:
+            raise PinError("invalid", "The body must name what to remove or to restore")
+        ids = body[actions[0]]
+        if not isinstance(ids, list) or not 0 < len(ids) <= MAX_REMOVED_IDS or not all(map(_is_id, ids)):
+            raise PinError("invalid", f"Up to {MAX_REMOVED_IDS} artifacts' paths or URLs are needed")
+        ids = list(dict.fromkeys(ids))
+        with self._locked() as state:
+            removed = state["removed"]
+            changed = sum((key in removed) == (actions[0] == "restore") for key in ids)
+            if actions[0] == "restore":
+                for key in ids:
+                    removed.pop(key, None)
+            elif len(removed) + changed > MAX_REMOVED:
+                raise PinError("too_many", f"At most {MAX_REMOVED} artifacts can be removed; put some back first")
+            else:
+                removed.update(dict.fromkeys(ids, self.clock()))
+        return {"changed": changed}
 
 
 # --- Helpers ---------------------------------------------------------------------
@@ -484,6 +534,22 @@ def _normalized(raw: Any) -> dict[str, Any]:
         pin["copy_reason"] = reason if isinstance(reason, str) else None
         pins.append(pin)
     return {"version": VERSION, "pins": pins}
+
+
+def _is_id(value: Any) -> bool:
+    if not isinstance(value, str) or not value or len(value) > max(MAX_PATH_CHARS, MAX_URL_CHARS) or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _normalized_removed(raw: Any) -> dict[str, Any]:
+    kept = raw.get("removed") if isinstance(raw, dict) else None
+    removed = {key: _number(at) for key, at in (kept.items() if isinstance(kept, dict) else ()) if _is_id(key)}
+    return {"version": VERSION, "removed": {key: at for key, at in removed.items() if at is not None}}
 
 
 def _encoded(state: dict[str, Any]) -> str:

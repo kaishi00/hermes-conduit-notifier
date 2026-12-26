@@ -3872,6 +3872,28 @@ in its profile, and the sessions continuing it; a chat asked for by
 listed nothing). Capability `artifacts`; `artifact-video-audio` once the
 video and audio groups are offered.
 
+### Remove from Artifacts and Delete from Host
+
+Two acts, never one for the other. `POST /api/plugins/conduit_push/artifacts/removed`
+with `{"remove": [ids]}` takes artifacts out of the profile's lists and
+`{"restore": [ids]}` puts them back (an id is a row's `path`, else its `url`; up
+to 200 a request, 5,000 kept). It changes `conduit-artifacts-removed.json` alone:
+no file, saved copy or chat. A list then leaves out every mention up to that
+moment, and a newer one lists the artifact again. `removed=show` on
+`GET /artifacts` lists them too, marked `removed`. Capability `artifact-remove`.
+
+`POST …/artifacts/files/check` with `{"ids": [paths]}` (up to 100) answers what a
+delete would remove: each file's real `path`, `size`, whether it is a `link`, and
+its `version`; or `refused`: `gone`, `protected` (keys, passwords, and a
+repository's own folder on a hosted install), `outside` (past a hosted install's
+folder), `not_file`, `saved_copy`, `no_access` or `failed`.
+`POST …/artifacts/files/delete` with `{"files": [{"id", "version"}]}` deletes them
+and answers a `status` for each: `deleted`, one of those words, `changed` for a
+file edited or replaced since the check (it stays), or `unknown` when an SSH
+machine never said. Files are found where the list finds them, in a sandbox or on
+the profile's SSH machine. A link goes itself, never what it points to. The copy
+Saved keeps stays, so a saved artifact still opens. Capability `artifact-delete`.
+
 ### Saved artifacts (plugin 0.177+)
 
 An artifact saved in Conduit stays under Saved, whatever happens to its chat:
