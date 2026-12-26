@@ -1,5 +1,6 @@
 """Peer notes that matter arrive, and one fact is told once. Provider and transport are local fixtures (test_semantic_routes)."""
 import json
+import time
 
 import pytest
 from test_assignment_runtime import runtime,on,home,hermes,bots,work,rt,launch,end,call,WORKER,BOT_CHAT  # noqa: F401
@@ -50,7 +51,7 @@ def test_wakes_keep_their_hourly_limit_and_wait_in_the_inbox_past_it(team):
                                  {'changed':'A file','steps':[{'step':'Build','state':'doing'}]},{'assignment':'working'},{'ready':True}])
 def test_a_note_to_one_peer_goes_with_the_rest_of_a_report(team,rest):
     """Refused, it was sent again as a finding, and every peer was asked about it."""
-    fact='The card now leaves without a cancel. '+'Detail. '*40
+    fact='The card now leaves without a cancel. '+'Detail. '*39+'Detail.'
     out=call('work_progress',{**rest,'inform':{'ref':'W2','fact':fact}},WORKER)
     assert out['ok'] and out['inform']['route']=='INFORM',out
     assert told(team,'W2')==['W1: '+fact] and not told(team,'W4') and not team.asked and not team.sent
@@ -143,9 +144,39 @@ def test_a_decision_and_its_copies_are_one_line(team):
     routes.batch(team.on,team.on.events('W1',kinds=('decided',))[-1:],1)
     assert told(team,'W4')==['W1: The user decided in its chat: Use the new build machine']
     assert board(team).count('Use the new build machine')==1
+    assert 'Use the new build machine (passed to W2, W4, W5, W6)' in board(team)
 
 
 def test_a_fact_the_bot_chat_heard_does_not_come_back_as_a_copy_when_its_sender_is_put_away(team):
     team.report('Moved the device lab');past=[{'role':'user','api_content':board(team)}]
     with team.on._db() as con:con.execute("UPDATE work SET closed_at=1 WHERE ref='W1'")
     assert 'Moved the device lab' not in board(team,past)
+
+
+def test_who_got_a_fact_is_still_said_once_a_recipient_or_the_sender_is_put_away(team):
+    team.report('Moved the device lab')
+    with team.on._db() as con:con.execute("UPDATE work SET closed_at=1 WHERE ref='W2'")
+    assert 'Moved the device lab (passed to W2, W4, W5, W6)' in board(team)
+    with team.on._db() as con:con.execute("UPDATE work SET closed_at=1 WHERE ref='W1'")
+    said=board(team)
+    assert said.count('Moved the device lab')==1 and 'Moved the device lab (passed to W2, W4, W5, W6)' in said
+
+
+def test_notes_from_before_a_reopening_or_already_shown_do_not_hold_up_waiting_ones(team):
+    began=time.time()
+    with team.on._db() as con:
+        con.execute("UPDATE work SET reopened_at=? WHERE ref='W4'",(began,))
+        def add(name,at,detail=''):
+            con.execute("INSERT INTO events(ref,kind,who,source,text,at,key,detail) VALUES ('W4','inform','worker','W5',?,?,?,?)",(f'W5: {name}.',at,name,detail))
+        for i in range(20):add(f'Before {i}',began-60)
+        add('Waiting longest',began+1)
+        for i in range(230):add(f'Shown {i}',began+1,'{"seen":1}')
+        for i in range(8):add(f'New {i}',began+1)
+    got=team.context('W4')
+    assert 'Waiting longest.' in got and 'New 0.' in got and 'Before' not in got and 'Shown' not in got
+
+
+def test_padding_is_not_sent(team):
+    pad=' '*5000
+    out=call('work_progress',{'inform':{'ref':'W2','fact':pad+'The disk is full'+pad,'urgent':True,'consequence':pad+'writes fail'+pad}},WORKER)
+    assert out['route']=='WAKE_WORKER' and told(team,'W2')==['W1: The disk is full — writes fail'] and pad not in team.sent[0][1]

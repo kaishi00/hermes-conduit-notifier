@@ -128,7 +128,7 @@ def digest(store,sid,history,told):
         if ev['ref'] not in works:works[ev['ref']]=store.get(ev['ref'])
         w=works[ev['ref']]
         return bool(w and not w.closed_at and w.coordinator==sid and not w.left_alone_at and t._watched(w))
-    for ev,to in [(ev,()) for ev in news if shown(ev)]+once(store,shown,recent,{ev['id'] for ev in news if shown(ev)}):
+    for ev,to in once(store,shown,recent,news):
         label={'user':'user wrote in its chat','decided':'user decided in its chat'}.get(ev['kind'],ev['kind'])
         row=f"{ev['ref']} {label} #{ev['id']}: {ev['text'][:220]}"
         if row not in recent and ev['text'] not in recent:parts.append(row+(f" (passed to {', '.join(to)})" if to else ''))
@@ -141,25 +141,32 @@ def digest(store,sid,history,told):
     return text
 
 
-def once(store,shown,recent,listed=(),limit=12):
-    """The newest facts for the Bot Chat, each a single time: [(event, refs it was passed to)], oldest first. A copy the
-    router put in a peer's inbox is the same fact, so it only adds a name to it. It stands in where the fact's own row can't
-    be shown (its sender is put away), and a worker's own note to a peer is a fact of its own. listed: rows shown already."""
-    since=time.time()-86400;copy={}
-    for row in store._read("SELECT detail FROM events WHERE kind='impact_batch' AND at>=? AND text!='IGNORE'",(since,)):
+def passed(store,since):
+    """What the router put in peers' inboxes: ({inbox key: the report's event id}, {event id: refs it went to})."""
+    copy={};to={}
+    for row in store._read("SELECT source,detail FROM events WHERE kind='impact_batch' AND at>=? AND text!='IGNORE' ORDER BY id",(since,)):
         try:facts=json.loads(row['detail'] or '{}')
         except ValueError:continue
-        if facts.get('inform') and facts.get('event'):copy[facts['inform']]=facts['event']
+        if facts.get('inform') and facts.get('event'):
+            copy[facts['inform']]=facts['event'];to.setdefault(facts['event'],[]).append(row['source'])
+    return copy,to
+
+
+def once(store,shown,recent,news,limit=12):
+    """What the Bot Chat hears of the ledger, each fact a single time: news, then the newest facts, as (event, refs it was
+    passed to). A copy in a peer's inbox is the same fact, so it only adds a name to it. It stands in where the fact's own row
+    can't be shown (its sender is put away), and a worker's own note to a peer is a fact of its own."""
+    since=time.time()-86400;copy,to=passed(store,since)
+    news=[ev for ev in news if shown(ev)]
     seen=[ev for ev in store.ledger(since=since,kinds=('found','changed','assumes','flag','impact','inform'),limit=limit*12) if shown(ev)]
-    own={*listed,*(ev['id'] for ev in seen if ev['kind']!='inform')};to={};out=[]
+    told={ev['id'] for ev in news+seen if ev['kind']!='inform'};out=[]
     for ev in seen:
-        fact=copy.get(ev['key']) if ev['kind']=='inform' else None
-        if fact is not None:
-            first=fact not in to
-            to.setdefault(fact,[]).append(ev['ref'])
-            if fact in own or not first or f' #{fact}: ' in recent:continue
+        fact=copy.get(ev['key'])
+        if ev['kind']=='inform' and fact is not None:
+            if fact in told or f' #{fact}: ' in recent:continue
+            told.add(fact)
         out.append(ev)
-    return [(ev,to.get(ev['id'],())) for ev in out[-limit:]]
+    return [(ev,to.get(copy.get(ev['key'],ev['id']),())) for ev in news+out[-limit:]]
 
 
 IMPACT_CHARS=200
@@ -174,9 +181,10 @@ def inform(store,source,sid,args):
     target=store.get(str(obj.get('ref','')));fact=obj.get('fact');urgent=obj.get('urgent',False);impact=obj.get('consequence','')
     if target and (target.ref==source.ref or target.session_id==sid):return no('ref must be another workstream, not this one.')
     if not work_worker_ask.ordinary(target,source.coordinator):return no("ref isn't an open workstream that takes notes. Don't send it again.")
-    if not isinstance(fact,str) or not 0<len(fact.strip())<=work_store.EVENT_CHARS:return no(f'fact must be 1 to {work_store.EVENT_CHARS} characters.')
+    fact,impact=(x.strip() if isinstance(x,str) else x for x in (fact,impact))
+    if not isinstance(fact,str) or not 0<len(fact)<=work_store.EVENT_CHARS:return no(f'fact must be 1 to {work_store.EVENT_CHARS} characters.')
     if type(urgent)!=bool:return no('urgent is true or false.')
-    if urgent and not (isinstance(impact,str) and 0<len(impact.strip())<=IMPACT_CHARS):return no(f'urgent needs a consequence of 1 to {IMPACT_CHARS} characters.')
+    if urgent and not (isinstance(impact,str) and 0<len(impact)<=IMPACT_CHARS):return no(f'urgent needs a consequence of 1 to {IMPACT_CHARS} characters.')
     sent=forward(store,source,target,fact,impact if urgent else '')
     why={'changed':'one of the two workstreams changed meanwhile.','inactive':"that workstream can't take a note right now.",
          'busy':'that workstream already got the most notes one workstream may send it in an hour.'}.get(sent.get('error'))
