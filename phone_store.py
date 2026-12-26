@@ -1020,8 +1020,8 @@ class PhoneStore:
         agent still sees it in ``pending``): its state ("pending", "applied",
         "edited", "dismissed", "failed", "expired" or "lost"), the phone's
         note and the id of what it made; when an answer first carried it to
-        the phone (``offered_at``, None while none did) and when that phone
-        was last in touch (``device_seen``). None when there's no such change."""
+        the phone (``offered_at``, None while none did), which phone it's for
+        (``device``) and when that one was last in touch (``device_seen``). None when there's no such change."""
         if not isinstance(change_id, str) or not _CHANGE_ID.match(change_id):
             return None
         now = int(self.clock())
@@ -1029,13 +1029,14 @@ class PhoneStore:
             if db is None:
                 return None
             row = db.execute("SELECT state, note, item_id, finished_at, expires_at, kind, fields, result, delivered_at,"
-                             f" (SELECT {_IN_TOUCH} FROM devices WHERE devices.id=changes.device)"
+                             f" (SELECT {_IN_TOUCH} FROM devices WHERE devices.id=changes.device), device"
                              " FROM changes WHERE id=?", (change_id,)).fetchone()
         if row is None:
             return None
         state = "expired" if row[0] == "pending" and row[4] <= now else row[0]
         return {"state": state, "note": row[1], "item_id": row[2], "finished_at": row[3], "kind": row[5],
-                "fields": _decode(row[6], {}), "result": row[7], "offered_at": row[8], "device_seen": row[9] or None}
+                "fields": _decode(row[6], {}), "result": row[7], "offered_at": row[8], "device_seen": row[9] or None,
+                "device": row[10]}
 
     def withdraw_change(self, change_id: Any, note: str) -> bool:
         """Takes back a change its phone was never offered, so it can't

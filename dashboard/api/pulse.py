@@ -185,7 +185,8 @@ async def get_pulse_feed(response: Response, proposals: bool = False, looks: boo
 async def post_pulse_proposal_add(proposal_id: int, response: Response) -> Dict[str, Any]:
     """Add on a suggestion's card: approves it once and asks the phone for the change, which always asks
     there: {"proposal": {...}}, with the change's "change_id", which the app that tapped Add applies without
-    the phone's own card. 409 with "already_added" for a second tap, "dismissed", "expired", "not_found", or
+    the phone's own card. 409 with "already_added" for a second tap, "dismissed", "expired", "not_found", "changed" for a
+    card that's out of date, or
     the phone store's code and its "note" (the suggestion stays, to tap again)."""
     response.headers["Cache-Control"] = "no-store"
     return await _pulse_route("proposal_add", lambda control, store, home: {

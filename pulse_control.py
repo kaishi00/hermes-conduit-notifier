@@ -37,7 +37,7 @@ class Refused(Exception):
       one from, changed meanwhile; try again.
     - ``invalid``: a setting's value isn't one Pulse takes (``field``).
     - A suggestion's (pulse_proposals.ProposalError): ``already_added``,
-      ``dismissed``, ``expired``, ``not_found``, ``not_added``,
+      ``dismissed``, ``expired``, ``not_found``, ``changed``, ``not_added``,
       ``already_undone``, or the phone store's code with its ``note``.
     """
 

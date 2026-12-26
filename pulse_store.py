@@ -534,8 +534,10 @@ CREATE TABLE IF NOT EXISTS proposals (
     change_id TEXT NOT NULL DEFAULT '',
     undo_id TEXT NOT NULL DEFAULT '',
     -- Where Add would send it instead, while its phone never came for the
-    -- change and another is in use: {device, name, fields, line} as its card
-    -- says it, or "" (pulse_proposals.look_elsewhere).
+    -- change and another is in use: {id, device, name, fields, line} as its
+    -- card says it, or "" (pulse_proposals.look_elsewhere). It stays until
+    -- the other phone's change is written, and device, fields and line are
+    -- the first phone's until then.
     offer TEXT NOT NULL DEFAULT '',
     -- How many offers it has had: each one's id comes from it.
     offers INTEGER NOT NULL DEFAULT 0,

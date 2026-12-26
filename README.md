@@ -6190,7 +6190,7 @@ a chat they miss is read at the usual time.
   the change back, so it can't arrive later, and so do the suggestion's time
   passing and an Add again that's refused. If Hermes stops in the middle of
   that, the next read or tap finishes it: Not now's card goes, and one on its
-  way to another phone waits for a new tap. A change the phone was already offered is never asked for
+  way to another phone still offers that phone and waits for a new tap. A change the phone was already offered is never asked for
   again: after two days without a word from that phone the card says
   `failed`, with a `note` to check the phone, and still follows what the
   phone says if it comes back.

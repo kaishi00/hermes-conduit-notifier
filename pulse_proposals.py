@@ -403,8 +403,8 @@ def settle(pulse_store: store.PulseStore, home: Path, now: float) -> None:
             pulse_store.add_proposal_card(proposal["id"], card_row(pulse_store, proposal, attempt, now))
     pulse_store.expire_proposals(now, attempts=sorted(set(ended)))
     for proposal in pulse_store.proposals(state=APPROVED):
-        # The last day's: an older one's card is read before it's tapped.
-        if now - 86400.0 < proposal["expires_at"] <= now:
+        # While the phone store may still have its change waiting.
+        if proposal["expires_at"] <= now < (proposal["decided_at"] or 0) + KEEP_S:
             finish(pulse_store, proposal, home, now)
     pulse_store.prune_proposals(now - PRUNE_S)
 
@@ -449,8 +449,10 @@ _OUTCOMES = {"pending": "adding", "applied": "added", "edited": "changed", "dism
 
 
 def _state(proposal: dict, home: Path, now: float) -> tuple[str, str]:
+    # A card that offers another phone does until that one's change is written.
+    offer = ELSEWHERE.format(name=proposal["offer"]["name"]) if proposal["offer"] else ""
     if proposal["state"] == WAITING:
-        return ("expired" if proposal["expires_at"] <= now else WAITING), ""
+        return ("expired", "") if proposal["expires_at"] <= now else (WAITING, offer)
     if proposal["state"] != APPROVED:
         return ("not_added" if proposal["state"] == DISMISSED else EXPIRED), ""
     phone = _phone(proposal["profile"], home)
@@ -462,11 +464,11 @@ def _state(proposal: dict, home: Path, now: float) -> tuple[str, str]:
         # written (STALE_S) can be tapped again while the suggestion lasts.
         if (proposal["decided_at"] or 0) >= now - STALE_S:
             return "adding", ""
-        return ("expired" if proposal["expires_at"] <= now else WAITING), ""
+        return ("expired", "") if proposal["expires_at"] <= now else (WAITING, offer)
     if _unclaimed(proposal, outcome, now):
         if proposal["expires_at"] <= now:
             return "expired", ""
-        return WAITING, ELSEWHERE.format(name=proposal["offer"]["name"]) if proposal["offer"] else UNCLAIMED
+        return WAITING, offer or UNCLAIMED
     if outcome["state"] == "pending" and outcome["offered_at"] and now - QUIET_S >= max(
             outcome["offered_at"], outcome["device_seen"] or 0):
         return "failed", QUIET_NOTE
@@ -505,15 +507,22 @@ def _undo_waits(proposal: dict, undone: dict, now: float) -> str:
 
 def finish(pulse_store: store.PulseStore, proposal: dict, home: Path, now: float) -> dict:
     """The suggestion, with what a stop left halfway done. A change that was
-    taken back says why in its note: Not now's card goes, and a moved one
-    waits, for the phone its card offered, until it's tapped again. One past
-    its time that no phone came for is taken back here, so it can't arrive
-    later."""
+    taken back says why in its note: Not now's card goes, and one on its way
+    to another phone waits, offering that phone as before, until it's tapped
+    again. Once the other phone's change is written, it's that phone's. One
+    past its time that no phone came for is taken back here, so it can't
+    arrive later."""
     if proposal["state"] != APPROVED:
         return proposal
     phone = _phone(proposal["profile"], home)
     outcome = phone.change_outcome(proposal["change_id"]) if phone is not None else None
-    if outcome is None or outcome["offered_at"]:
+    if outcome is None:
+        return proposal
+    if proposal["offer"] and outcome["device"] == proposal["offer"]["device"]:
+        pulse_store.swap_proposal(proposal["id"], {"state": APPROVED, "change_id": proposal["change_id"]},
+                                  asked_at=now, **_theirs(proposal["offer"]))
+        proposal = pulse_store.proposal(proposal["id"]) or proposal
+    if outcome["offered_at"]:
         return proposal
     if outcome["state"] == "dismissed":
         return _taken_back(pulse_store, proposal, outcome["note"], now)
@@ -523,21 +532,21 @@ def finish(pulse_store: store.PulseStore, proposal: dict, home: Path, now: float
     return proposal
 
 
+def _theirs(offer: dict) -> dict[str, Any]:
+    """The columns of a suggestion that went to the phone its card offered."""
+    return {"device": offer["device"], "fields": json.dumps(offer["fields"]), "line": offer["line"], "offer": ""}
+
+
 def _taken_back(pulse_store: store.PulseStore, proposal: dict, note: Any, now: float) -> dict:
     """The suggestion once its change was taken back for ``note``: by the tap
     that did it or, when that stopped, by whoever reads it next. Whichever
     comes second finds it done."""
     was = {"state": APPROVED, "change_id": proposal["change_id"]}
-    again = {"state": WAITING, "change_id": "", "decided_at": None, "asked_at": None, "offer": ""}
-    offer = proposal["offer"]
     if note == NOT_NOW_NOTE:
-        if pulse_store.swap_proposal(proposal["id"], was, state=DISMISSED, decided_at=now, offer=""):
-            pulse_store.dismiss_card(proposal["card_id"], True, now)
-    elif note == MOVED_NOTE and offer:
-        pulse_store.swap_proposal(proposal["id"], was, **again, device=offer["device"],
-                                  fields=json.dumps(offer["fields"]), line=offer["line"])
-    elif note == REFUSED_NOTE:
-        pulse_store.swap_proposal(proposal["id"], was, **again)
+        pulse_store.dismiss_card(proposal["card_id"], True, now)  # first: the state says it's all done
+        pulse_store.swap_proposal(proposal["id"], was, state=DISMISSED, decided_at=now, offer="")
+    elif note in (MOVED_NOTE, REFUSED_NOTE):
+        pulse_store.swap_proposal(proposal["id"], was, state=WAITING, change_id="", decided_at=None, asked_at=None)
     elif note == EXPIRED_NOTE:
         pulse_store.swap_proposal(proposal["id"], was, state=EXPIRED, decided_at=now, offer="")
     return pulse_store.proposal(proposal["id"]) or proposal
@@ -599,14 +608,17 @@ def add(pulse_store: store.PulseStore, proposal_id: Any, home: Path, now: float)
     change from the stored fields, always asking there. A change the phone
     store refuses puts the suggestion back, with the reason. For one no phone
     came for, asks again for the same change, or, when the card tapped
-    offered another phone (its id says so), takes it back and asks that one.
-    Its entry."""
+    offered another phone (its id says so), takes it back and asks that one:
+    the suggestion is that phone's once its change is written, so a stop in
+    between leaves every card meaning the phone it names. Its entry."""
     proposal = _open(pulse_store, proposal_id, home, now)
     phone = _written(proposal, home)
+    offer = None
     if proposal_id != proposal["id"]:
-        if phone is None or not proposal["offer"] or proposal["offer"]["id"] != proposal_id:
+        offer = proposal["offer"]
+        if not offer or offer["id"] != proposal_id:
             raise ProposalError("changed", OUT_OF_DATE)
-        proposal = _move(pulse_store, proposal, phone, now)
+        proposal = _free_to_move(pulse_store, proposal, phone, home, now)
     elif phone is not None:
         return _ask_again(pulse_store, proposal, phone, home, now)
     # The change's id goes with the approval, before the phone store is asked:
@@ -614,20 +626,23 @@ def add(pulse_store: store.PulseStore, proposal_id: Any, home: Path, now: float)
     # keeps one change per id.
     change_id = proposal["change_id"] or new_change_id()
     if not pulse_store.swap_proposal(proposal["id"], {"state": proposal["state"], "decided_at": proposal["decided_at"]},
-                                     state=APPROVED, change_id=change_id, decided_at=now):
+                                     state=APPROVED, change_id=change_id, decided_at=now,
+                                     **({} if offer else {"offer": ""})):
         raise ProposalError(_taken(pulse_store, proposal["id"]))
+    to = offer or proposal
     path = phone_home(home, proposal["profile"])
     try:
         if path is None:
             raise PhoneError("nothing_shared", "The Hermes profile this suggestion was for is gone")
-        change = phone_store_for(path)[0].add_change(proposal["kind"], proposal["fields"], None, reason=REASON,
+        change = phone_store_for(path)[0].add_change(proposal["kind"], to["fields"], None, reason=REASON,
                                              session_title=pulse_store.get("home_title") or "Pulse",
-                                             device=proposal["device"], ask=True, change_id=change_id)
+                                             device=to["device"], ask=True, change_id=change_id)
     except PhoneError as error:
         pulse_store.swap_proposal(proposal["id"], {"state": APPROVED, "decided_at": now}, state=WAITING,
                                   change_id="", decided_at=None)
         raise ProposalError(error.code, str(error)) from None
-    pulse_store.swap_proposal(proposal["id"], {"change_id": change_id}, asked_at=now)
+    pulse_store.swap_proposal(proposal["id"], {"change_id": change_id}, asked_at=now,
+                              **(_theirs(offer) if offer else {}))
     phone_tool.nudge(change, proposal["profile"] or "default")
     return entry(pulse_store.proposal(proposal["id"]), home, now)
 
@@ -645,11 +660,12 @@ def _ask_again(pulse_store: store.PulseStore, proposal: dict, phone: PhoneStore,
     id, so a phone that was only offline gets it once, and a new push unless
     Not now or the phone got there first. Any offer of another phone is
     looked for afresh the next time nobody comes. A refusal takes the change
-    back, unless the card has another phone to offer, and the suggestion
-    waits as before Add."""
+    back, unless there's another phone to offer, and the suggestion waits as
+    before Add."""
     try:
         checked = phone.check_change(proposal["kind"], proposal["fields"], device=proposal["device"])
     except PhoneError as error:
+        proposal = look_elsewhere(pulse_store, proposal, home, now)
         if not proposal["offer"] and phone.withdraw_change(proposal["change_id"], REFUSED_NOTE):
             _taken_back(pulse_store, proposal, REFUSED_NOTE, now)
         raise ProposalError(error.code, str(error)) from None
@@ -660,23 +676,31 @@ def _ask_again(pulse_store: store.PulseStore, proposal: dict, phone: PhoneStore,
     return entry(pulse_store.proposal(proposal["id"]), home, now)
 
 
-def _move(pulse_store: store.PulseStore, proposal: dict, phone: PhoneStore, now: float) -> dict:
-    """The suggestion, waiting again and for the phone its card offered, its
-    old change taken back first: "already_added" when the old phone came for
-    it after all. It's checked for the new phone before that, so a refusal
-    leaves the old change waiting (and the next look offers what's in use)."""
+def _free_to_move(pulse_store: store.PulseStore, proposal: dict, phone: Optional[PhoneStore], home: Path,
+                  now: float) -> dict:
+    """The suggestion, waiting again so Add can ask the phone its card
+    offered, its old change (in ``phone``, if there is one) taken back first:
+    "already_added" when the old phone came for it after all. It's checked
+    for the new phone before that, so a refusal leaves the old change waiting
+    (and the next look offers what's in use)."""
     offer = proposal["offer"]
+    store_of = phone or _phone(proposal["profile"], home)
     try:
-        phone.check_change(proposal["kind"], offer["fields"], device=offer["device"])
+        if store_of is None:
+            raise PhoneError("nothing_shared", "The phone this was for no longer shares with Hermes")
+        store_of.check_change(proposal["kind"], offer["fields"], device=offer["device"])
     except PhoneError as error:
-        pulse_store.swap_proposal(proposal["id"], {"state": APPROVED, "change_id": proposal["change_id"]}, offer="")
+        pulse_store.swap_proposal(proposal["id"], {"state": proposal["state"], "change_id": proposal["change_id"]},
+                                  offer="")
         raise ProposalError(error.code, str(error)) from None
+    if phone is None:
+        return proposal
     if not phone.withdraw_change(proposal["change_id"], MOVED_NOTE):
         raise ProposalError("already_added")
-    moved = _taken_back(pulse_store, proposal, MOVED_NOTE, now)
-    if moved["state"] != WAITING or moved["device"] != offer["device"]:
+    freed = _taken_back(pulse_store, proposal, MOVED_NOTE, now)
+    if freed["state"] != WAITING:
         raise ProposalError(_taken(pulse_store, proposal["id"]))
-    return moved
+    return freed
 
 
 def dismiss(pulse_store: store.PulseStore, proposal_id: Any, home: Path, now: float) -> dict[str, Any]:
@@ -709,6 +733,7 @@ def undo(pulse_store: store.PulseStore, proposal_id: Any, home: Path, now: float
     proposal = pulse_store.proposal(proposal_id)
     if proposal is None:
         raise ProposalError("not_found")
+    proposal = finish(pulse_store, proposal, home, now)
     phone = _phone(proposal["profile"], home) if proposal["state"] == APPROVED and proposal["change_id"] else None
     outcome = phone.change_outcome(proposal["change_id"]) if phone is not None else None
     if outcome is None or outcome["state"] not in ("applied", "edited") or not outcome["item_id"]:
