@@ -130,9 +130,11 @@ def handle(args: Any, *, turn: Callable[[], Any], home: Any = None, lane: Any = 
         grant = granted() if guest_rules.guest_record(home, found.guest_id) else ""
         if not still():
             return _say(error=UNSURE)
-        zone = guest_reminders.Store(root, clock=clock).zone_for(found.guest_id, found.turn.id) \
-            or guest_reminders_tool.host_zone()
+        known = guest_reminders.Store(root, clock=clock).zone_for(found.guest_id, found.turn.id)
+        zone = known or guest_reminders_tool.host_zone()
         here = {"now": times.words(clock(), zone), "time_zone": zone}
+        if known is None:
+            here["time_zone_note"] = guest_reminders_tool.ZONE_UNKNOWN
         if kind not in sender.offers:
             return _say(error=_ERRORS["off"].format(name=NAMES[kind]), **here)
         try:

@@ -258,7 +258,7 @@ def test_no_answer_in_time(rig):
 
 def test_what_a_device_doesnt_offer_is_never_asked(rig):
     off = rig.ask(rig.begin("turn-0002", "dev-a", ["reminders"]))
-    assert "haven't turned Calendar on" in off["error"]
+    assert "haven't turned Calendar on" in off["error"] and "host's time zone" in off["time_zone_note"]
     assert "can't share this" in rig.ask(rig.begin("turn-0003", "dev-a", None))["error"]
     assert rig.asks() == []
 
