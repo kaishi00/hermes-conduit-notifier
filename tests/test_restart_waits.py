@@ -282,11 +282,13 @@ def test_recovery_starts_nothing_before_the_gateway_takes_messages(on,hermes,hom
 
 
 @pytest.mark.parametrize('here,takes',[
-    ('dashboard',True),('older',True),('no loop',False),('starting',False),('running',True),('its loop closed',False)])
+    ('dashboard',True),('older',True),('no loop',False),('starting',False),('running',True),('its loop closed',False),
+    ('a loop that does not say',True)])
 def test_when_a_gateway_takes_messages(monkeypatch,here,takes):
     g={'dashboard':None,'older':SimpleNamespace()}.get(here,Gateway())
-    if here in ('starting','running','its loop closed'):g.loop();g._running=here!='starting'
+    if here in ('starting','running','its loop closed','a loop that does not say'):g.loop();g._running=here!='starting'
     if here=='its loop closed':g._gateway_loop=SimpleNamespace(is_closed=lambda:True)
+    if here=='a loop that does not say':g._gateway_loop=SimpleNamespace()  # no is_closed: ready, not an error
     monkeypatch.setitem(work.sys.modules,'gateway.run_api',SimpleNamespace(_ACTIVE_RUNNER=g))
     assert work.work_broker.takes_messages() is takes
 
