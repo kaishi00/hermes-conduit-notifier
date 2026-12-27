@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.351.1 (2026-12-27)
+
+### Fixes
+
+- A message sent to a workstream while it runs a command no longer leaves its finished work marked blocked with no result
+  card.
+
 ## 0.351.0 (2026-12-27)
 
 ### New and improved
