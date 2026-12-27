@@ -176,7 +176,8 @@ class Provider:
         with core._profile_scope(bot):
             return gpt_live._gpt_live_api_enabled(gpt_live._gpt_live_settings())
 
-    def open(self, bot: str, offer: str, instructions: str, person: str, on_session: Callable[[str], None]) -> Session:
+    def open(self, bot: str, offer: str, instructions: str, person: str,
+             on_session: Callable[[str, tuple], None]) -> Session:
         lane = _lane()
         with core._profile_scope(bot):
             live = gpt_live._gpt_live_settings()
@@ -208,7 +209,7 @@ class Provider:
         session_id, answer = _answer(text)
         if session_id is None:
             raise lane.LiveError("live_failed")
-        on_session(session_id)
+        on_session(session_id, (base_url, key))
         if not answer:
             raise lane.LiveError("live_failed")  # made, but nobody can join it: the lane closes it
         try:

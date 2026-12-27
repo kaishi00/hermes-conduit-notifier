@@ -1734,6 +1734,7 @@ def test_a_rejoin_that_connects_as_the_limit_runs_out_never_starts(watch_gpt, mo
     with pytest.raises(api.watch_audio.WatchAudioFailure) as raised:
         _run(api.watch_audio._GptLiveWatchSession(bridge, None, {}).run())
     assert raised.value.code == "time_limit" and bridge.controls == [] and watch_gpt.released == ["olg_1"]
+    assert watch_gpt.unused == [True], "it never started for the Watch: not one of the day's calls"
 
 
 def test_a_watch_start_that_times_out_as_it_opens_is_closed_once(watch_gpt, monkeypatch):
@@ -1746,6 +1747,58 @@ def test_a_watch_start_that_times_out_as_it_opens_is_closed_once(watch_gpt, monk
         _run(api.watch_audio._GptLiveWatchSession(watch_gpt.bridge("nous"), None, {}).run())
     assert raised.value.code == "unreachable"
     assert watch_gpt.released == ["olg_1"] and watch_gpt.unused == [True]
+
+
+@pytest.mark.parametrize("ends", ["closes", "hung up", "never"])
+def test_a_second_try_refused_for_the_first_ones_place_waits_for_it(watch_gpt, monkeypatch, ends):
+    from concurrent.futures import Future
+
+    create, closes, refusals = api.gpt_live.create_gpt_live_session, [], []
+
+    class FirstNeverConnects(LiveHelper):
+        async def write(self, kind, payload):
+            if kind != "A" or len(LiveHelper.made) > 1:
+                await super().write(kind, payload)
+
+    def capped(offer, history, **kwargs):
+        if closes and not closes[0].done():
+            refusals.append(1)
+            raise api.core.TokenError(429, "no more today")
+        return create(offer, history, **kwargs)
+
+    def close_later(release_id, home, unused=False):
+        closes.append(Future())
+        return closes[-1]
+
+    monkeypatch.setattr(api.gpt_live, "create_gpt_live_session", capped)
+    monkeypatch.setattr(api.gpt_live, "release_nous_session_later", close_later)
+    monkeypatch.setattr(api.watch_audio, "_GptLiveHelper", FirstNeverConnects)
+    monkeypatch.setattr(api.watch_audio, "WATCH_AUDIO_CONNECT_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(api.watch_audio, "WATCH_AUDIO_CLOSE_WAIT_S", 0.01)
+    monkeypatch.setattr(api.watch_audio, "WATCH_AUDIO_SLOW_CLOSE_WAIT_S", 0.05 if ends == "never" else 5)
+
+    async def call():
+        bridge = watch_gpt.bridge("nous")
+        session = api.watch_audio._GptLiveWatchSession(bridge, None, {})
+        task = asyncio.ensure_future(session.run())
+        while not refusals:
+            await asyncio.sleep(0.001)
+        if ends == "closes":
+            closes[0].set_result("closed")
+            while not bridge.controls and not task.done():
+                await asyncio.sleep(0.001)
+            session.stop("ended")
+            await asyncio.wait_for(task, 2)
+        else:
+            if ends == "hung up":
+                session.stop("ended")
+            with pytest.raises(api.watch_audio.WatchAudioFailure) as raised:
+                await asyncio.wait_for(task, 2)
+            assert raised.value.code == "rate_limited" and bridge.controls == []
+            closes[0].set_result("closed")
+
+    _run(call())
+    assert len(refusals) == (2 if ends == "never" else 1) and len(watch_gpt.asked) == (2 if ends == "closes" else 1)
 
 
 def test_a_second_try_waits_until_the_first_session_is_closed(watch_gpt, monkeypatch):
