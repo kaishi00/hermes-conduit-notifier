@@ -41,6 +41,7 @@ ORIGIN = "origin"
 ITSELF = "."  # git's name for the repository it runs in
 OWN_BRANCH = "main"  # the one Hermes' clone is on; any other is the person's own
 _VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}")
+_MANIFEST_VERSION = re.compile(rf"""^version:\s*["']?({_VERSION.pattern})["']?\s*(?:#.*)?$""", re.MULTILINE)
 _TAG = re.compile(r"refs/tags/v[0-9]+(?:\.[0-9]+){2}")
 GIT_LIMIT_S = 10.0
 ASK_ORIGIN_LIMIT_S = 20.0
@@ -155,42 +156,63 @@ def _tracked(branch: str) -> Tuple[Optional[str], Optional[str]]:
 
 
 def _reached(version: str) -> bool:
-    """Whether the version on disk is ``version`` or a later one. One that can't be read isn't."""
-    installed = capabilities._plugin_version()
-    return bool(installed and _VERSION.fullmatch(installed)) and parts(installed) >= parts(version)
+    """Whether the checkout's commit is ``version`` or a later one. One that can't be read isn't.
+    The commit's, since the file on disk can have the person's edits, which Hermes' pull keeps
+    aside: a version typed there is not the one installed."""
+    found = _git("show", "HEAD:./plugin.yaml")
+    installed = _MANIFEST_VERSION.search(found.stdout) if found.returncode == 0 else None
+    return installed is not None and parts(installed.group(1)) >= parts(version)
 
 
 def _track(version: Optional[str]) -> bool:
     """Makes the checkout's branch follow ``version``'s tag, or main for None.
-    False on a checkout this leaves alone: one on a branch of the person's own."""
+    False on a checkout this leaves alone: one on a branch of the person's own.
+    Raises when git's settings can't be read or written: what the branch follows
+    is then as it was, and a pull there could pass for the update asked for."""
     branch = _branch()
     if branch is None or not supported():
         return False
-    remote, ref = _tracked(branch)
-    if ref is None or (ref != MAIN and not _TAG.fullmatch(ref)):
-        return False
-    if version is not None and remote in (ORIGIN, ITSELF) and _reached(version):
-        to_remote, to_ref = ITSELF, MAIN
-    else:
-        to_remote = ORIGIN if remote == ITSELF else remote
-        to_ref = MAIN if version is None else _tag(version)
+    try:
+        remote, ref = _tracked(branch)
+        if ref is None or (ref != MAIN and not _TAG.fullmatch(ref)):
+            return False
+        if version is not None and remote in (ORIGIN, ITSELF) and _reached(version):
+            to_remote, to_ref = ITSELF, MAIN
+        else:
+            to_remote = ORIGIN if remote == ITSELF else remote
+            to_ref = MAIN if version is None else _tag(version)
+    except FileNotFoundError:  # no git: Hermes' pull has none either, and says so
+        raise
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _unset(exc) from exc
     steps = [("remote", remote, to_remote), ("merge", ref, to_ref)]
     # Half way, a pull must not go to the origin's main. With the remote set
     # first on the way to itself, and last on the way back, it can't.
     if to_remote != ITSELF:
         steps.reverse()
-    done = []
+    tried = []
     for name, was, to in steps:
         if was == to:
             continue
-        found = _git("config", "--local", f"branch.{branch}.{name}", to)
-        if found.returncode != 0:
-            logger.warning("Conduit plugin: couldn't change what the plugin's checkout follows: %s", found.stderr.strip()[:300])
-            for back, before in reversed(done):
-                _git("config", "--local", f"branch.{branch}.{back}", before)
-            return False
-        done.append((name, was))
+        tried.append((name, was))
+        try:
+            found = _git("config", "--local", f"branch.{branch}.{name}", to)
+            problem = None if found.returncode == 0 else found.stderr.strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            problem = exc
+        if problem is not None:
+            # The last one too: a git that didn't answer may still have written it.
+            for back, before in reversed(tried):
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    _git("config", "--local", f"branch.{branch}.{back}", before)
+            raise _unset(problem)
     return True
+
+
+def _unset(problem: Any) -> core.TokenError:
+    said = str(problem) if isinstance(problem, str) else type(problem).__name__
+    logger.warning("Conduit plugin: couldn't change what the plugin's checkout follows: %s", said[:300])
+    return core.TokenError(503, f"This Hermes couldn't change which plugin version its copy follows: {said[:200] or 'git failed'}")
 
 
 def apply() -> bool:
@@ -249,28 +271,37 @@ def choose(body: Any) -> Dict[str, Any]:
         return choice
 
 
-@contextlib.contextmanager
-def updating_to(version: Optional[str]) -> Iterator[Optional[str]]:
-    """What Hermes' pull follows while it runs: ``version``, or main when none
-    is named (an update asked for by a Conduit that names none means the newest). The person's choice is back on the checkout after it. Yields why
-    it can't go there, or None."""
+def _go_to(version: Optional[str]) -> Optional[str]:
+    """Sets the checkout to follow ``version``, or main for None. Why it couldn't, else None."""
     try:
         if version is not None and supported() and not _published(version):
-            yield f"Plugin {version} isn't published as a version to install"
-            return
-        _track(version)
+            return f"Plugin {version} isn't published as a version to install"
+        with _lock:
+            _track(version)
     except core.TokenError as exc:
-        yield str(exc)
-        return
+        return str(exc)
     except (OSError, subprocess.SubprocessError):
         logger.warning("Conduit plugin: couldn't set what the update follows", exc_info=True)
         if version is not None:
-            yield f"This Hermes couldn't look for plugin {version}"
-            return
+            return f"This Hermes couldn't look for plugin {version}"
+    return None
+
+
+@contextlib.contextmanager
+def updating_to(version: Optional[str]) -> Iterator[Optional[str]]:
+    """What Hermes' pull follows while it runs: ``version``, or main when none
+    is named (an update asked for by a Conduit that names none means the newest).
+    The person's choice is back on the checkout after it. Yields why it can't go
+    there, or None."""
+    refused = _go_to(version)
+    if refused is not None:
+        yield refused
+        return
     try:
         yield None
     finally:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
+        # The update stands without it, and the next start puts the choice back.
+        with contextlib.suppress(OSError, subprocess.SubprocessError, core.TokenError):
             apply()
 
 

@@ -9,6 +9,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import threading
 import types
 
 import pytest
@@ -182,11 +183,132 @@ def test_a_checkout_half_way_to_held_is_put_right(client, host, monkeypatch):
     git(host.plugin, "config", "branch.main.merge", "refs/tags/v0.340.0")
     with monkeypatch.context() as patched:
         patched.setattr(channel, "_git", broken)
-        assert pick(client, channel="stable", version="0.340.0").status_code == 409
+        answer = pick(client, channel="stable", version="0.340.0")
+        assert answer.status_code == 503 and "no space left" in answer.json()["detail"]
     assert host.follows == "refs/tags/v0.340.0" and channel.chosen()["channel"] is None
     git(host.plugin, "config", "branch.main.remote", ".")  # a host that stopped in between
     assert pick(client, channel="latest").status_code == 200
     assert host.follows == channel.MAIN
+
+
+def held_past_stable(client, host):
+    """A host at 0.341.0 that stays there, with 0.342.0 out."""
+    host.release("0.341.0")
+    host.install()
+    host.release("0.342.0")
+    assert pick(client, channel="stable", version="0.340.0").status_code == 200
+    assert host.follows == "itself"
+
+
+@pytest.mark.parametrize("version", ["0.342.0", None])
+def test_an_update_whose_settings_cant_be_written_is_refused_and_works_later(client, host, version):
+    """hermes-conduit#5482: the held checkout went on following itself, so the pull said it was done."""
+    held_past_stable(client, host)
+    lock = host.plugin / ".git" / "config.lock"  # what a git that was killed leaves
+    lock.touch()
+    with channel.updating_to(version) as refused:
+        assert refused and "config" in refused
+    assert host.follows == "itself" and channel.chosen()["version"] == "0.340.0"
+    lock.unlink()
+    with channel.updating_to(version) as refused:
+        assert refused is None and host.nightly() == "0.342.0"
+    assert host.follows == "itself"
+
+
+@pytest.mark.parametrize("wrote", [False, True])
+@pytest.mark.parametrize("fault", [subprocess.TimeoutExpired("git", 10), PermissionError("git")])
+@pytest.mark.parametrize("step", ["remote", "merge"])
+def test_a_setting_that_never_answers_is_undone(client, host, monkeypatch, step, fault, wrote):
+    held_past_stable(client, host)
+    real, failed = channel._git, []
+
+    def broken(*args, **kwargs):
+        if args[:3] == ("config", "--local", f"branch.main.{step}") and not failed:
+            failed.append(args)
+            if wrote:  # the setting landed, only its answer didn't
+                real(*args, **kwargs)
+            raise fault
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(channel, "_git", broken)
+    with channel.updating_to("0.342.0") as refused:
+        assert refused and failed
+        assert host.follows == "itself"
+        assert git(host.plugin, "config", "branch.main.merge") == channel.MAIN
+    with channel.updating_to("0.342.0") as refused:
+        assert refused is None and host.nightly() == "0.342.0"
+
+
+def test_a_git_that_wont_say_what_the_checkout_follows_refuses_too(client, host, monkeypatch):
+    held_past_stable(client, host)
+
+    def silent(*args, **kwargs):
+        raise subprocess.TimeoutExpired("git", 10)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(channel, "_git", silent)
+        with channel.updating_to(None) as refused:
+            assert refused
+    with channel.updating_to(None) as refused:
+        assert refused is None and host.nightly() == "0.342.0"
+
+
+def test_a_choice_that_cant_be_put_back_doesnt_undo_the_update(client, host, monkeypatch):
+    pick(client, channel="stable", version="0.340.0")
+    host.release("0.341.0")
+    lock = host.plugin / ".git" / "config.lock"
+    with channel.updating_to("0.341.0") as refused:
+        assert refused is None and host.nightly() == "0.341.0"
+        lock.touch()
+    lock.unlink()
+    host.release("0.342.0")
+    channel._apply_at_start()  # the restart after the update
+    assert host.follows == "itself" and host.nightly() == "0.341.0"
+
+
+def test_no_other_choice_is_written_while_an_update_sets_its_own(client, host, monkeypatch):
+    held_past_stable(client, host)
+    real, seen = channel._git, []
+
+    def watched(*args, **kwargs):
+        if args[:2] == ("config", "--local") and args[2] != "--get-regexp":
+            def other():
+                free = channel._lock.acquire(blocking=False)
+                if free:
+                    channel._lock.release()
+                seen.append(free)
+
+            thread = threading.Thread(target=other)
+            thread.start()
+            thread.join()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(channel, "_git", watched)
+    with channel.updating_to("0.342.0"):
+        pass
+    assert seen and not any(seen)
+
+
+@pytest.mark.parametrize("written", ["version: 0.342.0  # note", "version: 0.1.0", "name: conduit_push"])
+def test_an_edited_manifest_doesnt_change_what_is_installed(client, host, written):
+    """hermes-conduit#5482: the version is the commit's, not what someone typed in the file."""
+    host.release("0.341.0")
+    host.release("0.342.0")
+    host.install()
+    (host.plugin / "plugin.yaml").write_text(written + "\n")
+    pick(client, channel="stable", version="0.341.0")
+    assert host.follows == "itself"
+    git(host.plugin, "pull", "-q", "--ff-only")
+    assert (host.plugin / "plugin.yaml").read_text() == written + "\n"
+
+
+def test_a_version_raised_by_hand_doesnt_pass_for_the_stable_one(client, host):
+    host.release("0.341.0")
+    (host.plugin / "plugin.yaml").write_text("version: 0.999.0\n")
+    pick(client, channel="stable", version="0.341.0")
+    assert host.follows == "refs/tags/v0.341.0"
+    git(host.plugin, "checkout", "-q", "plugin.yaml")
+    assert host.nightly() == "0.341.0"
 
 
 def test_the_checkout_never_follows_main_on_the_way(client, host, monkeypatch):
@@ -294,7 +416,7 @@ def test_a_checkout_that_cant_be_worked_on_changes_nothing(client, host, monkeyp
     with monkeypatch.context() as patched:
         patched.setattr(channel, "_git", slow)
         assert pick(client, channel="stable", version="0.340.0").status_code == 503
-        assert pick(client, channel="latest").status_code == 500
+        assert pick(client, channel="latest").status_code == 503
     assert host.follows == channel.MAIN and channel.chosen()["channel"] is None
 
 

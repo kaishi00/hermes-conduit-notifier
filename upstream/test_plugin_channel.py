@@ -87,6 +87,30 @@ for number, stable in (("0.344.0", "0.343.0"), ("0.345.0", "0.345.0")):
     found[f"asked past {stable}"] = [update().get("unchanged"), version()]
 channel.choose({"channel": "stable", "version": "0.345.01"})
 found["next stable"] = [update().get("ok"), version()]
+
+
+# As /self/update does it: a refusal, or what Hermes' update answered; and the commit's version after it.
+def asked_for(target):
+    with channel.updating_to(target) as refused:
+        said = {"ok": False} if refused else update()
+    commit = subprocess.run(["git", "-C", str(plugin), "show", "HEAD:plugin.yaml"], capture_output=True, text=True).stdout
+    return [said.get("ok"), said.get("unchanged"), commit.split("version: ")[1].split()[0]]
+
+
+release("0.346.0")
+lock = plugin / ".git" / "config.lock"  # what a git that was killed leaves
+lock.touch()
+found["locked"] = asked_for("0.346.0")
+lock.unlink()
+found["unlocked"] = asked_for("0.346.0")
+manifest = plugin / "plugin.yaml"
+manifest.write_text(manifest.read_text().replace("version: 0.346.0", "version: 0.346.0  # note"))
+channel.choose({"channel": "stable", "version": "0.346.0"})
+found["note"] = asked_for("0.346.0")
+subprocess.run(["git", "-C", str(plugin), "checkout", "-q", "plugin.yaml"], check=True)
+release("0.347.0")
+manifest.write_text(manifest.read_text().replace("version: 0.346.0", "version: 0.999.0"))
+found["raised"] = asked_for("0.347.0")
 answer.write_text(json.dumps(found))
 """
 
@@ -113,3 +137,8 @@ def test_hermes_update_keeps_to_the_version_conduit_named(tmp_path):
         assert found[f"nightly past {stable}"] in (None, [["current"], installed]), found
         assert found[f"asked past {stable}"] == [True, installed], found
     assert found["next stable"] == [True, "0.345.01"], found
+    # hermes-conduit#5482: never done at the old version, and the next try works.
+    assert found["locked"] == [False, None, "0.345.01"], found
+    assert found["unlocked"][::2] == [True, "0.346.0"], found
+    assert found["note"] == [True, True, "0.346.0"], found
+    assert found["raised"][::2] == [True, "0.347.0"], found
