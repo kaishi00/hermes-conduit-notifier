@@ -62,7 +62,7 @@ import contextlib
 import hashlib
 import logging
 import sqlite3
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import json
 from pathlib import Path
@@ -309,8 +309,10 @@ def _note_zone(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer",
     """Where the guest is, as their device says: what "at five" means when the bot sets them a reminder."""
     try:
         store, zone = loop.reminders.store, request.get("zone")
-        # Only an app that shows reminders says its zone.
-        store.note_device(guest.id, peer.id, zone, shows=shows or zone is not None)
+        # Only an app that shows reminders says its zone. A Watch shows them only while it's open, so
+        # one is never what a reminder counts as having reached (guest_reminders.deliver).
+        store.note_device(guest.id, peer.id, zone,
+                          shows=(shows or zone is not None) and _parent_of(guest, peer.id) is None)
         if request.get("turn"):
             store.note_turn_zone(request["turn"], guest.id, zone)
     except Exception as exc:  # noqa: BLE001 - the message still goes; a reminder uses the zone kept before
@@ -824,7 +826,7 @@ def refuse_unready(home: Any, bots: Any) -> None:
 
 def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
                 owner: Optional[str] = None, grant_revision: Optional[str] = None,
-                loop: Optional["GuestLoop"] = None) -> dict:
+                loop: Optional["GuestLoop"] = None, parent: Optional[str] = None) -> dict:
     """A one-time invite for a guest (or another device of ``guest_id``'s):
     ``{url, link, invite: {id, name, bots, mode, expires_at}}``. ``url`` is the
     ``conduit://guest#`` form older apps read; ``link`` is the same invite as
@@ -832,12 +834,14 @@ def invite_link(root: Any, name: str, mode: str, bots: tuple[str, ...], *, guest
     gets the invite's sender (``gi-{id}``) with a fresh token, which the URL
     carries with the secret; only the secret's hash is kept. ``owner`` is who
     the guest sees it's from. GuestRecordError ``bot_not_ready`` names the
-    bots whose room setup is not ready, before anything is made."""
+    bots whose room setup is not ready, before anything is made. ``parent``
+    is the guest's own device asking for its Watch (``on_watch``)."""
     loop = _loop_for(root, loop)
     owner = " ".join(owner.split())[:guest_records.MAX_NAME] if isinstance(owner, str) else ""
     owner = owner or OWNER_FALLBACK
     invite, secret = loop.records.invite(name, mode, bots, guest_id=guest_id, owner=owner,
-                                         grant_revision=grant_revision, vet_bots=lambda given: refuse_unready(loop.home, given))
+                                         grant_revision=grant_revision, vet_bots=lambda given: refuse_unready(loop.home, given),
+                                         parent=parent)
     token = room_mailbox.new_token()
     lane = loop.lane
     try:
@@ -896,6 +900,8 @@ def on_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict) -> Non
         return refuse("unavailable" if code in ("unreadable", "invalid") else code)
     _welcome(loop, peer, request, guest, invite, token)
     logger.info("A guest joined")
+    if invite.parent is not None:
+        _trim_watches(loop, guest, invite.parent, joined=device.id)
 
 
 def finish_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest: guest_records.Guest) -> None:
@@ -963,11 +969,15 @@ def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
 
 def on_leave(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """The guest's Leave: ``revoke`` from their side, Private chats kept.
+    From a Watch it ends only the Watch: the guest's access is their iPhone's to give up.
     Its answer is the ``guest.revoked`` each device gets. The guest is marked
     revoked here, so whatever they sent after it is answered revoked; the
     rest of the revoke, which waits for their turns to close, runs off the
     reading thread (``GuestLoop.run_chore``), so other guests' requests
     aren't held up."""
+    if _parent_of(guest, peer.id) is not None:
+        _remove_watches(loop, guest, [peer.id])
+        return None
     loop.records.revoke(guest.id)
 
     def leave() -> None:
@@ -977,6 +987,100 @@ def on_leave(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", r
             logger.warning("A guest's Leave didn't finish (%s)", getattr(exc, "code", type(exc).__name__))
 
     loop.run_chore(f"leave-{guest.id}", leave)
+    return None
+
+
+# --- A guest's Apple Watch -------------------------------------------------------
+
+
+def _parent_of(guest: guest_records.Guest, device_id: str) -> Optional[str]:
+    return next((d.parent for d in guest.devices if d.id == device_id), None)
+
+
+def _watches_of(guest: guest_records.Guest, device_id: str) -> list[guest_records.Device]:
+    return [d for d in guest.devices if d.parent == device_id]
+
+
+def _remove_watches(loop: "GuestLoop", guest: guest_records.Guest, device_ids: list[str],
+                    done: Optional[Callable[[bool], None]] = None) -> None:
+    """Removes these Watches off the reading thread, as an owner removing a device does."""
+    def remove() -> None:
+        gone = True
+        for device_id in device_ids:
+            try:
+                remove_device(loop.root, guest.id, device_id, loop=loop)
+            except Exception as exc:  # noqa: BLE001 - the others still go
+                gone = gone and getattr(exc, "code", "") in ("unknown_device", "unknown_guest")
+                logger.warning("A guest's Watch wasn't removed (%s)", getattr(exc, "code", type(exc).__name__))
+        if done is not None:
+            done(gone)
+
+    loop.run_chore(f"watch-{guest.id}-{device_ids[0] if device_ids else 'none'}", remove)
+
+
+def _trim_watches(loop: "GuestLoop", guest: guest_records.Guest, parent: str, *, joined: str) -> None:
+    """A Watch set up again joins as a new device: the ones heard from longest ago make room."""
+    older = sorted((d for d in _watches_of(guest, parent) if d.id != joined), key=lambda d: (d.last_seen, d.joined_at))
+    extra = [d.id for d in older[:max(0, len(older) + 1 - guest_records.WATCHES_PER_DEVICE)]]
+    if extra:
+        _remove_watches(loop, guest, extra)
+
+
+def on_watch(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """The guest's iPhone lets its Watch in (``invite``: a one-time invite for this same guest, as
+    the owner makes for another device, good for a few minutes) or takes it out again (``remove``).
+    A Watch may only take itself out (``leave``); it lets nothing else in. What the Watch may do is
+    read from the guest's record as for any of their devices, so it's never more than the iPhone may."""
+    child = _parent_of(guest, peer.id) is not None
+    if child != (request["do"] == "leave"):
+        return refused(request, "not_yours")
+    if child:
+        _remove_watches(loop, guest, [peer.id])
+        return None  # answered by the guest.revoked its removal sends
+    # What this device asked last. A switch turned off while an invite is being made ends that invite.
+    loop.watch_asked[peer.id] = request["req"]
+    if request["do"] == "remove":
+        loop.records.cancel_watch_invite(peer.id)
+
+        def answer(gone: bool) -> None:
+            loop.watch_invites.pop(peer.id, None)
+            loop._send_reply(None, peer, guest_protocol.reply_body(request["req"], {"watch": False}) if gone
+                             else refused(request, "unavailable"))
+
+        # Read again: one may have joined since this request's guest was read.
+        current = loop.records.get(guest.id) or guest
+        _remove_watches(loop, guest, [d.id for d in _watches_of(current, peer.id)], answer)
+        return None
+
+    key = f"watch:{peer.id}:{request['req']}"
+    if not loop.push_claim_begin(key):
+        return None  # this request's invite is being made; its one reply will go out
+
+    def invite() -> None:
+        try:
+            # The same request again gets the same invite: a new one would end the one on its way.
+            known = loop.watch_invites.get(peer.id)
+            if known is not None and known[0] == request["req"]:
+                body = known[1]
+            else:
+                made = invite_link(loop.root, guest.name, guest.mode, guest.bots, guest_id=guest.id,
+                                   owner=request.get("owner"), loop=loop, parent=peer.id)
+                if loop.watch_asked.get(peer.id) != request["req"]:
+                    loop.records.cancel_invite(made["invite"]["id"])
+                    return
+                body = guest_protocol.reply_body(request["req"], {"url": made["url"],
+                                                                 "expires_at": made["invite"]["expires_at"]})
+                loop.watch_invites[peer.id] = (request["req"], body)
+        except Exception as exc:  # noqa: BLE001 - the guest hears something, never silence
+            code = getattr(exc, "code", None)
+            logger.info("A guest's Watch invite wasn't made (%s)", code or type(exc).__name__)
+            body = refused(request, code if code in ("bot_not_ready", "stale_bot") else "unavailable")
+        finally:
+            loop.push_claim_end(key)
+        loop._send_reply(None, peer, body)  # never kept in the ledger: it carries the invite's secret
+
+    # Off the reading thread: it waits on the mailbox.
+    loop.run_chore(f"watch-invite-{peer.id}-{request['req']}", invite)
     return None
 
 
@@ -1067,7 +1171,8 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
 
 
 def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["GuestLoop"] = None) -> None:
-    """Ends one of a guest's devices; the guest and their others stay. The
+    """Ends one of a guest's devices; the guest and their others stay, but for
+    the Watches it let in, which go with it. The
     device leaves the record first (its envelopes are answered
     ``guest.revoked`` from then), the guest's running turns are stopped and
     closed (the ledger doesn't say which device a turn streams to, so the
@@ -1086,15 +1191,18 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
             logger.info("A removed guest device's sender was deleted")
             return
         raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
+    gone = [device_id, *(d.id for d in _watches_of(guest, device_id))]
     loop.records.remove_device(guest_id, device_id)
-    calls = loop.calls.end_for(guest_id, "revoked", device_id)
-    _forget_pushes(guest, device_id)
+    calls = [call for each in gone for call in loop.calls.end_for(guest_id, "revoked", each)]
+    for each in gone:
+        _forget_pushes(guest, each)
     try:
         loop.end_guest_turns(guest_id)
     finally:
         loop.calls.wait_closed(calls)
-    _tell_revoked(loop, device_id)
-    loop.lane.forget(device_id)
+    for each in reversed(gone):
+        _tell_revoked(loop, each)
+        loop.lane.forget(each)
     logger.info("A guest's device was removed")
 
 
@@ -1107,7 +1215,8 @@ def guest_row(guest: guest_records.Guest, ledger: guest_ledger.Ledger) -> dict:
     return {"id": guest.id, "name": guest.name, "mode": guest.mode, "bots": list(guest.bots),
             "stale_bots": list(guest.stale_bots), "grant_revision": guest.grant_revision,
             "cap_per_day": guest.cap_per_day, "commands": guest.commands,
-            "devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen, "notifications": bool(d.push)}
+            "devices": [{"id": d.id, "name": d.name, "last_seen": d.last_seen, "notifications": bool(d.push),
+                         **({"watch_of": d.parent} if d.parent else {})}
                         for d in guest.devices],
             "usage": {"today": ledger.usage_today(guest.id), "month": ledger.usage_month(guest.id)},
             "allowed": [{"bot": bot, **row} for bot in guest.bots for row in ledger.allowed(guest.id, bot)],
@@ -1368,4 +1477,5 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.FILE: on_file,
     guest_protocol.PUSH: on_push,
     guest_protocol.REMINDERS: on_reminders,
+    guest_protocol.WATCH: on_watch,
 }

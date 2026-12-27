@@ -7363,6 +7363,18 @@ the time it was for, and a repeating one only within three hours. Each guest
 can keep 50. Revoking a guest, their leaving, or taking the bot away from them
 deletes them, and giving the bot back doesn't bring them back.
 
+A guest can also use the bots you share from their Apple Watch, away from
+their iPhone too (with the Conduit update). They turn it on in Conduit on
+their iPhone. The Watch joins as a device of its own, with keys it makes
+itself, through a one-time invite the iPhone asks for (`guest.watch`), good for
+ten minutes; the iPhone's keys never go to it. It has the same bots, limits and
+approvals as the guest's other devices, and can't let another device in. It
+shows in your guest's devices. It ends when they turn it off on the iPhone,
+when you remove it or the iPhone, and with a revoke; leaving on the Watch ends
+only the Watch. If you remove only the Watch, the guest can turn it on again
+while their iPhone still has access. Reminders come to the iPhone, never to the
+Watch alone.
+
 Revoking a guest ends them on every device at once: a reply they're waiting
 on stops, their reminders go, and nothing they send is answered after. Their Private chats stay
 (still Private) unless you ask for them to go too. Removing one of their
