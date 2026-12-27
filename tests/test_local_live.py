@@ -2502,6 +2502,40 @@ def test_a_response_a_driven_server_starts_by_itself_is_cancelled_and_never_hear
     assert done["response"]["status"] == "completed"
 
 
+@pytest.mark.parametrize("words", ["", "Actually, tomorrow."])
+def test_noise_during_a_driven_servers_cancel_does_not_cost_hermes_reply(client, hermes, server, words):
+    _drive(hermes)
+    server.upstream = upstream = ReadBackUpstream(refuses=False)
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _ready(ws, upstream)
+        # The server answered on its own. Its cancellation is still in flight
+        # when the next sound arrives. Nothing of Hermes' reply has played.
+        upstream.push({"type": "response.created", "response": {"id": "own1", "status": "in_progress"}})
+        _heard(upstream, "What's on today?")
+        turn, _ = _next(ws, "conduit.turn")
+        _wait_for(lambda: {"type": "response.cancel"} in upstream.sent)
+        upstream.push({"type": "input_audio_buffer.speech_started", "item_id": "sound"})
+        upstream.push({"type": "response.output_audio.delta", "response_id": "own1", "delta": PCM})
+        upstream.push({"type": "response.done", "response": {"id": "own1", "status": "cancelled"}})
+        upstream.push({"type": "input_audio_buffer.speech_stopped", "item_id": "sound"})
+        _, seen = _next(ws, "input_audio_buffer.speech_stopped")
+        assert [f["type"] for f in seen] == ["input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped"]
+        _heard(upstream, words)
+        if words:
+            replacement, seen = _next(ws, "conduit.turn")
+            assert [f["turn_id"] for f in seen if f["type"] == "conduit.turn.cancel"] == [turn["turn_id"]]
+            _say(ws, turn, "Stale answer.")
+            _say(ws, replacement, "Tomorrow is clear.")
+        else:
+            _say(ws, turn, "One meeting today.")
+        done, seen = _next(ws, "response.done")
+        assert done["response"]["status"] == "completed"
+        assert sum(f["type"] == "response.output_audio.delta" for f in seen) == 1
+        _finish(ws)
+    assert upstream.spoken() == ["Tomorrow is clear." if words else "One meeting today."]
+    assert upstream.sent.count({"type": "response.cancel"}) == 1
+
+
 def test_a_driven_servers_own_response_that_beat_a_sentence_is_cancelled_and_the_sentence_said_after(client, hermes, server):
     # The server's own response started while the sentence was on its way:
     # the server answers the sentence with busy, which tells the two apart.

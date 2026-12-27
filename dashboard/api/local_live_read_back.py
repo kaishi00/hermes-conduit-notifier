@@ -548,8 +548,10 @@ class _LocalLiveReadBack:
             # nothing of it has been said yet (Hermes still at work), only
             # words make a new turn: a cough doesn't cost the reply.
             if self.interrupts and self.reply_open:
-                if ((self.speaking is not None and not self.muting) or self.reply_said
-                        or self.server_response is not None):
+                # A server's own answer being cancelled with "Hermes answers"
+                # on never plays. It isn't a filler the user can talk over.
+                in_progress = self.speaking is not None or self.server_response is not None
+                if self.reply_said or (in_progress and not self.muting):
                     await self._stop(cancel_turn=True)
                 else:
                     self._hold()
