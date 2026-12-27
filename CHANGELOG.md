@@ -15,6 +15,25 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.13 (2026-12-27)
+
+### Fixes
+
+- On an SSH profile, Recently Changed in the Folder tab stayed empty for a
+  folder with many thousands of files. It now works there, and like search it
+  looks at the files nearest the top first.
+- On an SSH profile, a search of a very large folder could end in an error, or
+  leave things out without saying so. It now shows what it found, and says when
+  it stopped early.
+- On an SSH machine with BusyBox tools, such as Alpine Linux, search in the
+  Folder tab never found anything inside files.
+
+## 0.350.12 (2026-12-27)
+
+### Fixes
+
+- Typing just as a shell ended could disconnect the terminal before it showed the last lines and the exit status.
+
 ## 0.350.11 (2026-12-27)
 
 ### Fixes
