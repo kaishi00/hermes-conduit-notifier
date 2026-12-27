@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
+
+import { freePort, startRelay } from '../test-support/relay.mjs';
 
 // Live Watch audio against a real relay process: a paired gateway opens an
 // audio grant and dials in as the host, a "Watch" dials in with the grant's
@@ -15,7 +15,7 @@ import { after, before, test } from 'node:test';
 // Conduit's (tested there): the relay only ever sees opaque bytes.
 
 const dir = mkdtempSync(join(tmpdir(), 'conduit-relay-audio-'));
-const port = 22000 + Math.floor(Math.random() * 1000);
+const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
 const wsBase = `ws://127.0.0.1:${port}`;
 const keyPath = join(dir, 'ephemeral-key.pem');
@@ -37,34 +37,18 @@ async function api(path, { method = 'GET', body, credential } = {}) {
 }
 
 before(async () => {
-  child = spawn(process.execPath, ['src/server.mjs'], {
-    cwd: fileURLToPath(new URL('..', import.meta.url)),
-    env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(port),
-      PUBLIC_URL: `https://relay-${port}.example`,
-      DATA_PATH: join(dir, 'relay.json'),
-      APNS_KEY_PATH: keyPath,
-      APNS_KEY_ID: 'AAAAAAAAAA',
-      APNS_TEAM_ID: 'BBBBBBBBBB',
-      APNS_TOPIC: 'com.milim.relay',
-      RELAY_TOKEN_PROOF: 'optional',
-      APNS_MODE: 'accept',
-      RELAY_TEST_SEAMS: '1',
-      WATCH_AUDIO_IDLE_MS: String(IDLE_MS),
-      RELAY_MAX_WATCH_AUDIO_BRIDGES_PER_GATEWAY: '2',
-    },
-    stdio: 'ignore',
+  child = await startRelay(port, {
+    DATA_PATH: join(dir, 'relay.json'),
+    APNS_KEY_PATH: keyPath,
+    APNS_KEY_ID: 'AAAAAAAAAA',
+    APNS_TEAM_ID: 'BBBBBBBBBB',
+    APNS_TOPIC: 'com.milim.relay',
+    RELAY_TOKEN_PROOF: 'optional',
+    APNS_MODE: 'accept',
+    RELAY_TEST_SEAMS: '1',
+    WATCH_AUDIO_IDLE_MS: String(IDLE_MS),
+    RELAY_MAX_WATCH_AUDIO_BRIDGES_PER_GATEWAY: '2',
   });
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${base}/healthz`)).ok) break;
-    } catch {}
-    if (Date.now() > deadline) throw new Error('relay did not start');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
   await pairGateways();
 });
 

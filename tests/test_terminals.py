@@ -6,6 +6,7 @@ import json
 import os
 import re
 import pathlib
+import subprocess
 import sys
 import time
 import types
@@ -39,14 +40,26 @@ api = _load("conduit_plugin_api_terminals", ROOT / "dashboard" / "plugin_api.py"
 SH = ["/bin/sh"]
 
 
-def until(check, timeout=15.0):
+def until(check, timeout=15.0, terminal=None):
+    """``terminal``: shown when time runs out, since CI's log has nothing else to tell what it was doing."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = check()
         if value:
             return value
         time.sleep(0.02)
-    raise AssertionError("timed out")
+    if terminal is None:
+        raise AssertionError("timed out")
+    running = subprocess.run(["ps", "-A", "-o", "pid,ppid,pgid,tpgid,stat,args"], capture_output=True, text=True)
+    family = {str(terminal.pid)}
+    lines = []
+    for line in running.stdout.splitlines()[1:]:
+        pid, parent = line.split()[:2]
+        if pid in family or parent in family:
+            family.add(pid)
+            lines.append(line)
+    raise AssertionError(f"timed out; exit code {terminal.exit_code}, the terminal shows {output(terminal)[-2000:]!r}, "
+                         "its processes (pid ppid pgid tpgid stat args):\n" + "\n".join(lines or ["none"]))
 
 
 @pytest.fixture
@@ -77,17 +90,13 @@ def test_a_terminal_runs_in_its_folder_and_keeps_what_it_wrote(host, tmp_path):
 
 def test_ctrl_c_stops_the_running_command_not_the_shell(host, tmp_path):
     terminal = host.create("", str(tmp_path))
-    terminal.write(b"sleep 30; echo slept\n")
-
-    def interrupted():
-        # Pressed until the shell answers: on a busy machine the first press
-        # can land before sleep has started.
-        terminal.write(b"\x03")
-        terminal.write(b"echo back-$((2+3))\n")
-        time.sleep(0.3)
-        return "back-5" in output(terminal)
-
-    until(interrupted)
+    terminal.write(b"sh -c 'echo up-$((1+1)); exec sleep 30'; echo slept\n")
+    # Pressed once, when the command says it runs. Sooner, the press can end a shell that's still starting, or
+    # drop the command before it's read (a press drops typed input), and then nothing was stopped at all.
+    until(lambda: "up-2" in output(terminal), terminal=terminal)
+    terminal.write(b"\x03")
+    terminal.write(b"echo back-$((2+3))\n")
+    until(lambda: "back-5" in output(terminal), terminal=terminal)
     # The typed line echoes "echo slept"; only a line of its own would mean sleep finished.
     assert not re.search(r"(^|\n)slept\r?\n", output(terminal))
     assert terminal.exit_code is None

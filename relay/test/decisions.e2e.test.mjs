@@ -1,13 +1,13 @@
 import { strict as assert } from 'node:assert';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { RelayStore } from '../src/store.mjs';
+import { freePort, startRelay as startRelayProcess } from '../test-support/relay.mjs';
 
 // Full clarify answer loop against real relay processes: register a device,
 // pair a gateway, push clarify decision events, answer from the device, and
@@ -23,10 +23,10 @@ import { RelayStore } from '../src/store.mjs';
 
 const relayVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const dir = mkdtempSync(join(tmpdir(), 'conduit-relay-e2e-'));
-const port = 19000 + Math.floor(Math.random() * 1000);
-const rejectPort = port + 500;
-const throwPort = port + 1000;
-const deadPort = port + 1500;
+const port = await freePort();
+const rejectPort = await freePort();
+const throwPort = await freePort();
+const deadPort = await freePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 const rejectBaseUrl = `http://127.0.0.1:${rejectPort}`;
 const throwBaseUrl = `http://127.0.0.1:${throwPort}`;
@@ -35,12 +35,13 @@ const dataPath = join(dir, 'relay-data.json');
 const rejectDataPath = join(dir, 'relay-data-reject.json');
 const throwDataPath = join(dir, 'relay-data-throw.json');
 const deadDataPath = join(dir, 'relay-data-dead.json');
-const capacityPort = port + 2500;
+const capacityPort = await freePort();
 const capacityDataPath = join(dir, 'relay-data-capacity.json');
-const installationCapacityPort = port + 3500;
+const installationCapacityPort = await freePort();
 const installationCapacityDataPath = join(dir, 'relay-data-installation-capacity.json');
-// Where the dead-origin relay's REAL APNs transport points; resolved in
-// before() by reserving and releasing a loopback port.
+// Where the dead-origin relay's REAL APNs transport points, chosen in before():
+// nothing listens there, so connecting is refused, which surfaces as a genuine
+// session-level 'error' inside ApnsClient.
 let deadOriginPort;
 // The ApnsClient constructor parses the key eagerly, so the relay needs a
 // valid ES256 key to boot — an ephemeral one is fine; sends are stubbed by
@@ -98,71 +99,23 @@ async function stopRelay(child) {
   if (!await waitForExit(2_000)) throw new Error('relay did not stop after SIGKILL');
 }
 
-// Reserve a loopback port and release it: connecting there must be refused,
-// which surfaces as a genuine session-level 'error' inside ApnsClient.
-function closedPort() {
-  return new Promise((resolve, reject) => {
-    const probe = createNetServer();
-    probe.listen(0, '127.0.0.1', () => {
-      const port = probe.address().port;
-      probe.close(() => resolve(port));
-    });
-    probe.on('error', reject);
+// Its JSON log lines are collected in `child.logs`.
+function startRelay(aPort, apnsMode, dataFile, extraEnv = {}) {
+  return startRelayProcess(aPort, {
+    DATA_PATH: dataFile,
+    APNS_KEY_PATH: keyPath,
+    APNS_KEY_ID: 'AAAAAAAAAA',
+    APNS_TEAM_ID: 'BBBBBBBBBB',
+    APNS_TOPIC: 'com.milim.relay',
+    RELAY_TOKEN_PROOF: 'optional',
+    APNS_MODE: apnsMode,
+    RELAY_TEST_SEAMS: '1',
+    ...extraEnv,
   });
-}
-
-// `logs`: the relay's JSON log lines are collected in `child.logs`.
-async function startRelay(aPort, apnsMode, dataFile, extraEnv = {}, { logs = false } = {}) {
-  const child = spawn(process.execPath, ['src/server.mjs'], {
-    // fileURLToPath: URL.pathname yields "/C:/…" on Windows, which spawn
-    // rejects; the file-path form works on every platform.
-    cwd: fileURLToPath(new URL('..', import.meta.url)),
-    env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(aPort),
-      PUBLIC_URL: `https://relay-${aPort}.example`,
-      DATA_PATH: dataFile,
-      APNS_KEY_PATH: keyPath,
-      APNS_KEY_ID: 'AAAAAAAAAA',
-      APNS_TEAM_ID: 'BBBBBBBBBB',
-      APNS_TOPIC: 'com.milim.relay',
-      RELAY_TOKEN_PROOF: 'optional',
-      APNS_MODE: apnsMode,
-      RELAY_TEST_SEAMS: '1',
-      ...extraEnv,
-    },
-    stdio: logs ? ['ignore', 'pipe', 'pipe'] : 'ignore',
-  });
-  if (logs) {
-    child.logs = [];
-    for (const stream of [child.stdout, child.stderr]) {
-      let pending = '';
-      stream.setEncoding('utf8');
-      stream.on('data', (chunk) => {
-        const lines = (pending + chunk).split('\n');
-        pending = lines.pop();
-        for (const line of lines) {
-          try { child.logs.push(JSON.parse(line)); } catch {}
-        }
-      });
-    }
-  }
-  const base = `http://127.0.0.1:${aPort}`;
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    try {
-      const probe = await fetch(`${base}/healthz`);
-      if (probe.ok) break;
-    } catch {}
-    if (Date.now() > deadline) throw new Error('relay did not start');
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return child;
 }
 
 before(async () => {
-  deadOriginPort = await closedPort();
+  deadOriginPort = await freePort();
   children.push(await startRelay(port, 'accept', dataPath));
   children.push(await startRelay(rejectPort, 'reject', rejectDataPath));
   children.push(await startRelay(throwPort, 'throw', throwDataPath));
@@ -189,7 +142,7 @@ test('the bare address says the relay is up', async () => {
 });
 
 test('authenticated installation updates are rate limited', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-installation-update-budget.json');
   const child = await startRelay(aPort, 'accept', isolatedPath);
   children.push(child);
@@ -216,7 +169,7 @@ test('authenticated installation updates are rate limited', async () => {
 });
 
 test('registration flood stays bounded without consuming authenticated event capacity', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-global-budget.json');
   const fixture = new RelayStore(isolatedPath);
   const created = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'c'.repeat(64), environment: 'production' });
@@ -261,7 +214,7 @@ test('registration flood stays bounded without consuming authenticated event cap
 });
 
 test('invalid and per-client-limited registration or claim requests cannot starve authenticated intake', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-invalid-ingress.json');
   const fixture = new RelayStore(isolatedPath);
   const created = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'e'.repeat(64), environment: 'production' });
@@ -295,7 +248,7 @@ test('invalid and per-client-limited registration or claim requests cannot starv
 });
 
 test('authenticated invalid or locally limited writes do not spend the shared ingress budget', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-invalid-authenticated-ingress.json');
   const fixture = new RelayStore(isolatedPath);
   const first = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'f'.repeat(64), environment: 'production' });
@@ -333,7 +286,7 @@ test('authenticated invalid or locally limited writes do not spend the shared in
 });
 
 test('revocation budget leaves decision answer and release actions available', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-control-budget.json');
   const installations = {};
   const credentials = [];
@@ -389,7 +342,7 @@ test('revocation budget leaves decision answer and release actions available', a
 });
 
 test('no-op updates and metadata-free duplicates leave event capacity available', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-noop-ingress.json');
   const fixture = new RelayStore(isolatedPath);
   const targets = [];
@@ -454,7 +407,7 @@ test('no-op updates and metadata-free duplicates leave event capacity available'
 });
 
 test('non-mutating decision responses do not consume the shared decision budget', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-noop-decision-budget.json');
   const fixture = new RelayStore(isolatedPath);
   const targets = [];
@@ -540,7 +493,7 @@ test('non-mutating decision responses do not consume the shared decision budget'
 });
 
 test('a full installation store rejects a valid registration before charging its public budget', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-full-registration-capacity.json');
   const installations = {};
   for (let index = 0; index < 1024; index += 1) {
@@ -572,7 +525,7 @@ test('a full installation store rejects a valid registration before charging its
 });
 
 test('event IDs stay out of the data file and a full event ledger keeps accepting events', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-event-ledger.json');
   const fixture = new RelayStore(isolatedPath);
   const created = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'a'.repeat(64), environment: 'production' });
@@ -605,7 +558,7 @@ test('event IDs stay out of the data file and a full event ledger keeps acceptin
 });
 
 test('a push that fails after intake gives its event ID back, so the retry is sent', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-retry.json');
   const capturePath = join(dir, `capture-retry-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -642,7 +595,7 @@ test('a push that fails after intake gives its event ID back, so the retry is se
 });
 
 test('an hourly limit refusal gives the event id back', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-hourly.json');
   const fixture = new RelayStore(isolatedPath);
   const created = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'f'.repeat(64), environment: 'production' });
@@ -668,7 +621,7 @@ test('an hourly limit refusal gives the event id back', async () => {
 });
 
 test('a copy that arrives mid-send waits for it, and is told to retry when it fails', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-in-flight.json');
   const capturePath = join(dir, `capture-in-flight-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -703,7 +656,7 @@ test('a copy that arrives mid-send waits for it, and is told to retry when it fa
 });
 
 test('call requests reach APNs with the call category and stop at the per-installation ceiling', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-calls.json');
   const capturePath = join(dir, `capture-calls-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -750,7 +703,7 @@ test('call requests reach APNs with the call category and stop at the per-instal
 });
 
 test('a reply push goes at the level the plugin gave it, and /v1/meta says push-levels', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-levels.json');
   const capturePath = join(dir, `capture-levels-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -785,7 +738,7 @@ test('a reply push goes at the level the plugin gave it, and /v1/meta says push-
 });
 
 test('a phone with a PushKit token gets a call as a VoIP push and can stop ringing', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-voip.json');
   const capturePath = join(dir, `capture-voip-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -831,7 +784,7 @@ test('a phone with a PushKit token gets a call as a VoIP push and can stop ringi
 
 for (const [failure, forgotten] of [['BadDeviceToken', true], ['Unregistered', true], ['DeviceTokenNotForTopic', true], ['TooManyRequests', false], ['throw', false]]) {
   test(`a call APNs will not ring (${failure}) falls back to the notification${forgotten ? ', and the PushKit token is forgotten' : ''}`, async () => {
-    const aPort = await closedPort();
+    const aPort = await freePort();
     const isolatedPath = join(dir, `relay-data-voip-${failure}.json`);
     const capturePath = join(dir, `capture-voip-${failure}-${Date.now()}.jsonl`);
     const fixture = new RelayStore(isolatedPath);
@@ -863,7 +816,7 @@ for (const [failure, forgotten] of [['BadDeviceToken', true], ['Unregistered', t
 }
 
 test('a call that says not to ring the Watch (a test call) rings the phone alone, sealed or not', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-no-watch-ring.json');
   const capturePath = join(dir, `capture-no-watch-ring-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -894,7 +847,7 @@ test('a call that says not to ring the Watch (a test call) rings the phone alone
 });
 
 test('a call neither the ring nor the notification reached says why it didn\'t ring', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-ring-refused-502.json');
   const fixture = new RelayStore(isolatedPath);
   const created = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'd'.repeat(64), voipToken: '8'.repeat(64), environment: 'production' });
@@ -916,14 +869,14 @@ test('a call neither the ring nor the notification reached says why it didn\'t r
 });
 
 test('a paired Watch rings too, and whichever device answers stops the other', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-watch-ring.json');
   const capturePath = join(dir, `capture-watch-ring-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
   const created = fixture.createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'd'.repeat(64), voipToken: '9'.repeat(64), environment: 'production' });
   const pairing = fixture.createPairing(created.installation.id);
   const claim = fixture.claimPairing(pairing.code, 'watch ring target');
-  const child = await startRelay(aPort, 'accept', isolatedPath, { APNS_CAPTURE_PATH: capturePath }, { logs: true });
+  const child = await startRelay(aPort, 'accept', isolatedPath, { APNS_CAPTURE_PATH: capturePath });
   children.push(child);
   const base = `http://127.0.0.1:${aPort}`;
   const device = `${created.installation.id}.${created.deviceSecret}`;
@@ -1038,7 +991,7 @@ test('a paired Watch rings too, and whichever device answers stops the other', a
 
 for (const [failure, forgotten] of [['Unregistered', true], ['DeviceTokenNotForTopic', false], ['TopicDisallowed', false]]) {
   test(`a Watch token APNs refuses (${failure}) is ${forgotten ? 'forgotten' : 'kept'} and the phone still rings`, async () => {
-    const aPort = await closedPort();
+    const aPort = await freePort();
     const isolatedPath = join(dir, `relay-data-watch-refused-${failure}.json`);
     const capturePath = join(dir, `capture-watch-refused-${failure}-${Date.now()}.jsonl`);
     const fixture = new RelayStore(isolatedPath);
@@ -1047,7 +1000,7 @@ for (const [failure, forgotten] of [['Unregistered', true], ['DeviceTokenNotForT
     const claim = fixture.claimPairing(pairing.code, `watch refused ${failure}`);
     const child = await startRelay(aPort, 'accept', isolatedPath, {
       APNS_CAPTURE_PATH: capturePath, APNS_VOIP_FAILURE: failure, APNS_VOIP_FAILURE_TOPIC: 'com.milim.relay.watchkitapp.voip',
-    }, { logs: true });
+    });
     children.push(child);
     const base = `http://127.0.0.1:${aPort}`;
     try {
@@ -1082,7 +1035,7 @@ test('an invalid capacity setting stops the relay at boot', async () => {
     env: {
       ...process.env,
       HOST: '127.0.0.1',
-      PORT: String(await closedPort()),
+      PORT: String(await freePort()),
       PUBLIC_URL: 'https://relay-invalid-limit.example',
       DATA_PATH: join(dir, 'relay-data-invalid-limit.json'),
       APNS_KEY_PATH: keyPath,
@@ -1109,7 +1062,7 @@ async function bootFailure(name, extraEnv) {
     env: {
       ...process.env,
       HOST: '127.0.0.1',
-      PORT: String(await closedPort()),
+      PORT: String(await freePort()),
       PUBLIC_URL: `https://relay-${name}.example`,
       DATA_PATH: join(dir, `relay-data-${name}.json`),
       APNS_KEY_PATH: keyPath,
@@ -1159,7 +1112,7 @@ test('a data directory the relay cannot write stops it at boot', { skip: process
 });
 
 test('a client-sent X-Forwarded-For entry cannot pick its own rate-limit bucket', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const child = await startRelay(aPort, 'accept', join(dir, 'relay-data-xff.json'), { TRUST_PROXY: '1' });
   children.push(child);
   try {
@@ -2644,7 +2597,7 @@ test('encrypted clarify: question ids parked, card flag drives deliverability, s
 });
 
 test('a location request is a silent location push to the phone, never a notification', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-locate.json');
   const capturePath = join(dir, `capture-locate-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -2701,7 +2654,7 @@ test('a location request is a silent location push to the phone, never a notific
 });
 
 test('phone changes: an alert notifies, a background change wakes silently, and the preference stops both', async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-phone.json');
   const capturePath = join(dir, `capture-phone-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -2755,7 +2708,7 @@ test('phone changes: an alert notifies, a background change wakes silently, and 
 });
 
 test("room invites: a paired gateway reads that the relay takes them, and an invite notifies a phone that turned them on until it turns them off", async () => {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, 'relay-data-room-invite.json');
   const capturePath = join(dir, `capture-room-invite-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -2816,7 +2769,7 @@ test("room invites: a paired gateway reads that the relay takes them, and an inv
 
 // A computer (Conduit for desktop, through the plugin) settling a ring.
 async function ringFixture(name, { watchToken = false, env = {} } = {}) {
-  const aPort = await closedPort();
+  const aPort = await freePort();
   const isolatedPath = join(dir, `relay-data-${name}.json`);
   const capturePath = join(dir, `capture-${name}-${Date.now()}.jsonl`);
   const fixture = new RelayStore(isolatedPath);
@@ -2825,7 +2778,7 @@ async function ringFixture(name, { watchToken = false, env = {} } = {}) {
   });
   const pairing = fixture.createPairing(created.installation.id);
   const claim = fixture.claimPairing(pairing.code, name);
-  const child = await startRelay(aPort, 'accept', isolatedPath, { APNS_CAPTURE_PATH: capturePath, ...env }, { logs: true });
+  const child = await startRelay(aPort, 'accept', isolatedPath, { APNS_CAPTURE_PATH: capturePath, ...env });
   children.push(child);
   const base = `http://127.0.0.1:${aPort}`;
   const send = (eventId, extra = {}) => api(base, '/v1/events', {

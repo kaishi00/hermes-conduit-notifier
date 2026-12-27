@@ -337,11 +337,13 @@ def test_a_host_default_read_that_fails_is_strict_for_now_and_not_kept(home, her
     """notifier#1442: a registry with no pick of its own, its host default
     unreadable for a moment, is held to strict and read again next call,
     so a default of off doesn't lapse for the policy cache's time."""
+    # First, there but can't be read: a thread another test left can ask for the policy at any moment, and an
+    # answer from before this would be kept, rightly, and read below (app issue 5479).
+    (home / store_mod.HOST_DEFAULTS_FILE).mkdir()
     monkeypatch.setattr(store_mod, "host_root", lambda h: home)
     monkeypatch.setattr(store_mod, "_host_default_cache", {})
     store_mod.Store(home).set_max_running(2)  # a registry, no policy picked
     assert store_mod.exists(home)
-    (home / store_mod.HOST_DEFAULTS_FILE).mkdir()  # there, but can't be read
     assert work.policy(home) == "strict"
     assert str(home) not in work._policy_cache
     (home / store_mod.HOST_DEFAULTS_FILE).rmdir()
@@ -352,11 +354,10 @@ def test_a_host_default_read_that_fails_is_strict_for_now_and_not_kept(home, her
 def test_a_host_default_read_that_fails_is_strict_for_a_bot_with_no_registry(home, hermes, monkeypatch):
     """The same hold where the bot has no registry yet: the default holds
     there too, so an unreadable read can't lapse it either."""
+    (home / store_mod.HOST_DEFAULTS_FILE).mkdir()  # first, there but can't be read, as above
     monkeypatch.setattr(store_mod, "host_root", lambda h: home)
     monkeypatch.setattr(store_mod, "_host_default_cache", {})
-    home.mkdir(parents=True, exist_ok=True)
     assert not store_mod.exists(home)
-    (home / store_mod.HOST_DEFAULTS_FILE).mkdir()  # there, but can't be read
     assert work.policy(home) == "strict"
     (home / store_mod.HOST_DEFAULTS_FILE).rmdir()
     store_mod.set_host_default_policy(home, "off")
@@ -6318,8 +6319,12 @@ def test_the_work_panel_lists_work_with_its_counts_and_actions(on, hermes):
 
 def test_the_registry_can_be_written_while_the_list_asks_hermes_for_an_approval(on, hermes, monkeypatch):
     """Without WAL a read left open holds every write up, and Hermes can take seconds to answer (notifier #1981)."""
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
     start()
     work.needs_you(WORKER_1, "delete a file")
+    # The Bot Chat's update about it would go out 10 ms later from a timer, which opens the registry: SQLite
+    # can't leave WAL while that's open, and the write below waits for nothing.
+    assert batched()
     monkeypatch.setattr(store_mod.sqlite_journal, "apply", lambda con, path, **kwargs: "")
     with contextlib.closing(sqlite3.connect(on.path)) as db:
         assert db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
