@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.10 (2026-12-27)
+
+### Fixes
+
+- A guest who changed a reminder's words just as it went out could get the old words in the chat and the new ones in the notification. Now both say the same, and the bot says when it's too late to change one.
+
 ## 0.350.9 (2026-12-27)
 
 ### Fixes
