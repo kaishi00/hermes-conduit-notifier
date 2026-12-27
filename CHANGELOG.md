@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.21 (2026-12-27)
+
+### Fixes
+
+- Testing the model that decides who hears about a finding now says it timed out when it was too slow. Before, it said
+  the model couldn't be reached.
+- An iPhone no longer stops ringing for Hermes' calls after a few missed ones, while the Apple Watch still rings. Each missed call told the iPhone to stop ringing after it already had, iOS closed Conduit for it, and after a few it held back Conduit's calls. An iPhone that has already gone quiet rings again once Conduit is reinstalled.
+
 ## 0.350.20 (2026-12-27)
 
 ### Fixes
