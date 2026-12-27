@@ -678,7 +678,8 @@ notes:
     agent.auxiliary_client._resolve_task_provider_model and resolve_provider_client for a model picked from
     Hermes' providers; without them that model is reported as unavailable and nothing is passed on by itself.
     A picked chat model's client may be Hermes' own wrapper, with chat.completions.create alone:
-    upstream/test_decision_model.py asks the Codex and Anthropic ones and a plain one.
+    upstream/test_decision_model.py asks the Codex and Anthropic ones and a plain one. Bedrock's
+    isn't asked there, and it ignores the timeout create() is given: a stalled one ends at AWS' own limit.
   bot screen hold: >-
     screen_lock.py reads tools.bot_desktop.placement.resolve() and runtime.published_env() to tell a
     bot's own Bot Screen from the host's real desktop (feature map: "Bot Screen"). Both optional: without

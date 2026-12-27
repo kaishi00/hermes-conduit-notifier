@@ -298,7 +298,9 @@ def trial(home, mode='on'):
     except Unavailable as error:
         why = str(error)
     except Exception as error:  # noqa: BLE001 - the kind only: a provider's text could quote the key
-        why = 'timed-out' if isinstance(error, TimeoutError) else 'not-reached'
+        # The SDKs' own timeouts (openai's, anthropic's) are connection errors, not Python's TimeoutError.
+        slow = isinstance(error, TimeoutError) or type(error).__name__ == 'APITimeoutError'
+        why = 'timed-out' if slow else 'not-reached'
     return {'works': not why, 'why': why, 'format': route.role if route else '', 'model': route.model if route else ''}
 
 
