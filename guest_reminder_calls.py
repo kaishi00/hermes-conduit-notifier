@@ -107,7 +107,8 @@ class Calls:
         return _call(row) if row else None
 
     def settle(self, guest: guest_records.Guest, device: str, call_id: str, did: str) -> tuple[str, Optional[Call]]:
-        """The first device's answer or decline. ``ok`` with the call for that device, also when it asks again;
+        """The first device's answer or decline. ``ok`` with the call for that device, also when it asks again
+        or declines what it answered;
         else why not: ``taken`` by another, ``over``, or ``gone``."""
         now = self.store._now()
         if self.get(call_id) is None or device not in self.store.rings_on(guest):
@@ -125,7 +126,8 @@ class Calls:
                 return ("over", None) if by is None else ("ok", call)
             if call.outcome == MISSED:
                 return "over", None
-            return ("ok", call) if (call.device, call.outcome) == (device, _DID[did]) else ("taken", None)
+            mine = call.device == device and (call.outcome == _DID[did] or did == "decline")
+            return ("ok", call) if mine else ("taken", None)
 
     def end_due(self, guests: Callable[[str], Optional[guest_records.Guest]]) -> None:
         """Ends what rang out, and what's no longer its guest's."""

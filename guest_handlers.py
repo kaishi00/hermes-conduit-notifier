@@ -1438,13 +1438,14 @@ def on_reminders(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer
 
 
 def on_ring(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
-    """A reminder's call answered or declined on this device. Only an ok lets it speak the words, which come
-    with it; the others are told right away."""
+    """A reminder's call answered or declined on this device. Only an answer's ok lets it speak the words, which
+    come with it; the others are told right away."""
     code, call = loop.reminders.calls.settle(guest, peer.id, request["id"], request["did"])
     if call is None:
         return refused(request, code)
     loop.reminders.tell_ended()
-    return guest_protocol.reply_body(request["req"], {"text": call.text, "bot": call.profile, "due": call.due})
+    words = {"text": call.text} if request["did"] == "answer" else {}
+    return guest_protocol.reply_body(request["req"], {**words, "bot": call.profile, "due": call.due})
 
 
 def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: str, text: str) -> None:

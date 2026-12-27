@@ -77,6 +77,8 @@ def test_the_first_answer_speaks_and_the_other_device_stops(loop, lane, records,
     assert ring(loop, lane, "dev-b", body["id"])["code"] == "taken"
     assert ring(loop, lane, "dev-b", body["id"], "decline")["code"] == "taken"
     assert ring(loop, lane, "dev-a", body["id"])["ok"]  # its ok was lost: the same answer again
+    stopped = ring(loop, lane, "dev-a", body["id"], "decline")
+    assert stopped["ok"] and "text" not in stopped["data"], "its own, so never told another took it"
     tick(loop)
     assert overs(lane, "dev-b") == [{"id": body["id"], "outcome": "answered"}] and overs(lane, "dev-a") == []
     level, second = pushed(records, relay, "dev-b")[1]
@@ -89,7 +91,9 @@ def test_a_decline_ends_it_everywhere(loop, lane, records, relay, store, clock, 
     keep(store, two, how="call")
     fire(loop, clock, FIVE)
     call_id = told(lane, "dev-a")[0]["id"]
-    assert ring(loop, lane, "dev-b", call_id, "decline")["ok"]
+    said = ring(loop, lane, "dev-b", call_id, "decline")
+    assert said["ok"] and "text" not in said["data"], "declined: no words to read"
+    assert ring(loop, lane, "dev-b", call_id)["code"] == "taken", "nor by answering after all"
     assert ring(loop, lane, "dev-a", call_id)["code"] == "taken"
     assert overs(lane, "dev-a") == [{"id": call_id, "outcome": "declined"}]
 
@@ -284,3 +288,4 @@ def test_with_only_their_watch_to_ring_it_is_a_reminder_not_a_call(loop, lane, r
     fire(loop, clock, FIVE)
     body, = told(lane, "dev-a")
     assert "ring" not in body and told(lane, "dev-watch") == []
+    assert loop.reminders.calls.get(body["id"]) is None, "no call was started for a Watch alone"
