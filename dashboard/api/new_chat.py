@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import Future
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
@@ -30,8 +31,9 @@ MAX_BODY_BYTES = 4 * 1024
 MAX_ID_CHARS = 256
 # A slow plugin keeps running past this; the answer doesn't wait for it.
 HOOK_WAIT_S = 10.0
-# Its own threads, so plugins that never return can't use up the ones other routes share.
-_hook_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="conduit-new-chat-hook")
+# Hooks running at once. Past this a /new goes untold, so plugins that never return can't pile up threads.
+MAX_HOOKS = 4
+_hook_slots = threading.BoundedSemaphore(MAX_HOOKS)
 _limiter = core._MintLimiter(60, 60.0, message="Too many new chats; try again shortly")
 
 
@@ -85,7 +87,12 @@ def new_chat_hook(body: Any) -> Optional[Callable[[], None]]:
     open here in one profile."""
     old, new = _ids(body)
     find = _on_authority if core._gateway_runner() is not None else _on_dashboard
-    found = find(old, new)
+    try:
+        found = find(old, new)
+    except Exception:  # noqa: BLE001 — best effort: Hermes keeping its chats another way mustn't fail each /new,
+        # and a guessed id could hand a plugin the wrong transcript
+        core.logger.warning("conduit_push: couldn't look up the chats /new swapped", exc_info=True)
+        return None
     if found is None:
         return None
     scope, platform, old_id, new_id = found
@@ -98,11 +105,39 @@ def new_chat_hook(body: Any) -> Optional[Callable[[], None]]:
     return run
 
 
+def _start_hook(hook: Callable[[], None]) -> Optional["Future[None]"]:
+    """Runs the hook on a daemon thread, not an executor's: that one is joined
+    at exit, so a plugin that never returns would hold up a restart. None when
+    MAX_HOOKS are still running, or the host has no thread to give."""
+    if not _hook_slots.acquire(blocking=False):
+        return None
+    done: "Future[None]" = Future()
+    done.set_running_or_notify_cancel()  # So giving up on the wait doesn't cancel it.
+
+    def run() -> None:
+        try:
+            hook()
+        except BaseException as exc:  # noqa: BLE001 — the route reports it
+            done.set_exception(exc)
+        else:
+            done.set_result(None)
+        finally:
+            _hook_slots.release()
+
+    try:
+        threading.Thread(target=run, daemon=True, name="conduit-new-chat-hook").start()
+    except RuntimeError:  # The host is out of threads.
+        _hook_slots.release()
+        return None
+    return done
+
+
 @router.post("/sessions/replaced")
 @core.follows_chats
 async def post_session_replaced(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     """The user typed /new in ``old_session_id`` and Conduit made
-    ``new_session_id`` for it. ``told``: Hermes' plugins were told."""
+    ``new_session_id`` for it. ``told``: Hermes' plugins were told, or are
+    still being told past HOOK_WAIT_S."""
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)
     try:
@@ -111,8 +146,12 @@ async def post_session_replaced(request: Request, response: Response, profile: O
         hook = await asyncio.to_thread(new_chat_hook, body)
         if hook is None:
             return {"ok": True, "told": False}
+        running = _start_hook(hook)
+        if running is None:
+            core.logger.warning("conduit_push: no room to run on_session_reset (%d at once); this /new goes untold", MAX_HOOKS)
+            return {"ok": True, "told": False}
         try:
-            await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(_hook_executor, hook), HOOK_WAIT_S)
+            await asyncio.wait_for(asyncio.wrap_future(running), HOOK_WAIT_S)
         except asyncio.TimeoutError:
             core.logger.warning("conduit_push: a plugin's on_session_reset is taking over %ss; not waiting", HOOK_WAIT_S)
         except Exception:  # noqa: BLE001 — the new chat is made either way, and a retry would tell the others twice
