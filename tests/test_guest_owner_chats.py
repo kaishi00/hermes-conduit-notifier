@@ -360,6 +360,32 @@ def test_an_approval_is_settled_by_its_guest_and_the_owner_hears_nothing(asked, 
     assert "approval.needed" not in [event["type"] for event in pushed]
 
 
+@pytest.mark.parametrize("ask", ["_pre_approval_request", "_approval_without_rules"])
+def test_an_approval_that_cant_be_looked_up_goes_where_its_tool_call_was_found(
+        asked, hermes, pushed, monkeypatch, ask):  # noqa: F811
+    _call("terminal")  # read just before, as Hermes asks: the turn is the guest's
+    plugin._owner_chat_turns.clear()
+
+    def unread(*args):
+        raise sqlite3.OperationalError("locked")
+    monkeypatch.setattr(admissions, "sender", unread)
+    heard = []
+    asked.sink = lambda name, data: heard.append(name)
+    asked.bind("host_1")
+    asker = threading.Thread(target=lambda: getattr(plugin, ask)(**ASK), daemon=True)
+    asker.start()
+    deadline = time.monotonic() + 5
+    while not heard and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert desk.answer(TURN, "p1", "once")
+    asker.join(5)
+    assert hermes.settled == [("p1", "once")]
+    # One in a turn never found to be a guest's isn't settled for the owner.
+    hermes.settled.clear()
+    getattr(plugin, ask)(**{**ASK, "turn_id": "t-9"})
+    assert not hermes.settled and "approval.needed" not in [event["type"] for event in pushed]
+
+
 def test_an_answered_approval_isnt_shown_to_the_chat_and_others_are(asked, hermes, monkeypatch):
     shown = []
 

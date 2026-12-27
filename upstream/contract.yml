@@ -200,13 +200,17 @@ notes:
     deleg_*), the terminal or delegate_task answer in messages that handed the id out (session_id, delegation_id,
     units[].delegation_id), and session_admissions.transcript_mark, the newest message when a turn was taken up.
     Without any of them the job counts as the last guest's who wrote in the chat, so an owner's own job loses tools
-    there but a guest's never gains any. upstream/test_guest_owner_chats_upstream.py runs both.
+    there but a guest's never gains any. upstream/test_guest_owner_chats_upstream.py runs both, and its tests of a
+    background job's and a helper's result fail when either tool or its answer changes shape.
   hooks during a plugin reload: >-
     PluginManager.discover_and_load(force) empties _hooks and loads every plugin again, and invoke_hook in between
     finds no pre_tool_call and lets the call run. hook_gap wraps PluginManager.invoke_hook and has_hook for the hooks
     that carry a rule: when none of the plugin's own ran, it waits for _discovery_lock and asks them, or refuses a
     guest's call. It needs _hooks (name to callbacks), _discovery_lock and the context's _manager; without them
-    install says so and a guest gets no turn in a chat the owner started. guest_desk wraps
+    install says so and a guest gets no turn in a chat the owner started. While the plugin stays gone (turned off),
+    its last load answers from what install() was given: a guest's approval goes to them alone, a past-chat search in
+    their turn fails, and whose a turn is is noted as it starts. upstream/test_guest_plugin_off_upstream.py turns the
+    plugin off inside a call. guest_desk wraps
     gateway.session_authority.SessionAuthority.register_approval, so an approval its guest answered isn't shown to
     the chat; without it the card shows, answered, until the turn ends.
     upstream/test_guest_owner_chats_upstream.py reloads the plugins under a guest's turns.

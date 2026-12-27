@@ -225,7 +225,9 @@ def register(ctx: Any) -> None:
         logger.warning("conduit_push: pre_transcription hook unavailable; Hermes' speech to text doesn't get the "
                        "user's dictation words", exc_info=True)
     # The hooks that carry a rule are asked even while Hermes reloads its plugins (hook_gap).
-    hook_gap.install(ctx, _refuse_guests, _search_unchecked)
+    hook_gap.install(ctx, _refuse_guests, _search_unchecked, {
+        "pre_llm_call": _start_without_rules, "pre_approval_request": _approval_without_rules,
+        "transform_tool_result": _search_without_rules})
     ctx.register_hook("pre_tool_call", hook_gap.held(_pre_tool_call))
     ctx.register_hook("post_llm_call", _post_llm_call)
     ctx.register_hook("on_session_end", _on_session_end)
@@ -570,6 +572,8 @@ def _guest_tool_block(kwargs: dict[str, Any]) -> dict[str, str] | None:
     turn = _guest_sandbox(kwargs, private_chat=guest_rules.may_learn(name, args))
     if turn is None and not held:
         return None
+    if isinstance(turn, guest_rules.GuestTurn):
+        _note_guest_call(kwargs.get("turn_id"), turn.turn.id)
     message = ((guest_rules.owner_chat_block(name, turn, args) if held else None)
                or guest_rules.tool_block(name, turn, args) or guest_rules.learning_block(name, turn, args)
                or guest_rules.commands_block(name, turn, args, _hermes_home_or_none()))
@@ -582,10 +586,68 @@ def _refuse_guests(**kwargs: Any) -> dict[str, str] | None:
     """The answer for a tool call while the plugin is gone from Hermes (turned
     off, or it didn't load again): nothing in a guest's turn runs."""
     session_id, turn_id = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"), kwargs.get("task_id"))
+    if _owner_sent(session_id, turn_id) and not guest_rules.may_learn(kwargs.get("tool_name"), kwargs.get("args")):
+        # Known since it started: nothing to read, for as long as the plugin is off. A memory or skill write still
+        # is, since a Private guest's chat allows none (_guest_tool_block).
+        return None
     kwargs = {**kwargs, "session_id": session_id, "turn_id": turn_id}
     if not _in_owner_chat(kwargs) and _guest_sandbox(kwargs, private_chat=True) is None:
         return None
     return {"action": "block", "message": guest_rules.UNKNOWN_BLOCK.format(tool=str(kwargs.get("tool_name")))}
+
+
+def _start_without_rules(**kwargs: Any) -> None:
+    """A turn that starts while the plugin is gone: whose it is, noted while
+    Hermes surely runs it, so its calls needn't each read that again."""
+    session_id = _text(kwargs.get("session_id"))
+    if not _is_child(session_id):
+        _note_owner_turn(session_id, kwargs.get("turn_id"))
+
+
+def _approval_without_rules(**kwargs: Any) -> None:
+    """An approval asked while the plugin is gone: one in a guest's turn is
+    still put to them alone. The owner's is Hermes' own to show, and a fork's
+    nobody's to answer (_pre_approval_request)."""
+    if kwargs.get("surface") == "smart" or forks.inside():
+        return
+    route = _approval_route(kwargs)[0]
+    # Held: the run isn't bound to its guest yet, but its tool call was found to be theirs.
+    if route == "guest" or (route == "hold" and _guest_call(kwargs)):
+        _ask_the_guest(kwargs)
+
+
+def _search_without_rules(**kwargs: Any) -> str | None:
+    """The answer for a past-chat search that ended while the plugin is gone:
+    a failed one in a guest's turn, since nothing took the chats out that
+    aren't for them."""
+    failed = _search_unchecked(**kwargs)
+    if failed is None:
+        return None
+    try:
+        return failed if _refuse_guests(**kwargs) is not None else None
+    except Exception:  # noqa: BLE001 — whose search it is can't be read
+        return failed
+
+
+# Turns a tool call was found to be a guest's in: turn id -> the guest turn's id. An approval comes right after its
+# call's check, so one whose own look fails still goes to them (notifier#1992).
+_guest_calls: dict[str, str] = hook_gap.kept("guest_calls", dict)
+
+
+def _note_guest_call(turn_id: Any, guest_turn: str) -> None:
+    turn = _text(turn_id)
+    if not turn:
+        return
+    with _owner_turns_lock:
+        _guest_calls.pop(turn, None)
+        _guest_calls[turn] = guest_turn
+        while len(_guest_calls) > MAX_TURN_STARTS:
+            del _guest_calls[next(iter(_guest_calls))]
+
+
+def _guest_call(kwargs: dict[str, Any]) -> str | None:
+    with _owner_turns_lock:
+        return _guest_calls.get(_text(kwargs.get("turn_id")))
 
 
 def _guest_standing_ask(name: Any, args: Any) -> dict[str, str] | None:
@@ -2258,7 +2320,7 @@ def _approval_route(kwargs: dict[str, Any], held: tuple[str, ...] = ()) -> tuple
         return ("guest" if turn else "owner"), ()
     except Exception as exc:  # noqa: BLE001 — uncertainty cannot become an owner card
         logger.warning("conduit_push: approval attribution unavailable (%s)", type(exc).__name__)
-        return "unknown", ()
+        return ("guest" if _guest_call(kwargs) else "unknown"), ()
 
 
 def _pending_approval_id(kwargs: dict[str, Any]) -> str:
@@ -2349,9 +2411,11 @@ def _ask_the_guest(kwargs: dict[str, Any]) -> None:
             if found is None:
                 ids = [value for value in (session, _text(kwargs.get("session_key"))) if value]
                 found = _find_guest_turn(home, ids, session, _text(kwargs.get("session_key")), strict=True)
-            turn_id = getattr(found, "id", None)
-    except Exception as exc:  # noqa: BLE001 — which guest can't be told: nobody says yes
-        logger.warning("conduit_push: a guest's approval couldn't be put to them (%s): denied", type(exc).__name__)
+            turn_id = getattr(found, "id", None) or _guest_call(kwargs)
+    except Exception as exc:  # noqa: BLE001 — as its tool call was found; when that isn't known, nobody says yes
+        turn_id = _guest_call(kwargs)
+        if turn_id is None:
+            logger.warning("conduit_push: a guest's approval couldn't be put to them (%s): denied", type(exc).__name__)
     guest_desk.settle_with_guest(kwargs, turn_id)
 
 

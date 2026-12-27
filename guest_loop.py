@@ -131,6 +131,9 @@ MAX_FILE_WINDOWS = 8
 BATCH_INTERVAL_S = 0.25
 # How long a finished turn waits for its pump to send the close before the ledger is ended without it.
 CLOSE_GRACE_S = 300.0
+# What a guest's message waits behind (``_chat_state``), for the log.
+WAITS_FOR = {"running": "another turn runs in its chat", "lost": "a turn a restart cut off holds its chat",
+             "unread": "its chat's queue can't be read"}
 # How long a guest's message waits for the turn already running in its chat, and how often it looks.
 QUEUE_WAIT_S = 600.0
 QUEUE_POLL_S = 0.5
@@ -1052,7 +1055,7 @@ class GuestLoop:
         before. Two guests' messages never wait on one chat: the second is
         refused ``busy`` as it arrives (``guest_handlers.on_send``)."""
         began = time.monotonic()
-        kind, since, settle_at = "", began, began
+        kind, since, settle_at, said = "", began, began, set()
         while True:
             state = self._chat_state(turn)
             if not state:
@@ -1060,8 +1063,9 @@ class GuestLoop:
             with self._pool.idle():
                 while state:
                     now = time.monotonic()
-                    if not kind:
-                        logger.info("A guest's message waits for the turn running in its chat")
+                    if state not in said:
+                        said.add(state)
+                        logger.info("A guest's message waits: %s", WAITS_FOR.get(state, state))
                     if state != kind:
                         kind, since = state, now
                     if state == "lost" and now >= settle_at:

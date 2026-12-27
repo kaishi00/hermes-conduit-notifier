@@ -47,6 +47,7 @@ def _forget():
     plugin._owner_chat_turns.clear()
     plugin._owner_children.clear()
     plugin._latest_turns.clear()
+    plugin._guest_calls.clear()
 
 
 @pytest.fixture
@@ -246,6 +247,18 @@ def test_a_chat_that_stays_busy_says_so(queued, lane, api, monkeypatch):  # noqa
     settle(made)
     (_, _, _, body), = [s for s in lane.to(device, protocol.FAILED) if s[3]["turn"] == "turn-second"]
     assert body["code"] == "busy" and len(api.streams()) == 1
+
+
+def test_the_log_names_what_a_message_waits_behind(queued, lane, monkeypatch, caplog):  # noqa: F811
+    made, device, bot, chat, _ = queued
+    monkeypatch.setattr(loop_module, "QUEUE_POLL_S", 0.001)
+    states = iter(["running", "running", "lost", "unread", "running", ""])
+    monkeypatch.setattr(made, "_chat_state", lambda turn: next(states, ""))
+    with caplog.at_level("INFO", logger=loop_module.logger.name):
+        _say(made, lane, device, "turn-second", chat)
+        settle(made)
+    said = [record.getMessage() for record in caplog.records if "message waits" in record.getMessage()]
+    assert said == ["A guest's message waits: " + loop_module.WAITS_FOR[state] for state in ("running", "lost", "unread")]
 
 
 def test_a_guests_message_a_restart_cut_off_is_given_up_and_the_next_goes(queued, lane, api, monkeypatch):  # noqa: F811

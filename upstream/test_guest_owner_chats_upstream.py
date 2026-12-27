@@ -60,10 +60,18 @@ def host(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactor
             made.stop()
 
 
-def join(host: Host, name: str, mode: str) -> Guest:
-    # Tools Hermes' own default plugins added since the setup are kept out of rooms by setting up again.
-    host.owner("POST", f"rooms/setup?conduit_profile={host.bot}", {"ceiling": ["terminal", "web"]})
-    return host.join(name, mode)
+def join(host: Host, name: str, mode: str, ceiling: tuple = ("terminal", "web")) -> Guest:
+    """Hermes is still putting in its own default plugins for a while after a start. Tools they added since the setup
+    are kept out of rooms by setting up again, and more can come before the invite does."""
+    deadline = time.monotonic() + 90
+    while True:
+        host.owner("POST", f"rooms/setup?conduit_profile={host.bot}", {"ceiling": list(ceiling)})
+        try:
+            return host.join(name, mode)
+        except AssertionError as exc:
+            if "bot_not_ready" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(1)
 
 
 def owners(host: Host, *texts: str, chat: str = "") -> tuple[str, list[str]]:
@@ -343,6 +351,25 @@ def test_a_background_jobs_result_has_the_rules_of_whoever_started_it(
                     before, before), "the job ended before the other message ran"
     # The owner's next message is theirs again.
     assert "isn't one of the tools" not in owners(host, OWNERS_TOOL, chat=chat)[1][0]
+
+
+def test_a_helpers_result_is_the_owners_whoever_wrote_since(host: Host, mei: Guest, chat: str) -> None:
+    """Were Hermes to answer delegate_task in another shape, its helpers' results couldn't be told from a guest's and
+    would lose the owner's tools (guest_admissions._starter); the job above holds terminal's shape."""
+    before = rows(host, "SELECT COALESCE(MAX(id), 0) FROM messages")[0][0]
+    # Escaped, so only the helper and the turn its result starts read the call in it.
+    goal = "HOL\\u0044 helper CALL skills_list {} EN\\u0044"
+    owners(host, 'CALL delegate_task {"tasks": [{"goal": "' + goal + '"}]} END', chat=chat)
+    gate = _held("helper")
+    assert mei.end(mei.send("And in the meantime", chat))["kind"] == "guest.done", host.log()
+    gate.set()
+    deadline = time.monotonic() + 60
+    while not (after := [row[0] for row in rows(
+            host, "SELECT content FROM messages WHERE id > ? AND session_id = ? AND role = 'tool' "
+                  "AND tool_name = 'skills_list'", before, chat)]):
+        assert time.monotonic() < deadline, (host.queue()[-3:], host.log())
+        time.sleep(0.5)
+    assert "one of the tools the person who shared this bot" not in after[0], after
 
 
 def send_file(mei: Guest, chat: str, name: str, data: bytes, text: str) -> str:
