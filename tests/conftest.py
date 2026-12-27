@@ -61,8 +61,32 @@ def _stray(path):
         os.path.commonpath((path, root)) == root for root in _private)
 
 
+# Where each event has its paths, and the open folder a relative one starts from.
+_reaches = {"open": ((0, None),), "sqlite3.connect": ((0, None),), "os.truncate": ((0, None),),
+            "os.mkdir": ((0, 2),), "os.remove": ((0, 1),), "os.rmdir": ((0, 1),), "os.rename": ((0, 2), (1, 3))}
+
+
+def _reached(event, args):
+    for at, folder in _reaches[event]:
+        path = args[at]
+        if not isinstance(path, (str, bytes, os.PathLike)) or os.path.isabs(path):
+            yield path
+            continue
+        path = os.fsdecode(path)
+        if folder is not None and args[folder] >= 0:
+            try:
+                path = os.path.join(os.readlink(f"/proc/self/fd/{args[folder]}"), path)
+            except OSError:
+                continue
+        elif event == "open" and path == GUEST_FILES and not os.path.lexists(path):
+            # Not from here: shutil.rmtree opens a folder from its parent, which this event leaves out.
+            # Refused, pytest could never clear its old runs away.
+            continue
+        yield path
+
+
 def _keep_out(event, args):
-    if event in ("open", "sqlite3.connect", "os.mkdir", "os.remove", "os.rename") and any(map(_stray, args[:2])):
+    if event in _reaches and any(map(_stray, _reached(event, args))):
         _strays.append(event)
         raise PermissionError("a test reached for guest files outside its own folder")
 
