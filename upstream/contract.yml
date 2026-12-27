@@ -1836,6 +1836,7 @@ routes:
   - POST /sessions/last-visible
   - POST /sessions/latest-preview
   - GET /sessions/live-work
+  - POST /sessions/replaced
   - GET /sessions/reply-speeds
   - POST /sessions/takeover
   - GET /sessions/usage

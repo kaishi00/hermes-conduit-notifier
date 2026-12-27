@@ -112,6 +112,9 @@ ROUTE_CAPABILITIES = (
     # GET/POST /chats/sync: composer drafts and starred chats synced across
     # every device signed in to this profile (chat_sync_store).
     "chat-sync",
+    # POST /sessions/replaced: /new made a chat in place of another, so Hermes'
+    # on_session_reset hook runs for the two (hermes-conduit issue 5498).
+    "new-chat-reset",
     # GET /directory/holds, POST /directory/holds/remove and /visibility,
     # GET/POST /directory/policy: the bot directory's Holds list and its
     # category policy table, and the work_directory tool.

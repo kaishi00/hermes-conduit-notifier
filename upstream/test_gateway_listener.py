@@ -1155,3 +1155,38 @@ def test_pulse_opens_a_desktop_hosted_chat_with_no_gateway_receipt(listener):
         time.sleep(0.5)
         keys, roles = stored()
     assert keys, "the chat has no gateway receipt after Pulse opened it"
+
+
+def test_new_tells_hermes_plugins_and_leaves_the_old_chat_open(listener):
+    """/new in Conduit runs Hermes' on_session_reset with both chats (hermes-conduit issue 5498), while the
+    chat left behind stays open, also with a second device on it (Hermes' own closing call does neither)."""
+    log = listener.home / "boundary-hooks.log"
+
+    def told(old: str) -> List[Dict[str, Any]]:
+        lines = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return [row for row in lines if old in (row["session_id"], row["old_session_id"])]
+
+    async def script(sock: ConduitSocket) -> None:
+        old = (await sock.result("session.create", _create()))["session_id"]
+        await sock.result("prompt.submit", _submit(old, "first"))
+        await sock.event(old, "message.complete")
+        new = (await sock.result("session.create", _create()))["session_id"]
+
+        async def second_device(other: ConduitSocket) -> None:
+            await other.result("session.resume", _resume(old, omit_messages=True))
+            assert told(old) == []
+            status, answer = await asyncio.to_thread(
+                listener.plugin_call, "sessions/replaced", {"old_session_id": old, "new_session_id": new})
+            assert (status, answer) == (200, {"ok": True, "told": True})
+
+        await listener._run(second_device)
+        assert told(old) == [{"hook": "on_session_reset", "session_id": new, "old_session_id": old,
+                              "new_session_id": new, "reason": "new_session", "platform": "local"}]
+        with contextlib.closing(sqlite3.connect(listener.home / "state.db")) as db:
+            assert db.execute("SELECT ended_at FROM sessions WHERE id = ?", (old,)).fetchone() == (None,)
+        # Chats that aren't both open here tell nobody.
+        status, answer = await asyncio.to_thread(
+            listener.plugin_call, "sessions/replaced", {"old_session_id": "gone", "new_session_id": new})
+        assert (status, answer) == (200, {"ok": True, "told": False})
+
+    listener.run(script)
