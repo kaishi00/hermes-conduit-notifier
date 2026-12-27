@@ -36,6 +36,19 @@ def pending(store,w):
         return bool(a and a['state']=='blocked' and rt.current(con,a) and a['turn']==w.turn_at)
 
 
+def report_key(w):
+    """Identify a saved report without matching words supplied by the worker. Pinning can change updated_at."""
+    return 'report-'+rt.token(w.ref,w.created_at,w.reopened_at,w.session_id,w.coordinator,w.turn_at,w.last_result)+'-'
+
+
+def delivery_unconfirmed(store,w):
+    # A busy Bot Chat leaves the line pending. A terminal 'refused' can also mean a submit timed out:
+    # say only that delivery wasn't confirmed. Never replay on the strength of this presentation hint.
+    rows=store._read("SELECT outcome FROM outbox WHERE id GLOB ? AND ref=? AND kind='line' AND target=? LIMIT 2",
+                     (report_key(w)+'*',w.ref,w.coordinator))
+    return len(rows)==1 and rows[0]['outcome']=='refused'
+
+
 def close(store,w):
     """An explicit administrative close fences a blocked assignment; it isn't a successful result."""
     with store._db() as con:
