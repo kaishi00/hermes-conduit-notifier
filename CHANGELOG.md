@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.353.1 (2026-12-27)
+
+### Fixes
+
+- A bot that handed out the same task twice at the same moment no longer runs it in two workstreams: the second
+  start is told which workstream already has it.
+
 ## 0.353.0 (2026-12-27)
 
 ### New and improved
