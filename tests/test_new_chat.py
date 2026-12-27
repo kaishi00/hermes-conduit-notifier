@@ -93,7 +93,7 @@ def test_plugins_that_never_return_hold_neither_the_answer_nor_a_restart(monkeyp
 
     def hang(name, **kwargs):
         threads.append(threading.current_thread())
-        done.wait(5)
+        done.wait(60)
     monkeypatch.setattr(api.voice_calls, "_fire_voice_hook", hang)
     body = {"old_session_id": "a", "new_session_id": "b"}
     try:
@@ -106,16 +106,6 @@ def test_plugins_that_never_return_hold_neither_the_answer_nor_a_restart(monkeyp
     assert client.post(PATH, json=body).json()["told"] is True  # their places are free again
 
 
-def test_a_stored_id_that_cant_be_read_falls_back_to_the_one_sent(monkeypatch, client, fired):
-    def fail(session_id):
-        raise RuntimeError("the gateway keeps its agents another way")
-    bot = object()
-    _authority(monkeypatch, {"old": bot, "new": bot})
-    monkeypatch.setattr(api.core, "_authority_agent", fail)
-    assert client.post(PATH, json={"old_session_id": "old", "new_session_id": "new"}).json()["told"] is True
-    assert fired == _expected("old", "new", "local")
-
-
 def test_a_failing_hook_doesnt_fail_the_new_chat(monkeypatch, client, fired):
     def fail(name, **kwargs):
         raise RuntimeError("a plugin broke")
@@ -125,12 +115,30 @@ def test_a_failing_hook_doesnt_fail_the_new_chat(monkeypatch, client, fired):
     assert (answer.status_code, answer.json()) == (200, {"ok": True, "told": False})
 
 
-def test_chats_that_cant_be_looked_up_dont_fail_the_new_chat(monkeypatch, client, fired):
-    def fail(authority):
-        raise RuntimeError("no profile scope")
+@pytest.mark.parametrize("lookup", ["_authority_scope", "_authority_agent"])
+def test_chats_that_cant_be_looked_up_tell_nobody_and_dont_fail_the_new_chat(monkeypatch, client, fired, lookup):
+    def fail(asked):
+        raise RuntimeError("the gateway keeps its chats another way")
     bot = object()
     _authority(monkeypatch, {"old": bot, "new": bot})
-    monkeypatch.setattr(api.core, "_authority_scope", fail)
+    monkeypatch.setattr(api.core, lookup, fail)
     answer = client.post(PATH, json={"old_session_id": "old", "new_session_id": "new"})
     assert (answer.status_code, answer.json()) == (200, {"ok": True, "told": False})
     assert fired == []
+
+
+def test_a_host_out_of_threads_doesnt_fail_the_new_chat(monkeypatch, client, fired):
+    slots = threading.BoundedSemaphore(1)
+
+    class NoThread:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    _tui(monkeypatch, {"a": {}, "b": {}})
+    monkeypatch.setattr(api.new_chat, "_hook_slots", slots)
+    monkeypatch.setattr(api.new_chat, "threading", types.SimpleNamespace(Thread=NoThread))
+    answer = client.post(PATH, json={"old_session_id": "a", "new_session_id": "b"})
+    assert (answer.status_code, answer.json()) == (200, {"ok": True, "told": False})
+    assert slots.acquire(blocking=False)  # its place is free again

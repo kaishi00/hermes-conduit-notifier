@@ -52,15 +52,11 @@ def _ids(body: Any) -> Tuple[str, str]:
 def _authority_stored_id(authority: Any, session_id: str) -> str:
     """The id the chat's rows are under now (a compaction can move them),
     which is the one Hermes' tools and hooks are given."""
-    try:
-        find = getattr(sys.modules.get("gateway.session_viewer_close"), "_physical_target", None)
-        if callable(find):
-            return str(find(authority, session_id) or session_id)
-        found = core._authority_agent(session_id)
-        return str(getattr(found[1], "session_id", None) or session_id) if found else session_id
-    except Exception:  # noqa: BLE001 — the id Conduit sent is right for all but a compacted chat
-        core.logger.warning("conduit_push: couldn't look up the stored id of chat %s", session_id, exc_info=True)
-        return session_id
+    find = getattr(sys.modules.get("gateway.session_viewer_close"), "_physical_target", None)
+    if callable(find):
+        return str(find(authority, session_id) or session_id)
+    found = core._authority_agent(session_id)
+    return str(getattr(found[1], "session_id", None) or session_id) if found else session_id
 
 
 def _on_authority(old: str, new: str) -> Optional[Tuple[Any, str, str, str]]:
@@ -93,7 +89,8 @@ def new_chat_hook(body: Any) -> Optional[Callable[[], None]]:
     find = _on_authority if core._gateway_runner() is not None else _on_dashboard
     try:
         found = find(old, new)
-    except Exception:  # noqa: BLE001 — best effort: Hermes keeping its chats another way mustn't fail each /new
+    except Exception:  # noqa: BLE001 — best effort: Hermes keeping its chats another way mustn't fail each /new,
+        # and a guessed id could hand a plugin the wrong transcript
         core.logger.warning("conduit_push: couldn't look up the chats /new swapped", exc_info=True)
         return None
     if found is None:
@@ -111,7 +108,7 @@ def new_chat_hook(body: Any) -> Optional[Callable[[], None]]:
 def _start_hook(hook: Callable[[], None]) -> Optional["Future[None]"]:
     """Runs the hook on a daemon thread, not an executor's: that one is joined
     at exit, so a plugin that never returns would hold up a restart. None when
-    MAX_HOOKS are still running."""
+    MAX_HOOKS are still running, or the host has no thread to give."""
     if not _hook_slots.acquire(blocking=False):
         return None
     done: "Future[None]" = Future()
@@ -129,9 +126,9 @@ def _start_hook(hook: Callable[[], None]) -> Optional["Future[None]"]:
 
     try:
         threading.Thread(target=run, daemon=True, name="conduit-new-chat-hook").start()
-    except BaseException:
+    except RuntimeError:  # The host is out of threads.
         _hook_slots.release()
-        raise
+        return None
     return done
 
 
@@ -151,7 +148,7 @@ async def post_session_replaced(request: Request, response: Response, profile: O
             return {"ok": True, "told": False}
         running = _start_hook(hook)
         if running is None:
-            core.logger.warning("conduit_push: %d on_session_reset hooks are still running; this /new goes untold", MAX_HOOKS)
+            core.logger.warning("conduit_push: no room to run on_session_reset (%d at once); this /new goes untold", MAX_HOOKS)
             return {"ok": True, "told": False}
         try:
             await asyncio.wait_for(asyncio.wrap_future(running), HOOK_WAIT_S)
