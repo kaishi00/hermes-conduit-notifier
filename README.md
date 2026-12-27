@@ -6488,11 +6488,12 @@ keeps it.
   ...}`, capability `pulse_acted_chat`), and Pulse's check after Do it
   reads it there, in the bot's profile.
 - **Do it past a poor chat** (plugin 0.228+). A card from a messaging
-  platform's chat (iMessage, Telegram and the like) or a chat quiet for
-  three days carries `do_it_elsewhere` (`"gateway"` or `"idle"`) in the
-  feed, and Conduit's Do it opens a new chat, or Settings > Pulse's bot,
-  with a line naming the source chat; a long press still picks the card's
-  own chat. `POST /pulse/acted` takes `"new_chat": true` for a new chat,
+  platform's chat (iMessage, Telegram and the like), a chat quiet for
+  three days or a scheduled job's run carries `do_it_elsewhere`
+  (`"gateway"`, `"idle"` or `"cron"`) in the feed, and Conduit's Do it
+  opens a new chat, or Settings > Pulse's bot, with a line naming the
+  source chat; a long press still picks the card's own chat, except a
+  job's run, where Hermes refuses messages. `POST /pulse/acted` takes `"new_chat": true` for a new chat,
   and a named `chat` for a card from a chat too; Pulse's check reads that
   chat, and the source chat with the rest (capability
   `pulse_do_it_elsewhere`).
@@ -6500,9 +6501,10 @@ keeps it.
   it done (Pulse's check read it done), cards of the same kind carry
   `do_it_like` in the feed for 60 days: `{"route": "bot", "profile": ...}`
   for the bot whose Bot Chat Do it used, `"new"` for a new chat or `"own"`
-  for the card's own chat. Conduit's Do it goes there first, saying "like
+  for the card's own chat (never on a card from a scheduled job's run).
+  Conduit's Do it goes there first, saying "like
   last time"; Settings > Pulse's choice applies when there's none, and a
-  long press still lists every place.
+  long press still lists every place Do it can go.
 - **Cards as picks** (plugin 0.150+). Every report, look ahead and
   follow-up card is a checked pick: a headline, at most one more sentence,
   a shape with its facts (`date`, `due`, `runs`, `promise`, `status`,

@@ -1637,6 +1637,27 @@ def test_feed_says_when_do_it_goes_past_a_cards_chat(live):
     assert "do_it_elsewhere" not in entries[pulses]
 
 
+def test_do_it_never_goes_to_a_scheduled_jobs_run(live):
+    """hermes-conduit issue 5522: Hermes refuses a message to a job's run
+    (cron_session_read_only), so Do it goes past it, however recent, and a
+    kind last done in a card's own chat isn't sent back to one."""
+    now = time.time()
+    live.db.session(sid="job", title="Morning check", pinned=0, source="cron", started=now - 60)
+    live.db.session(sid="oldjob", title="Morning check", pinned=0, source="cron", started=now - 10 * 86400)
+    live.db.session(sid="trip", title="Trip", pinned=0, started=now - 60)
+    done = found_card(live, chat_id="trip", news="Book the flights", topic="follow-up")
+    live.store.act_on_card(done, now=now - 3600, check_at=now)
+    live.store.decide_act(done, acted_at=live.store.act(done)["acted_at"], check_at=None, checks=1,
+                          outcome="done", why="")
+    ids = {chat: found_card(live, chat_id=chat, news=f"{chat}: renew the domain", topic="follow-up")
+           for chat in ("job", "oldjob", "trip")}
+    entries = {card["id"]: card for card in control.feed(live.store, live.home)["cards"]}
+    assert {chat: entries[card].get("do_it_elsewhere") for chat, card in ids.items()} == {
+        "job": "cron", "oldjob": "cron", "trip": None}
+    assert {chat: entries[card].get("do_it_like") for chat, card in ids.items()} == {
+        "job": None, "oldjob": None, "trip": {"route": "own", "profile": ""}}
+
+
 def test_feed_offers_where_do_it_last_got_a_kind_done(live):
     """The lecture's "do it the user's way": a kind Do it got done lately
     carries that route, for the app to offer first."""
