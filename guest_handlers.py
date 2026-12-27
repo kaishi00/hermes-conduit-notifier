@@ -634,6 +634,10 @@ def on_stop(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, code)
     if turn.state not in _LIVE:
         return guest_protocol.reply_body(request["req"], {"state": turn.state})
+    try:
+        loop.phone.end_turn(turn.id)
+    except sqlite3.Error as exc:
+        logger.warning("A stopped turn's ask of the guest's phone not ended yet (%s)", type(exc).__name__)
     if not loop.stop_turn(turn.id) and turn.run_id:
         # Not a turn this process runs (a restart's orphan, ended lost on the next pass): stop its run anyway.
         try:

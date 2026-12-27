@@ -484,6 +484,11 @@ class GuestLoop:
             except Exception as exc:  # noqa: BLE001 - what's due stays due for the next look
                 room_rules.warn_often("guest reminders", "Guests' reminders unreadable (%s): they wait",
                                       getattr(exc, "code", type(exc).__name__), exc_info=False)
+            try:
+                self.phone.sweep()
+            except Exception as exc:  # noqa: BLE001 - the next look tries again
+                room_rules.warn_often("guest phone", "What a guest's phone answered not cleared yet (%s)",
+                                      type(exc).__name__, exc_info=False)
 
     def _run(self, stop: threading.Event) -> None:
         backoff = 0

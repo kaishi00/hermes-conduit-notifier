@@ -147,22 +147,41 @@ class Store:
         """A new ask's id, and until when it may be answered."""
         ask, until = secrets.token_hex(16), int(self.clock()) + WAIT_S
         with self._write() as connection:
-            connection.execute("INSERT INTO asks VALUES (?,?,?,?,?,?,NULL)",
-                               (ask, sender.turn, sender.guest, sender.device, kind, until))
+            # Only while the turn's row stands: a Stop, a revoke or a removal takes it.
+            made = connection.execute("INSERT INTO asks SELECT ?,turn,guest,device,?,?,NULL FROM turns WHERE turn=?",
+                                      (ask, kind, until, sender.turn)).rowcount
+        if made != 1:
+            raise PhoneError("over")
         return ask, until
+
+    def end_turn(self, turn: str) -> None:
+        """A turn was stopped: nothing more is asked or taken for it, whatever Hermes says of its run."""
+        if self.path.exists():
+            with self._write() as connection:
+                connection.execute("DELETE FROM asks WHERE turn=?", (turn,))
+                connection.execute("DELETE FROM turns WHERE turn=?", (turn,))
+
+    def sweep(self) -> None:
+        """Deletes an ask whose time is long up: a tool that died waiting never closed it."""
+        with self._read() as connection:
+            left = connection is not None and connection.execute(
+                "SELECT 1 FROM asks WHERE until<? LIMIT 1", (int(self.clock()) - LEFT_S,)).fetchone()
+        if left:
+            with self._write():
+                pass
 
     def asked(self, ask: str, guest: str, device: str) -> Optional[tuple[str, str]]:
         """The turn and kind of an ask this very device still owes an answer."""
         with self._read() as connection:
             return None if connection is None else connection.execute(
-                "SELECT turn, kind FROM asks WHERE id=? AND guest=? AND device=? AND answer IS NULL AND until>=?",
+                "SELECT turn, kind FROM asks WHERE id=? AND guest=? AND device=? AND answer IS NULL AND until>?",
                 (ask, guest, device, int(self.clock()))).fetchone()
 
     def answer(self, ask: str, guest: str, device: str, answer: dict) -> bool:
         """Keeps the first answer, from the device that was asked, in time. False for any other."""
         with self._write() as connection:
             return connection.execute(
-                "UPDATE asks SET answer=? WHERE id=? AND guest=? AND device=? AND answer IS NULL AND until>=?",
+                "UPDATE asks SET answer=? WHERE id=? AND guest=? AND device=? AND answer IS NULL AND until>?",
                 (json.dumps(answer, ensure_ascii=False), ask, guest, device, int(self.clock()))).rowcount == 1
 
     def answered(self, ask: str) -> Optional[dict]:

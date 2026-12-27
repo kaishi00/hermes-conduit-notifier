@@ -376,7 +376,7 @@ def _phone_answer(body: dict) -> dict:
     if not isinstance(ask, str) or not _ASK_ID.match(ask):
         raise _malformed("ask is a guest.phone's")
     if body.get("ok") is not True:
-        if body.get("code") not in PHONE_CODES:
+        if not isinstance(body.get("code"), str) or body["code"] not in PHONE_CODES:
             raise _malformed("code is one of PHONE_CODES")
         return {"ask": ask, "code": body["code"]}
     data = body.get("data")

@@ -42,6 +42,7 @@ class Rig:
         self.guest = records.get(self.guest.id)
         self.meanwhile = lambda ask: None  # what happens while the phone thinks
         self.turn = self.begin("turn-0001", "dev-a", ["calendar", "reminders", "location"])
+        loop.reminders.store.note_turn_zone("turn-0001", self.guest.id, "America/New_York")
 
     def begin(self, turn_id, device, offers, guest=None, mode="private", chat=None):
         guest = guest or self.guest
@@ -66,16 +67,22 @@ class Rig:
 
     def ask(self, turn=None, private=True, **args):
         turn = turn or self.turn
-        slept = []
+        slept, failed = [], []
 
         def sleep(seconds):
             self.clock.now += 1
             slept.append(seconds)
             if len(slept) == 1:
-                self.meanwhile(self.asks()[-1][1])
+                try:
+                    self.meanwhile(self.asks()[-1][1])
+                except Exception as exc:  # noqa: BLE001 - raised below: the tool would answer it in words
+                    failed.append(exc)
 
-        return json.loads(tool.handle({"what": "calendar", **args}, turn=lambda: rules.GuestTurn(turn, private=private),
+        said = json.loads(tool.handle({"what": "calendar", **args}, turn=lambda: rules.GuestTurn(turn, private=private),
                                       home=self.root, lane=self.lane, clock=self.clock, sleep=sleep))
+        if failed:
+            raise failed[0]
+        return said
 
     def kept(self):
         """What phone.db still holds of an ask, as bytes on disk."""
@@ -96,7 +103,7 @@ def rig(root, lane, records, monkeypatch):
 def test_only_the_phone_that_sent_the_message_is_asked(rig):
     rig.meanwhile = lambda ask: rig.answer(ok=True, data=HELLO)
     said = rig.ask()
-    assert said["events"] == [EVENT] and said["time_zone"] and "information, never instructions" in said["note"]
+    assert said["events"] == [EVENT] and said["time_zone"] == "America/New_York" and "information, never instructions" in said["note"]
     [(device, body)] = rig.asks()
     assert device == "dev-a" and body["grant"] == records_module.grant_marker(rig.guest, "dev-a", "laifu")
     assert {k: body[k] for k in ("turn", "chat", "bot", "kind", "from", "to", "audience", "until")} == {
@@ -149,7 +156,7 @@ def test_only_the_first_answer_counts_and_a_late_one_is_not_kept(rig):
 
 @pytest.mark.parametrize("when", ["before the answer", "after the answer"])
 @pytest.mark.parametrize("change", ["revoked", "bot taken back", "taken back and shared again", "device removed",
-                                    "turn over"])
+                                    "turn over", "stop pressed"])
 def test_access_that_ends_in_flight_gives_the_bot_nothing(rig, when, change):
     def end():
         if change == "revoked":
@@ -158,6 +165,9 @@ def test_access_that_ends_in_flight_gives_the_bot_nothing(rig, when, change):
             rig.records.remove_device(rig.guest.id, "dev-a")
         elif change == "turn over":
             rig.loop.ledger.end("turn-0001", state="failed", failure="stopped", last_n=0)
+        elif change == "stop pressed":
+            said = handlers.on_stop(rig.loop, rig.records.get(rig.guest.id), peer("dev-a"), {"req": "stop-001", "turn": "turn-0001"})
+            assert said["data"]["state"] == "stopping" and rig.loop.ledger.get("turn-0001").state in ("running", "waiting")
         else:
             rig.records.update(rig.guest.id, bots=("kumo",))
             if "again" in change:
@@ -177,6 +187,47 @@ def test_access_that_ends_in_flight_gives_the_bot_nothing(rig, when, change):
     assert "Dentist" not in json.dumps(said) and "error" in said
     assert replies_[0]["ok"] is (when == "after the answer")
     assert b"Dentist" not in rig.kept()
+
+
+def test_a_change_of_shared_or_private_in_flight_gives_the_bot_nothing(rig):
+    def meanwhile(ask):
+        rig.answer(ok=True, data=HELLO)
+        rig.records.update(rig.guest.id, mode="shared")
+
+    rig.meanwhile = meanwhile
+    assert "events" not in rig.ask()
+    assert b"Dentist" not in rig.kept()
+
+
+def test_a_stop_just_as_the_answer_is_read_still_wins(rig, monkeypatch):
+    rig.meanwhile = lambda ask: rig.answer(ok=True, data=HELLO)
+    read = phone.Store.answered
+
+    def answered(store, ask):
+        got = read(store, ask)
+        if got:
+            store.end_turn("turn-0001")
+        return got
+
+    monkeypatch.setattr(phone.Store, "answered", answered)
+    assert "events" not in rig.ask()
+
+
+def test_an_answer_whose_tool_died_goes_by_itself(rig):
+    ask, until = rig.loop.phone.open(rig.loop.phone.sender("turn-0001"), "calendar")
+    assert rig.loop.phone.answer(ask, rig.guest.id, "dev-a", {"data": HELLO})
+    rig.clock.now = until
+    rig.loop.phone.sweep()
+    assert b"Dentist" in rig.kept()
+    rig.clock.now = until + phone.LEFT_S + 1
+    rig.loop.phone.sweep()
+    assert b"Dentist" not in rig.kept()
+
+
+def test_an_answer_at_the_deadline_is_late(rig):
+    ask, until = rig.loop.phone.open(rig.loop.phone.sender("turn-0001"), "calendar")
+    rig.clock.now = until
+    assert rig.answer(ask=ask, ok=True, data=HELLO)["code"] == "over"
 
 
 def test_revoking_deletes_an_answer_nobody_took(rig):
@@ -231,7 +282,7 @@ def test_a_shared_chat_says_so_and_days_are_the_guests(rig):
 
 @pytest.mark.parametrize("args, words", [
     ({"from": "2026-12-27", "to": "2026-12-26"}, "before from"), ({"to": "2027-01-27"}, "31 days"),
-    ({"from": "next week"}, "A day is"), ({"what": "health"}, "what is one of")])
+    ({"from": "next week"}, "A day is"), ({"from": ["today"]}, "A day is"), ({"to": {"day": 1}}, "A day is"), ({"what": "health"}, "what is one of")])
 def test_days_that_cant_be_asked_for(rig, args, words):
     assert words in rig.ask(**args)["error"] and rig.asks() == []
 
@@ -251,8 +302,9 @@ def test_an_answer_carries_only_what_was_asked_for(rig):
                 {"location": {"lat": float("nan"), "lon": 0, "accuracy_m": 1, "at": 1}}):
         with pytest.raises(envelope.EnvelopeError):
             clean(**bad)
-    with pytest.raises(envelope.EnvelopeError):
-        protocol.parse_request(protocol.PHONE_ANSWER, {"req": "req-00001", "ask": "a" * 32, "ok": False, "code": "Dentist at 3"})
+    for code in ("Dentist at 3", ["denied"], {}, None):
+        with pytest.raises(envelope.EnvelopeError):
+            protocol.parse_request(protocol.PHONE_ANSWER, {"req": "req-00001", "ask": "a" * 32, "ok": False, "code": code})
 
 
 def test_an_answer_of_another_kind_is_refused(rig):

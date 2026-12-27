@@ -27,8 +27,9 @@ DAYS = {"today": 0, "tomorrow": 1}
 NAMES = {"calendar": "Calendar", "reminders": "Reminders", "location": "Location"}
 
 DESCRIPTION = (
-    "Look at the calendar, the Apple reminders or the location of the guest you're talking to, someone the owner "
-    "shared you with, on the phone they're writing from. Only when what they ask needs it, and only the days it "
+    # The first sentence is all Tool Search's list shows, cut at 80 characters.
+    "Read a guest's calendar, Apple reminders or location from their own phone. For the guest you're talking to, "
+    "someone the owner shared you with, on the phone they're writing from. Only when what they ask needs it, and only the days it "
     "needs. They decide on their phone what you may read and may have to allow it first, so this can take a minute. "
     "It only reads: it can't add or change anything. Never use another tool for a guest's calendar or location. "
     "Reminders they asked you for are conduit_reminders, not this. Don't save what it returns to memory unless they ask."
@@ -115,11 +116,18 @@ def handle(args: Any, *, turn: Callable[[], Any], home: Any = None, lane: Any = 
         store, ledger = guest_phone.Store(root, clock=clock), guest_ledger.Ledger(root)
         sender = store.sender(found.turn.id)
 
-        def still() -> bool:
-            return guest_phone.live(guest_rules.guest_record(home, found.guest_id), ledger.get(found.turn.id), sender)
-
         if sender is None:
             return _say(error=NO_APP)
+
+        def granted() -> str:
+            return guest_records.grant_marker(guest_rules.guest_record(home, found.guest_id), sender.device, sender.profile)
+
+        def still() -> bool:
+            # The turn's row is read anew: a Stop takes it before Hermes has ended the run.
+            return (guest_phone.live(guest_rules.guest_record(home, found.guest_id), ledger.get(found.turn.id),
+                                     store.sender(found.turn.id)) and granted() == grant)
+
+        grant = granted() if guest_rules.guest_record(home, found.guest_id) else ""
         if not still():
             return _say(error=UNSURE)
         zone = guest_reminders.Store(root, clock=clock).zone_for(found.guest_id, found.turn.id) \
@@ -132,9 +140,7 @@ def handle(args: Any, *, turn: Callable[[], Any], home: Any = None, lane: Any = 
         except ValueError as exc:
             return _say(error=str(exc), **here)
         data = guest_phone.ask(store, lane or guest_lane.GuestLane(root), sender, kind=kind, first=first, last=last,
-                               grant=guest_records.grant_marker(guest_rules.guest_record(home, found.guest_id),
-                                                                sender.device, sender.profile),
-                               audience="private" if found.private else "shared", still=still, sleep=sleep)
+                               grant=grant, audience="private" if found.private else "shared", still=still, sleep=sleep)
         return _say(**data, note=NOTE, **here)
     except guest_phone.PhoneError as exc:
         return _say(error=_ERRORS.get(exc.code, _ERRORS["failed"]).format(name=NAMES[kind]))
@@ -160,7 +166,7 @@ def _days(kind: str, args: dict, today: date) -> tuple[Optional[str], Optional[s
 
 
 def _day(value: Any, today: date) -> date:
-    if value in DAYS:
+    if isinstance(value, str) and value in DAYS:
         return today + timedelta(days=DAYS[value])
     try:
         return date.fromisoformat(value)
