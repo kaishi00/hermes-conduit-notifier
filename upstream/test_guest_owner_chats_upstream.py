@@ -60,10 +60,18 @@ def host(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactor
             made.stop()
 
 
-def join(host: Host, name: str, mode: str) -> Guest:
-    # Tools Hermes' own default plugins added since the setup are kept out of rooms by setting up again.
-    host.owner("POST", f"rooms/setup?conduit_profile={host.bot}", {"ceiling": ["terminal", "web"]})
-    return host.join(name, mode)
+def join(host: Host, name: str, mode: str, ceiling: tuple = ("terminal", "web")) -> Guest:
+    """Hermes is still putting in its own default plugins for a while after a start. Tools they added since the setup
+    are kept out of rooms by setting up again, and more can come before the invite does."""
+    deadline = time.monotonic() + 90
+    while True:
+        host.owner("POST", f"rooms/setup?conduit_profile={host.bot}", {"ceiling": list(ceiling)})
+        try:
+            return host.join(name, mode)
+        except AssertionError as exc:
+            if "bot_not_ready" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(1)
 
 
 def owners(host: Host, *texts: str, chat: str = "") -> tuple[str, list[str]]:

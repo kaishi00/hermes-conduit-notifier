@@ -106,6 +106,25 @@ def test_what_a_guests_turn_needs_is_asked_while_the_plugin_is_gone(hermes):
     assert hermes.invoke_hook("pre_tool_call", tool_name="a") == [{"action": "block", "message": "gone"}]
 
 
+@pytest.mark.parametrize("order", ["first", "last"])
+def test_what_a_search_leaves_out_stays_out_with_another_plugin_that_answers(hermes, order):
+    def search(**kwargs):
+        return "failed" if kwargs["tool_name"] == "session_search" else None
+    _load(hermes, lambda **kwargs: None, unchecked=search, gone={"transform_tool_result": search})()
+    own, other = gap.held(lambda **kwargs: "filtered"), lambda **kwargs: "as it was"
+    hermes._hooks["transform_tool_result"] = [other, own] if order == "first" else [own, other]
+    assert hermes.invoke_hook("transform_tool_result", tool_name="session_search")[0] == "filtered"
+    # Any other result keeps the order the plugins are in.
+    assert hermes.invoke_hook("transform_tool_result", tool_name="x")[0] == ("as it was" if order == "first" else "filtered")
+    # Nothing to take out: the other plugin's say.
+    hermes._hooks["transform_tool_result"] = [other, gap.held(lambda **kwargs: None)]
+    assert hermes.invoke_hook("transform_tool_result", tool_name="session_search") == ["as it was"]
+    # And with this plugin gone.
+    hermes._hooks["transform_tool_result"] = [other]
+    assert hermes.invoke_hook("transform_tool_result", tool_name="session_search")[0] == "failed"
+    assert hermes.invoke_hook("transform_tool_result", tool_name="x") == ["as it was"]
+
+
 def test_a_late_rule_that_fails_blocks(hermes):
     def broken(**kwargs):
         raise OSError("store")
@@ -230,7 +249,7 @@ def test_a_search_whose_check_hermes_didnt_wait_for_isnt_let_through(hermes, mon
 
 
 def test_a_checked_result_is_left_as_hermes_has_it(hermes):
-    _load(hermes, lambda **kwargs: None)()
+    _load(hermes, lambda **kwargs: None, unchecked=lambda **kwargs: None)()  # any but a past-chat search
     hermes._hooks["transform_tool_result"] = [lambda **kwargs: "another plugin's", gap.held(lambda **kwargs: "filtered")]
     assert hermes.invoke_hook("transform_tool_result") == ["another plugin's", "filtered"]
 
@@ -283,6 +302,26 @@ def test_with_the_plugin_gone_the_owners_turn_is_read_about_once(home, asked, mo
     plugin._start_without_rules(session_id=CHAT, turn_id="t-2")
     assert [plugin._refuse_guests(tool_name=tool, **ask) for tool in ("terminal", "skills_list", "terminal")] == [None] * 3
     assert reads == ["sender"]
+
+
+def test_with_the_plugin_gone_a_private_guests_chat_still_teaches_the_bot_nothing(home, asked, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(plugin, "_guest_sandbox", lambda kwargs, **_: plugin.guest_rules.PRIVATE_CHAT)
+    plugin._note_sender("t-o", ("owner", ""))
+    ask = dict(session_id=CHAT, turn_id="t-o", args={}, task_id="", tool_call_id="c")
+    assert _blocked(plugin._refuse_guests(tool_name="memory", **ask))
+    assert plugin._refuse_guests(tool_name="terminal", **ask) is None
+
+
+@pytest.mark.parametrize("route,found,fork,asks", [
+    ("hold", True, False, True), ("hold", False, False, False), ("guest", True, True, False), ("owner", False, False, False)])
+def test_with_the_plugin_gone_an_approval_is_put_to_a_guest_its_call_was_found_to_be(monkeypatch, route, found, fork, asks):
+    asked_ = []
+    monkeypatch.setattr(plugin, "_approval_route", lambda kwargs: (route, ()))
+    monkeypatch.setattr(plugin, "_ask_the_guest", asked_.append)
+    monkeypatch.setattr(plugin.forks, "inside", lambda: fork)
+    monkeypatch.setattr(plugin, "_guest_calls", {"t-1": "turn-1"} if found else {})
+    plugin._approval_without_rules(surface="gateway", turn_id="t-1")
+    assert bool(asked_) is asks
 
 
 @pytest.mark.parametrize("who", ["guest", "owner", "unread"])

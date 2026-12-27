@@ -25,7 +25,7 @@ def rule(name, answer):
     return hook_gap.held(asked)
 def register(ctx):
     time.sleep(float(os.environ.get("LOADING", "0")))
-    assert hook_gap.install(ctx, lambda **kwargs: {"action": "block", "message": "gone"}, lambda **kwargs: "unchecked")
+    assert hook_gap.install(ctx, lambda **kwargs: {"action": "block", "message": "gone"}, lambda **kwargs: "unchecked", {})
     ctx.register_hook("pre_tool_call", rule("pre_tool_call", {"action": "block", "message": "no"}))
     ctx.register_hook("pre_llm_call", rule("pre_llm_call", {"context": "note"}))
     ctx.register_hook("transform_tool_result", rule("transform_tool_result", "filtered"))

@@ -23,8 +23,9 @@ import yaml
 from conftest import _hermes_bin
 from test_gateway_listener import ConduitSocket, _resume, _submit
 from test_guest_lane_upstream import Guest, Host
-from test_guest_owner_chats_upstream import owners, risky, rows
+from test_guest_owner_chats_upstream import join, owners, risky, rows
 
+SEARCHES = ("terminal", "web", "session_search")
 SECRET = "zebra-lantern"
 SEARCH = "CALL session_search " + json.dumps({"query": SECRET}) + " END"
 PAUSE = """
@@ -46,6 +47,8 @@ def wait(name):
 def register(ctx):
     for name in ("pre_tool_call", "post_tool_call"):
         ctx.register_hook(name, wait(name))
+    # As a plugin of the user's that has its own say on every result, and is asked first.
+    ctx.register_hook("transform_tool_result", lambda **kwargs: kwargs["result"])
 """
 
 
@@ -59,23 +62,18 @@ def host(tmp_path_factory: pytest.TempPathFactory):
     made = Host.__new__(Host)
     try:
         made.__init__(tmp_path_factory.mktemp("plugin-off"), node)
-        folder = made.home / "plugins" / "pause"
+        folder = made.home / "plugins" / "a_pause"
         folder.mkdir()
-        (folder / "plugin.yaml").write_text("name: pause\nversion: 1.0.0\ndescription: waits in a call\n")
+        (folder / "plugin.yaml").write_text("name: a_pause\nversion: 1.0.0\ndescription: waits in a call\n")
         (folder / "__init__.py").write_text(PAUSE)
         config = yaml.safe_load((made.home / "config.yaml").read_text())
-        config["plugins"]["enabled"].append("pause")
+        config["plugins"]["enabled"].append("a_pause")
         (made.home / "config.yaml").write_text(yaml.safe_dump(config))
         made.start()
         yield made
     finally:
         if hasattr(made, "model"):
             made.stop()
-
-
-def _join(host: Host, name: str, mode: str) -> Guest:
-    host.owner("POST", "rooms/setup", {"ceiling": ["terminal", "web", "session_search"]})
-    return host.join(name, mode)
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +83,7 @@ def chat(host: Host) -> str:
 
 @pytest.fixture(scope="module")
 def mei(host: Host) -> Guest:
-    guest = _join(host, "Mei", "shared")
+    guest = join(host, "Mei", "shared", SEARCHES)
     host.owner("PATCH", f"guests/{guest.id}", {"commands": True})
     first = guest.send("Hello")
     assert guest.end(first)["kind"] == "guest.done"
@@ -96,7 +94,7 @@ def mei(host: Host) -> Guest:
 @pytest.fixture(scope="module")
 def hidden(host: Host) -> None:
     """A Private guest's chat, which nobody else's search shows."""
-    ann = _join(host, "Ann", "private")
+    ann = join(host, "Ann", "private", SEARCHES)
     assert ann.end(ann.send(f"My word is {SECRET}"))["kind"] == "guest.done"
 
 
@@ -109,7 +107,7 @@ def _plugin(host: Host, what: str) -> None:
 @contextlib.contextmanager
 def _paused(host: Host, where: str, marker: str):
     """Waits for the call with ``marker`` in it at ``where``, and lets it go on after the block."""
-    folder = host.home / "plugins" / "pause"
+    folder = host.home / "plugins" / "a_pause"
     (folder / f"{where}.armed").write_text(marker)
 
     def reached() -> None:

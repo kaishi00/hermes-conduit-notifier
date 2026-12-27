@@ -199,10 +199,17 @@ def install(ctx: Any, refuse: Callable[..., Any], unchecked: Callable[..., Any],
         # Every load holds its callbacks anew: the same ones before and after means none was loading in
         # between, so Hermes had them and passed them over.
         if not ran and not (unchecked and there and there == _held_by(self, hook_name)):
-            return [*(results or ()), *_asked_late(self, hook_name, kwargs)]
+            late = _asked_late(self, hook_name, kwargs)
+            # Hermes takes the first answer for a result: the rule's, not another plugin's.
+            return [*late, *(results or ())] if hook_name == "transform_tool_result" else [*(results or ()), *late]
         if not unchecked:
             return results
         answer = _unheard(ran, results, lambda: getattr(self, _UNCHECKED)(**kwargs))
+        if answer is None and results and getattr(self, _UNCHECKED)(**kwargs) is not None:
+            # A past-chat search that was checked: what was taken out stays out when another plugin, loaded before
+            # this one, answered too. Other results keep the order the plugins are in.
+            answer = next((ask["answer"] for ask in ran if isinstance(ask, dict) and ask.get("answer") is not None
+                           and ask["answer"] is not results[0]), None)
         return results if answer is None else [answer, *(results or ())]  # first: Hermes takes the first answer
 
     @functools.wraps(has)

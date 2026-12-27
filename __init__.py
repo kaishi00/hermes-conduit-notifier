@@ -586,8 +586,10 @@ def _refuse_guests(**kwargs: Any) -> dict[str, str] | None:
     """The answer for a tool call while the plugin is gone from Hermes (turned
     off, or it didn't load again): nothing in a guest's turn runs."""
     session_id, turn_id = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"), kwargs.get("task_id"))
-    if _owner_sent(session_id, turn_id):
-        return None  # known since it started: nothing to read, for as long as the plugin is off
+    if _owner_sent(session_id, turn_id) and not guest_rules.may_learn(kwargs.get("tool_name"), kwargs.get("args")):
+        # Known since it started: nothing to read, for as long as the plugin is off. A memory or skill write still
+        # is, since a Private guest's chat allows none (_guest_tool_block).
+        return None
     kwargs = {**kwargs, "session_id": session_id, "turn_id": turn_id}
     if not _in_owner_chat(kwargs) and _guest_sandbox(kwargs, private_chat=True) is None:
         return None
@@ -604,8 +606,13 @@ def _start_without_rules(**kwargs: Any) -> None:
 
 def _approval_without_rules(**kwargs: Any) -> None:
     """An approval asked while the plugin is gone: one in a guest's turn is
-    still put to them alone. The owner's is Hermes' own to show."""
-    if kwargs.get("surface") != "smart" and _approval_route(kwargs)[0] == "guest":
+    still put to them alone. The owner's is Hermes' own to show, and a fork's
+    nobody's to answer (_pre_approval_request)."""
+    if kwargs.get("surface") == "smart" or forks.inside():
+        return
+    route = _approval_route(kwargs)[0]
+    # Held: the run isn't bound to its guest yet, but its tool call was found to be theirs.
+    if route == "guest" or (route == "hold" and _guest_call(kwargs)):
         _ask_the_guest(kwargs)
 
 
@@ -2404,7 +2411,7 @@ def _ask_the_guest(kwargs: dict[str, Any]) -> None:
             if found is None:
                 ids = [value for value in (session, _text(kwargs.get("session_key"))) if value]
                 found = _find_guest_turn(home, ids, session, _text(kwargs.get("session_key")), strict=True)
-            turn_id = getattr(found, "id", None)
+            turn_id = getattr(found, "id", None) or _guest_call(kwargs)
     except Exception as exc:  # noqa: BLE001 — as its tool call was found; when that isn't known, nobody says yes
         turn_id = _guest_call(kwargs)
         if turn_id is None:
