@@ -26,9 +26,10 @@ outcome ledger (pulse_ledger), the record later slices check claims against,
 and quiet chats are read into memory items (pulse_memory), on a thread of
 their own so a slow model call never holds up delivery.
 
-Follow-ups (pulse_followup) run on that thread after memory: each promise
-Hermes made is checked on, and news worth telling goes to the home chat as a
-follow-up turn, the one Pulse turn whose reply pushes like any reply.
+Follow-ups (pulse_followup) run on that thread after memory or, for a
+timed ask, between runs. Each promise Hermes made is checked on, and news
+worth telling goes to the home chat as a follow-up turn, the one Pulse turn
+whose reply pushes like any reply.
 
 A pick the daily look ahead held for a place (pulse_places) comes up in a
 turn of its own as the user gets there or leaves, which pushes too.
@@ -1457,9 +1458,8 @@ def _maybe_brief(pulse_store: store.PulseStore, home: Path, now: float) -> bool:
 
 
 def _maybe_memory(pulse_store: store.PulseStore, home: Path, now: float) -> None:
-    """Starts a memory run on its own thread when one is due and none is
-    running. Memory starts from the first time it runs: older chats wait
-    for a backfill."""
+    """Start a due memory run or check timed asks on the same idle worker.
+    Memory starts from the first time it runs: older chats wait for a backfill."""
     global _memory_thread
     if _memory_thread is not None and _memory_thread.is_alive():
         return
@@ -1468,11 +1468,19 @@ def _maybe_memory(pulse_store: store.PulseStore, home: Path, now: float) -> None
         return  # an ask made while memory was off doesn't fire when it's turned on
     last = pulse_store.get("memory_run_at")
     early = not asked and isinstance(last, (int, float)) and now - last < MEMORY_EVERY_S
+    timed = []
     if early and not _dated_early(pulse_store, home, last, now):
-        return
-    since = pulse_store.get("memory_since")
-    if not isinstance(since, (int, float)) or isinstance(since, bool):
-        pulse_store.swap("memory_since", since, now)  # unless `pulse memory backfill start` just set it
+        # A timed ask already has its check scheduled. Give just those
+        # checks the idle worker, without advancing either memory clock.
+        if not pulse_store.get("followups"):
+            return
+        timed = pulse_store.due_timed_asks(now, expire_before=now - memory.EXPIRE_S)
+        if not timed or learning.level(pulse_store, FOLLOWUP) == "off":
+            return
+    else:
+        since = pulse_store.get("memory_since")
+        if not isinstance(since, (int, float)) or isinstance(since, bool):
+            pulse_store.swap("memory_since", since, now)  # unless a backfill just set it
     chat, problem = home_chat(pulse_store, home)
     _log_problem(problem)
     if chat is None:
@@ -1480,8 +1488,10 @@ def _maybe_memory(pulse_store: store.PulseStore, home: Path, now: float) -> None
             logger.info("conduit_push: Pulse: memory didn't read chats; it needs the home chat first, so its own "
                         "reports aren't read as chats")
         return
-    pulse_store.set("memory_run_at", now)
-    _memory_thread = threading.Thread(target=_memory_run, args=(home, chat.chat_id, now, _stop), name="conduit-pulse-memory",
+    if not timed:
+        pulse_store.set("memory_run_at", now)
+    worker = functools.partial(_memory_run, only_asks=timed) if timed else _memory_run
+    _memory_thread = threading.Thread(target=worker, args=(home, chat.chat_id, now, _stop), name="conduit-pulse-memory",
                                       daemon=True)
     _memory_thread.start()
 
@@ -1516,16 +1526,34 @@ def memory_sources(pulse_store: store.PulseStore, home: Path, home_chat_id: str,
                                                in report.read_homes(pulse_store, home, profiles, left_out)]
 
 
-def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Event) -> None:
+def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Event, *,
+                only_asks: Optional[Sequence[int]] = None) -> None:
     try:
         now = max(now, time.time())  # the thread may start a little after the tick
         pulse_store = open_store(home)
         zone = report_zone(pulse_store, home)
         day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
-        used, cap = _spent_today(pulse_store, "memory", day)
         follow_used, follow_cap = _spent_today(pulse_store, "followup", day)
-        reserve_used, reserve_cap = _spent_today(pulse_store, "reserve", day)
         follows = bool(pulse_store.get("followups")) and follow_used < follow_cap
+        if only_asks is not None:
+            if not follows:
+                return
+            counts: dict[str, int] = {}
+            try:
+                check = functools.partial(_memory_llm, purpose="pulse follow-up", route=lent_route(home, home_chat_id))
+                followup.run(pulse_store, home, check, zone=zone, now=now, only=only_asks,
+                             still_leader=lambda: (not stopped.is_set() and _leads(pulse_store)
+                                                   and bool(pulse_store.get("followups"))),
+                             budget=follow_cap - follow_used, done=counts)
+            finally:
+                _count_checks(pulse_store, counts)
+                if counts.get("tokens"):
+                    pulse_store.add_daily_tokens("followup_today", day, counts["tokens"])
+            if any(row["item_id"] in only_asks for row in pulse_store.followups_to_tell()):
+                wake()  # normal delivery decides whether anything should push
+            return
+        used, cap = _spent_today(pulse_store, "memory", day)
+        reserve_used, reserve_cap = _spent_today(pulse_store, "reserve", day)
         # Do it is the user's own ask: its chat is read whatever follow-ups'
         # switch or regular budget, bounded by the finite daily reserve cap.
         acts = reserve_used < reserve_cap and bool(pulse_store.due_acts(now))

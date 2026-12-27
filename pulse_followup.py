@@ -1379,7 +1379,7 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
         only: Optional[Collection[int]] = None) -> None:
     """Checks the promises and commitments that are due, soonest first, while the budget
     and the lease last, after the chats a Do it opened. ``only``: just these
-    items' checks (``moment_due``'s), and no Do it reads."""
+    items' checks (place moments or timed asks), and no Do it reads."""
     done = {} if done is None else done
     if only is None:
         check_acts(pulse_store, home, llm, zone=zone, now=now, still_leader=still_leader, budget=budget, done=done)
@@ -1439,6 +1439,8 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
             # A call that failed may still have been billed: count its input
             # roughly, so a failing loop still meets the daily cap.
             done["tokens"] = done.get("tokens", 0) + len(text) // 4
+            if not still_leader():
+                return
             failures = int(row["failures"]) + 1
             if place and failures < MAX_FAILURES:
                 # Its moment is gone: it waits for the next one.
@@ -1466,6 +1468,8 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
             continue
         done["tokens"] = done.get("tokens", 0) + tokens
         done["checks"] = done.get("checks", 0) + 1
+        if not still_leader():  # another worker may now own this check
+            return
         decision = outcome["decision"]
         # The news's pick, kept with the follow-up for its card (_told); none for no news.
         pulse_store.set_followup_pick(item["id"], pulse_picks.dumps(outcome.get("pick")))

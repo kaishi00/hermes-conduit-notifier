@@ -1947,6 +1947,18 @@ class PulseStore:
             row = conn.execute("SELECT * FROM followups WHERE item_id=?", (item_id,)).fetchone()
         return dict(row) if row else None
 
+    def due_timed_asks(self, now: float, *, expire_before: float) -> list[int]:
+        """First checks scheduled by pulse_asks for an explicit time. Never
+        bring a moved check forward, or treat a place or a day as a time."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT f.item_id FROM followups f JOIN items i ON i.id=f.item_id "
+                "WHERE f.next_check_at<=? AND f.decision='' AND i.status='open' AND i.superseded_at IS NULL "
+                "AND i.kind='commitment' AND i.asked!='' AND i.place_words='' AND instr(i.due,'T')>0 "
+                "AND i.due_at<=? AND (i.due_at>=? OR i.mentioned_at>=?)",
+                (now, now, expire_before, expire_before)).fetchall()
+        return [row["item_id"] for row in rows]
+
     def due_followups(self, now: float) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM followups WHERE next_check_at IS NOT NULL AND next_check_at <= ? "

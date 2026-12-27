@@ -1,14 +1,16 @@
 """Something the user asks Pulse to bring up later (pulse_asks, notifier issue 1274)."""
 
 import json
+import threading
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from test_pulse import ROOT, _load, no_native_home, pulse, store
-from test_pulse_followup import CHAT, check_now, live, llm_saying  # noqa: F401 — the fixture
+from test_pulse_followup import CHAT, check_now, live, llm_saying, promise  # noqa: F401 — the fixture
 
 followup = _load("conduit_push.pulse_followup", ROOT / "pulse_followup.py")
 asks = _load("conduit_push.pulse_asks", ROOT / "pulse_asks.py")
@@ -214,3 +216,132 @@ def test_a_day_scheduled_before_the_fix_moves_to_its_own_morning(live):
     followup.schedule(live.store, now, paris)
     assert live.store.followup(ids[0])["next_check_at"] == datetime(2027, 3, 28, 9, tzinfo=paris).timestamp()
     assert live.store.followup(ids[1])["next_check_at"] == old
+
+
+@pytest.fixture
+def timed(live, monkeypatch):
+    """The real tick and worker, an idle home and a two-minute reminder."""
+    on(live)
+    start = int(time.time() // 60 + 1) * 60
+    clock = SimpleNamespace(start=start, now=start, calls=[], decision="wait")
+    monkeypatch.setattr(time, "time", lambda: clock.now)
+    monkeypatch.setattr(pulse, "_memory_thread", None)
+    monkeypatch.setattr(pulse, "_stop", threading.Event())
+    monkeypatch.setattr(pulse, "_wake", threading.Event())
+    monkeypatch.setattr(pulse, "_dated_checked_at", 0.0)
+
+    def model(*args, purpose, **kwargs):
+        clock.calls.append((clock.now - start, purpose))
+        return {"decision": clock.decision, "why": "checked", "check_again_hours": 2}, 42
+
+    def tick(seconds):
+        clock.now = start + seconds
+        pulse._wake.clear()
+        pulse.tick()
+        if pulse._memory_thread is not None:
+            pulse._memory_thread.join(5)
+            assert not pulse._memory_thread.is_alive()
+
+    monkeypatch.setattr(pulse, "_memory_llm", model)
+    clock.tick = tick
+    tick(0)
+    assert live.store.get("memory_run_at") == start
+    clock.item = asks.add(live.store, live.home, what="Check train", when=start + 120,
+                          now=start + 2, zone=UTC)["id"]
+    return clock
+
+
+def test_timed_ask_does_not_wait_for_or_restart_memory(live, timed):
+    timed.tick(119)
+    assert not timed.calls and not live.sent()
+    timed.tick(120)
+    assert timed.calls == [(120, "pulse follow-up")]
+    assert live.store.get("memory_run_at") == timed.start
+    assert live.store.get("followup_today")["tokens"] == 42
+    assert pulse._wake.is_set()
+    timed.tick(120)  # the wake uses normal delivery, including its in-flight guard
+    timed.tick(150)
+    [text] = live.sent()
+    assert "Check train" in text
+    [attempt] = live.store.in_flight()
+    live.store.update_attempt(attempt["attempt_id"], state=store.DELIVERED)
+    timed.tick(pulse.MEMORY_EVERY_S)
+    assert live.store.get("memory_run_at") == timed.start + pulse.MEMORY_EVERY_S
+    assert live.store.followup(timed.item)["decision"] == "told"
+    assert len(timed.calls) == len(live.sent()) == 1
+
+
+@pytest.mark.parametrize("case", ["done", "quiet", "closed", "off", "level", "spent"])
+def test_timed_ask_still_checks_before_sending(live, timed, case):
+    if case == "done":
+        timed.decision = "done"
+    elif case == "quiet":
+        live.store.set("quiet_until", timed.start + 900)
+    elif case == "closed":
+        live.store.close_item(timed.item, status="done", closed_by="user")
+    elif case == "off":
+        live.store.set("followups", False)
+    elif case == "level":
+        control.set_level(live.store, "followup", "off")
+    elif case == "spent":
+        day = datetime.fromtimestamp(timed.start + 120, pulse.report_zone(live.store, live.home))
+        live.store.set("followup_today", {"day": day.strftime("%Y-%m-%d"), "tokens": 10**9})
+    timed.tick(120)
+    timed.tick(121)
+    assert not live.sent()
+    if case == "done":
+        assert live.store.item(timed.item)["status"] == "done"
+    elif case == "quiet":
+        assert live.store.held_cards(1)
+    else:
+        assert not timed.calls
+
+
+def test_timed_ask_checks_only_under_the_current_lease(live, timed, monkeypatch):
+    model = pulse._memory_llm
+
+    def lost_lease(*args, **kwargs):
+        live.store.set(store.LEADER, {"owner": "other", "until": timed.start + 180})
+        return model(*args, **kwargs)
+
+    monkeypatch.setattr(pulse, "_memory_llm", lost_lease)
+    timed.tick(120)
+    timed.tick(150)
+    assert len(timed.calls) == 1
+    assert live.store.followup(timed.item)["decision"] == ""
+    assert not live.sent()
+    monkeypatch.setattr(pulse, "_memory_llm", model)
+    # A fresh worker can take over after expiry using the persisted schedule.
+    monkeypatch.setattr(pulse, "_owner", "restarted")
+    monkeypatch.setattr(pulse, "_memory_thread", None)
+    timed.tick(181)
+    timed.tick(182)
+    assert len(timed.calls) == 2 and len(live.sent()) == 1
+
+
+def test_timed_ask_uses_one_worker_and_leaves_unrelated_checks_alone(live, timed, monkeypatch):
+    other = promise(live)
+    live.store.add_followup(other, next_check_at=timed.start + 30, now=timed.start)
+    entered, resume = threading.Event(), threading.Event()
+    model = pulse._memory_llm
+
+    def checking(*args, **kwargs):
+        entered.set()
+        assert resume.wait(10)
+        return model(*args, **kwargs)
+
+    monkeypatch.setattr(pulse, "_memory_llm", checking)
+    timed.now += 120
+    pulse.tick()
+    worker = pulse._memory_thread
+    try:
+        assert entered.wait(5)
+        pulse.tick()
+        assert pulse._memory_thread is worker and not live.sent()
+        live.store.close_item(timed.item, status="cancelled", closed_by="user")
+    finally:
+        resume.set()
+        worker.join(5)
+    timed.tick(150)
+    assert len(timed.calls) == 1 and not live.sent()
+    assert live.store.followup(other)["checks"] == 0
