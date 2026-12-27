@@ -1,6 +1,7 @@
 """Cards written in a reply's ``ui`` block (card_markup, POST /boards/ui)."""
 
 import contextlib
+import gc
 import importlib.util
 import json
 import os
@@ -204,9 +205,17 @@ def test_nothing_to_draw_is_none_or_words(markup):
 
 @pytest.mark.parametrize("piece", ["{", "<Row>", "a={", '<Text a="', "{/**//**/", "`${", "<Text>{a}", "</Row>", "<!--", "{(/[", "{/ "])
 def test_hostile_markup_reads_in_a_moment(piece):
-    began = time.process_time()  # this process' own work: a busy machine isn't slow reading
-    _card("<Text>a</Text>" + piece * ((card_markup.MAX_MARKUP - 20) // len(piece)) + "x}")
-    assert time.process_time() - began < 2
+    markup = "<Text>a</Text>" + piece * ((card_markup.MAX_MARKUP - 20) // len(piece)) + "x}"
+    # The reader's own work alone: not a busy machine's, not other threads', and not a garbage collection of what
+    # earlier tests left, which its first objects can set off. Its own garbage counts.
+    gc.freeze()
+    try:
+        began = time.thread_time()
+        _card(markup)
+        took = time.thread_time() - began
+    finally:
+        gc.unfreeze()
+    assert took < 2
 
 
 def test_a_brace_in_a_regular_expression_is_read_whole():
