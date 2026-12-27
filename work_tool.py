@@ -7588,7 +7588,7 @@ def _process_receipt(home: Path, work: work_store.Work, session_id: str, result:
         return
     if not isinstance(data, dict) or not isinstance(data.get("session_id"), str) or not data["session_id"]:
         return
-    notified = data.get("notify_on_complete") is True and not data.get("error") and data.get("exit_code") == 0
+    notified = work_runtime.launched(data)
     owner = _live_owner(data["session_id"], session_id) if notified else None
     try:
         work_runtime.record(work_store.Store(home),work,data,call)
