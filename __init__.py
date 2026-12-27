@@ -2580,6 +2580,15 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
             else None
         ),
     )
+    # The gateway key answers the approval and clears its alert. Opening
+    # the chat needs independent evidence, captured before a possible delay.
+    if (not room and kwargs.get("surface") == "gateway" and event.get("session_id") == kwargs.get("session_key")
+            and _event_session_key(kwargs.get("session_id"))):
+        from . import hermes_store
+        stored = hermes_store.local_approval_chat(
+            _hermes_home_or_none(), event.get("profile", ""), kwargs["session_id"], session_id)
+        if _event_session_key(stored):
+            event["stored_session_id"] = stored
     named_as = _approval_named(kwargs)
 
     def push() -> None:

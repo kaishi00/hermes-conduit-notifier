@@ -81,6 +81,43 @@ def can(method: str) -> bool:
         return False
 
 
+def local_approval_chat(home: Any, profile: str, session: str, key: str) -> str:
+    """A local approval's verified conversation, never a guess from its answer key.
+
+    The hook names the transcript holding the turn. Its creation receipt
+    names the conversation session.resume accepts, even after compression.
+    """
+    # Hermes namespaces the default as main and a profile named main as main~.
+    namespace = {"default": "main", "main": "main~"}.get(profile, profile)
+    prefix = f"agent:{namespace}:local:dm:"
+    if not home or not session or not profile or not key.startswith(prefix):
+        return ""
+    try:
+        assembly = _hermes("persistence_assembly")
+        with assembly.open_persistence_reader(Path(home), patience_s=0.2, record_init_error=False) as store:
+            if store.scope.name != profile:
+                return ""
+            row = store.sessions.get(session)
+            if (not row or row.session_id != session or row.session_key != key or row.chat_type != "dm"
+                    or not row.chat_id or not row.user_id or row.profile_name != profile):
+                return ""
+            if key != prefix + row.chat_id:
+                return ""
+            receipt = store.bindings.receipt(row.chat_id)
+            origin = receipt.entry["origin"]
+            if (receipt.profile_id != str(store.scope.profile_dir) or receipt.session_id != row.chat_id
+                    or receipt.legacy_session_id is not None or receipt.principal_id != row.user_id
+                    or receipt.route != key or receipt.entry["session_key"] != key or receipt.entry["session_id"] != session
+                    or origin["platform"] != "local" or origin["chat_type"] != "dm"
+                    or origin["chat_id"] != row.chat_id or origin["user_id"] != row.user_id
+                    or origin.get("profile", profile) != profile
+                    or store.bindings.validate_lineage(receipt) != session):
+                return ""
+            return row.chat_id
+    except Exception:  # noqa: BLE001 — older Hermes, unavailable or inconsistent store: keep the original alert
+        return ""
+
+
 def latest_row_of_key(db: Any, key: str) -> dict:
     """The latest session row of a gateway session key in an open store ({}
     when there's none), hidden rows included: a Bot Chat is one, and a key

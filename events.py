@@ -474,6 +474,8 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
     # (qid charset/reserved names, bounds), so a raw send_now caller gets the
     # same guarantees as the in-repo builders.
     redacted = {key: event[key] for key in _REDACTED_EVENT_KEYS if key in event}
+    if event.get("type") == "approval.needed" and session_key(event.get("stored_session_id")):
+        redacted["stored_session_id"] = event["stored_session_id"]
     if event.get("type") == "phone.changes" and event.get("mode") in PHONE_CHANGE_MODES:
         # How the relay wakes the phone: routing, not content.
         redacted["mode"] = event["mode"]

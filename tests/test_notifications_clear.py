@@ -681,3 +681,90 @@ def test_clarify_waiting_clear_matches_question_alert_thread_when_ids_differ(loo
     assert sealed_alert["e2e"]["tok"] == clear_out["clear"]["token"]
     assert sealed_alert["e2e"]["tok"] == e2e.thread_token(keys, alert_seed)
     assert clear_out["clear"]["token"] == e2e.thread_token(keys, alert_seed)
+
+
+@pytest.mark.parametrize("profile,namespace,choice", [
+    ("default", "main", "once"), ("work", "work", "deny"), ("main", "main~", "once"),
+])
+def test_local_approval_opens_its_stored_chat_and_still_answers_and_clears_by_key(
+        hook_env, monkeypatch, profile, namespace, choice):
+    home, captured = hook_env
+    sid, key = _local_turn(monkeypatch, home, profile, namespace)
+    plugin._pre_approval_request(session_key=key, session_id=sid, description="Check the fixture",
+                                 command="fixture", surface="gateway")
+    plugin._post_approval_response(session_key=key, session_id=sid, choice=choice, surface="gateway")
+    alert, = [event for event in captured if event["type"] == "approval.needed"]
+    clear, = [event for event in captured if event["type"] == "notifications.clear"]
+    kid, secret = _keys()
+    keys = e2e.derive_keys(kid, secret)
+    state = {"installation_id": "inst", "gateway_id": "gw-clear", "e2e": {"kid": kid, "secret": e2e.b64u(secret)}}
+    for redact in (False, True):
+        outgoing = client.build_outgoing(alert, dict(state, redact_content=redact, redact_key="fixture"))
+        inner = e2e.open_event(outgoing, keys, installation_id="inst", gateway_id="gw-clear")
+        assert inner["stored_session_id"] == sid and inner["profile"] == profile
+        assert inner["decision"]["session_key"] == inner["session_id"] == key
+        assert "stored_session_id" not in outgoing
+        assert outgoing["e2e"]["tok"] == client.build_outgoing(clear, state)["clear"]["token"]
+    assert clear["clear"]["session_ids"] == [key, sid]
+    assert "stored_session_id" not in client.build_outgoing(alert, {})
+    assert alert["decision"]["choices"] == ["once", "deny"]
+    assert alert["decision"]["command_sha"] == hashlib.sha256(b"fixture").hexdigest()
+
+
+def _local_turn(monkeypatch, home, profile="work", namespace="work", fault=""):
+    _stub_approval(monkeypatch)
+    monkeypatch.setattr(plugin, "_current_profile", lambda: profile)
+    monkeypatch.setattr(plugin, "_chat_root", events.chat_root)
+    monkeypatch.setattr(plugin, "_home_room", lambda *_: None)
+    monkeypatch.setattr(plugin, "enqueue", plugin.client.enqueue)
+    monkeypatch.setattr(plugin, "_approval_source_muted", lambda *_: False)
+    sid = "local-" + "a" * 64
+    if fault == "foreign-namespace":
+        namespace = "other"
+    key = f"agent:{namespace}:local:dm:{sid}"
+    origin = dict(chat_id=sid, user_id="owner", platform="local", chat_type="dm", profile=profile)
+    binding = types.SimpleNamespace(session_id=sid, route=key, principal_id="owner", profile_id=str(home),
+                                    legacy_session_id=None, entry=dict(session_key=key, session_id=sid, origin=origin))
+    row = types.SimpleNamespace(session_id=sid, session_key=key, chat_id=sid, user_id="owner", chat_type="dm",
+                                profile_name=profile, hidden=True)
+    if fault == "ambiguous":
+        binding.entry["session_id"] = "other"
+    if fault == "principal":
+        row.user_id = "other"
+    if fault == "profile":
+        binding.profile_id = str(home / "other")
+    if fault == "origin":
+        origin["profile"] = "other"
+    if fault == "route":
+        row.session_key = "other"
+    if fault == "receipt":
+        binding.route = "other"
+    if fault == "legacy":
+        binding.legacy_session_id = sid
+
+    @contextlib.contextmanager
+    def reader(path, **kwargs):
+        if path != home or fault == "unavailable":
+            raise OSError("unavailable")
+        yield types.SimpleNamespace(
+            scope=types.SimpleNamespace(profile_dir=home, name=profile),
+            sessions=types.SimpleNamespace(get=lambda name: row if name == sid else None),
+            bindings=types.SimpleNamespace(receipt=lambda name: binding if name == sid else None,
+                                           validate_lineage=lambda _: "other" if fault == "stale" else sid))
+
+    monkeypatch.setitem(sys.modules, "persistence_assembly", types.SimpleNamespace(open_persistence_reader=reader))
+    return sid, key
+
+
+@pytest.mark.parametrize("fault", ["missing", "different", "prefix", "foreign", "principal", "profile",
+                                   "origin", "route", "receipt", "legacy", "stale", "unavailable",
+                                   "ambiguous", "foreign-namespace"])
+def test_local_approval_does_not_guess_a_chat(hook_env, monkeypatch, fault):
+    home, captured = hook_env
+    sid, key = _local_turn(monkeypatch, home, fault=fault)
+    sid = {"missing": None, "different": "other"}.get(fault, sid)
+    key = {"prefix": "other:" + key, "foreign": key.replace(":work:", ":other:")}.get(fault, key)
+    plugin._pre_approval_request(session_key=key, session_id=sid, description="Check the fixture", surface="gateway")
+    alert, = [event for event in captured if event["type"] == "approval.needed"]
+    assert alert["decision"]["session_key"] == key
+    assert "stored_session_id" not in alert

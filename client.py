@@ -739,6 +739,8 @@ def _sealed(event: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
         # Whether a Pulse push is private is for the phone, sealed: in
         # plaintext its body is already the private copy (pulse_push).
         plain = {key: value for key, value in event.items() if key != "private"}
+        if plain.get("type") == "approval.needed":
+            plain.pop("stored_session_id", None)  # only the sealed payload carries the extra chat identity
         # An approval's command travels only sealed (hermes-conduit issue
         # 3548): in plaintext the relay and APNs would read it, and its sha
         # could be checked against guessed commands.
