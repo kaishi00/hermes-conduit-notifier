@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import importlib.util
+import json
 import math
 import os
 import sqlite3
@@ -500,6 +501,9 @@ async def delete_artifact_pin(response: Response, id: str, profile: Optional[str
 # a row's path, else its url. No file, saved copy or chat is touched.
 
 ARTIFACTS_REMOVED_MAX_BODY_BYTES = 1024 * 1024
+# An Undo names each id twice (restore, and was beside its time), and an app may
+# escape every slash: whatever a removal could send, its Undo can.
+ARTIFACTS_RESTORED_MAX_BODY_BYTES = 4 * ARTIFACTS_REMOVED_MAX_BODY_BYTES + 64 * 1024
 
 
 def artifacts_removed(body: Any) -> Dict[str, Any]:
@@ -515,7 +519,11 @@ def artifacts_removed(body: Any) -> Dict[str, Any]:
 async def post_artifacts_removed(request: Request, response: Response,
                                  profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    body = await core._read_json_body(request, ARTIFACTS_REMOVED_MAX_BODY_BYTES)
+    body = await core._read_json_body(request, ARTIFACTS_RESTORED_MAX_BODY_BYTES)
+    if isinstance(body, dict) and "remove" in body:
+        size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass"))
+        if size > ARTIFACTS_REMOVED_MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Request body is too large", headers={"Cache-Control": "no-store"})
     return await _artifact_pins_route(profile, lambda: artifacts_removed(body))
 
 
