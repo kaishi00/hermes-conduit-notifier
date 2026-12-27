@@ -44,7 +44,7 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 # How the host reaches OpenAI: dashboard/api/guest_live.py sets it in the process that serves guests.
-# ``ready(bot)``, ``allowed(bot)``, ``open(bot, offer, instructions, person, on_session)``, which calls
+# ``ready(bot)``, ``allowed(bot)``, ``open(bot, offer, instructions, person, on_session)``, whose offer may be a call that makes one, and which calls
 # ``on_session(session_id, origin)``, ``carries(bot)`` and ``carry(bot, on_lost)`` for a Watch (guest_watch_live.py), and ``reopen(bot, session_id, origin)``; a session's ``origin`` is where, and with which key, it was opened.
 provider: Any = None
 
@@ -439,6 +439,11 @@ class Calls:
             return "access_changed"
         return None
 
+    def _still_on(self, call: _Call) -> None:
+        wrong = call.reason or self._wrong(call)
+        if wrong is not None:
+            raise LiveError("not_yours" if wrong in ("revoked", "access_changed") else "call_ended")
+
     def _turnover(self, call: _Call, older: list[_Call]) -> None:
         """Waits for the device's last calls to close, unless this one is over too."""
         until = time.monotonic() + TURNOVER_S
@@ -474,17 +479,17 @@ class Calls:
                 self._origins[call.id] = origin
                 ledger.set_call_session(call.id, session_id)
 
-            if "audio" in call.asks[0]:
+            def carried() -> str:
+                """The host's own offer for a Watch, asked for once the call is within its limits."""
                 call.carrier = provider.carry(call.bot, lambda: call.end("lost"))
                 offer = call.carrier.offer()
-                wrong = call.reason or self._wrong(call)  # making the offer took a while
-                if wrong is not None:
-                    raise LiveError("not_yours" if wrong in ("revoked", "access_changed") else "call_ended")
-            else:
-                offer = call.asks[0]["sdp"]
-            session = provider.open(call.bot, offer, RULES.format(**names), person, made)
+                self._still_on(call)  # making it took a while
+                return offer
+
+            session = provider.open(call.bot, call.asks[0].get("sdp") or carried, RULES.format(**names), person, made)
             if call.carrier is not None:
-                call.carrier.join(session.answer)
+                self._still_on(call)
+                call.carrier.join(session.answer, call.over)
             call.started = call.beat = time.monotonic()
             wrong = call.reason or self._wrong(call)  # it may have gone while OpenAI answered
             if wrong is None and not provider.allowed(call.bot):
@@ -495,7 +500,7 @@ class Calls:
                                 else wrong if wrong == "live_off" else "call_ended")
         except Exception as exc:  # noqa: BLE001 - the guest hears why, never silence
             code = exc.code if isinstance(exc, LiveError) else "live_failed"
-            if call.reason is not None and code == "live_failed":
+            if call.reason not in (None, "lost") and code == "live_failed":
                 code = "not_yours" if call.reason in ("revoked", "access_changed") else "call_ended"
             if not isinstance(exc, LiveError):
                 logger.warning("A guest's Live call didn't start (%s)", type(exc).__name__)

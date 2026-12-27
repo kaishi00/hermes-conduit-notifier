@@ -26,6 +26,7 @@ import hashlib
 import os
 import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -41,9 +42,14 @@ RENEW_S = 180.0
 RENEW_RETRY_S = 20.0
 # A call whose sound is just closing is waited for this long.
 CLOSING_S = 8.0
+# The host's own link to the relay is up within this, or no call is made.
+LINK_S = 10.0
+# A relay that said it has no Watch audio isn't offered again for this long.
+NO_AUDIO_S = 3600.0
 
 _busy: Dict[str, "Carrier"] = {}
 _busy_lock = threading.Lock()
+_no_audio: Dict[str, float] = {}
 
 
 class CarryError(Exception):
@@ -60,6 +66,8 @@ def _pairing(bot: str) -> Optional[Tuple[str, str]]:
         state = core._load_pairing_state(core._pairing_state_path()) or {}
     url, credential = str(state.get("relay_url") or "").rstrip("/"), str(state.get("credential") or "")
     if not state.get("gateway_id") or not credential or not url.startswith(watch_tools._WATCH_RELAY_SCHEMES):
+        return None
+    if _no_audio.get(url, 0.0) > time.monotonic():
         return None
     relay_urls = pairing._relay_urls()
     try:
@@ -98,6 +106,15 @@ class _GuestBridge(watch_audio._WatchAudioBridge):
     def __init__(self, carrier: "Carrier", grant: Any, secret: bytes) -> None:
         super().__init__(grant, secret, runtime=carrier.runtime, connect=carrier.connect)
         self.carrier = carrier
+        self.linked = asyncio.Event()
+        dial = self.connect
+
+        async def connect(url: str, credential: str) -> Any:
+            socket = await dial(url, credential)
+            self.linked.set()
+            return socket
+
+        self.connect = connect
 
     async def _start(self, stream: Any, request: Dict[str, Any]) -> None:
         if request.get("engine") != ENGINE:
@@ -110,7 +127,11 @@ class _GuestBridge(watch_audio._WatchAudioBridge):
 
     async def tell_started(self) -> None:
         if self.session is not None:
-            await self.control(self.session.stream, watch_audio._gpt_live_started(ENGINE, {"events": "ga"}))
+            stream = self.session.stream
+            await self.control(stream, watch_audio._gpt_live_started(ENGINE, {"events": "ga"}))
+            # What was heard and handed over while the Watch was away.
+            while self.carrier.held and self.session is not None and self.session.stream is stream:
+                await self.send(stream, watch_audio.WATCH_AUDIO_EVENT, self.carrier.held.popleft())
 
     async def _end_session(self, reason: str) -> None:
         if self.session is not None:
@@ -132,13 +153,16 @@ class Carrier:
         self.runtime = runtime or watch_audio._watch_audio_runtime
         self.helper: Any = None
         self.joined = False
+        # OpenAI's events (never its sound) while the Watch is away, the newest ones, for when it's back.
+        self.held: "deque[bytes]" = deque(maxlen=watch_audio.WATCH_AUDIO_MAX_HELD)
         # What the Watch connects with; replaced when the relay's grant is renewed.
         self.audio: Optional[Dict[str, Any]] = None
-        self._offer: "asyncio.Future[str]"
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._bridge: Optional[_GuestBridge] = None
         self._bridging: Optional[asyncio.Task] = None
-        self._away_since = time.monotonic()
+        # Counted from when the call has its sound: before that there's nothing to hear.
+        self._away_since: Optional[float] = None
+        self._was_joined = self._told_lost = False
         self._closing = threading.Event()
         self._done = threading.Event()
         self._ready = threading.Event()
@@ -171,17 +195,20 @@ class Carrier:
             raise CarryError(self._failure or "live_failed")
         return self._offered
 
-    def join(self, answer: str) -> None:
-        """Joins the call OpenAI answered; raises when its sound doesn't come up."""
+    def join(self, answer: str, over: Optional[threading.Event] = None) -> None:
+        """Joins the call OpenAI answered; raises when its sound doesn't come up, or the call is ``over`` first."""
         loop = self._loop
         if loop is None or self._done.is_set():
             raise CarryError("live_failed")
         joining = asyncio.run_coroutine_threadsafe(self._join(answer), loop)
-        try:
-            up = joining.result(watch_audio.WATCH_AUDIO_CONNECT_TIMEOUT_S + 5.0)
-        except Exception as exc:  # noqa: BLE001 - the loop went, or it never connected
-            joining.cancel()
-            raise CarryError("live_failed") from exc
+        until, up = time.monotonic() + watch_audio.WATCH_AUDIO_CONNECT_TIMEOUT_S + 5.0, None
+        while up is None:
+            try:
+                up = joining.result(0.1)
+            except Exception as exc:  # noqa: BLE001 - the loop went, or it never connected
+                if joining.done() or time.monotonic() >= until or (over is not None and over.is_set()):
+                    joining.cancel()
+                    raise CarryError("live_failed") from exc
         if not up:
             raise CarryError("live_failed")
 
@@ -203,13 +230,16 @@ class Carrier:
                 del _busy[self.credential]
 
     def attached(self, here: bool) -> None:
-        self._away_since = None if here else time.monotonic()
+        self._away_since = time.monotonic() if self.joined and not here else None
 
     async def forward(self, kind: int, plain: bytes) -> None:
         """What the helper hears from OpenAI, to the Watch while it's there."""
         bridge = self._bridge
-        if self.joined and bridge is not None and bridge.session is not None:
-            await bridge.send(bridge.session.stream, kind, plain)
+        if self.joined and bridge is not None and bridge.session is not None and not self.held:
+            if await bridge.send(bridge.session.stream, kind, plain):
+                return
+        if kind == watch_audio.WATCH_AUDIO_EVENT:
+            self.held.append(plain)
 
     def _run(self) -> None:
         try:
@@ -219,9 +249,14 @@ class Carrier:
         finally:
             self._let_go()
             self._ready.set()
+            self._lost()
             self._done.set()
-            if not self._closing.is_set():
-                self.on_lost()
+
+    def _lost(self) -> None:
+        """Ends a call that had its sound and lost it, once. One that never got it is refused where it's started."""
+        if self._was_joined and not self._closing.is_set() and not self._told_lost:
+            self._told_lost = True
+            self.on_lost()
 
     async def _main(self) -> None:
         self._wake = asyncio.Event()
@@ -239,11 +274,19 @@ class Carrier:
             if grant is None:
                 return
             self._cross(*grant)
+            assert self._bridge is not None and self._bridging is not None
+            # OpenAI is asked for nothing before the way to the Watch is there: the relay may have no link to spare.
+            await watch_audio._first_done(LINK_S, self._bridge.linked.wait(), asyncio.shield(self._bridging),
+                                          self.helper.ended.wait(), self._wake.wait())
+            if not self._bridge.linked.is_set():
+                logger.warning("The relay gave a guest's Watch call no audio link")
+                return
             self._offered = self.helper.offer.result()
             self._ready.set()
             await self._keep()
         finally:
             self.joined = False
+            self._lost()  # what's billed ends now, whatever closing the rest takes
             await self.helper.close()
             await self._uncross()
 
@@ -271,7 +314,7 @@ class Carrier:
                                       self.helper.ended.wait(), self._wake.wait())
         if not self.helper.connected.is_set() or self.helper.ended.is_set() or self._closing.is_set():
             return False
-        self.joined = True
+        self.joined = self._was_joined = True
         self._away_since = None if self._bridge is not None and self._bridge.session is not None else time.monotonic()
         if self._bridge is not None:
             await self._bridge.tell_started()
@@ -299,7 +342,8 @@ class Carrier:
         grant = watch_tools._WatchGrant(grant_id=known, profile=self.bot, tools=(), secret=secret, relay_url=self.relay_url,
                                         credential=self.credential, expires_at=time.monotonic() + ttl, max_calls=1)
         if body.get("audio") is not True:
-            await self._close_grant(grant)
+            self._close_grant(grant)
+            _no_audio[self.relay_url] = time.monotonic() + NO_AUDIO_S
             self._failure = "unavailable"  # a relay from before Watch audio
             return None
         return grant, secret, {
@@ -322,11 +366,12 @@ class Carrier:
             bridging.cancel()
             await asyncio.gather(bridging, return_exceptions=True)
         bridge.grant.closed.set()
-        await self._close_grant(bridge.grant)
+        self._close_grant(bridge.grant)
 
     async def _renew(self) -> None:
         """A new way for the sound, before the relay closes this one; the call goes on. The Watch hears of
-        it on the old one, and in its next check-in's answer. One at a time: the other link is the owner's."""
+        it on the old one, and in its next check-in's answer. One at a time, as the other link is the owner's:
+        so the Watch may be turned away for a moment, and dials again. One that was away already keeps its clock."""
         fresh = await self._open_grant()
         if fresh is None:
             return
@@ -334,8 +379,8 @@ class Carrier:
         if old is not None and old.session is not None:
             await old.control(old.session.stream, {"type": "moved", "audio": fresh[2]})
         await self._uncross()
-        self.attached(False)
         self._cross(*fresh)
 
-    async def _close_grant(self, grant: Any) -> None:
-        await asyncio.to_thread(watch_tools._close_watch_grant_on_relay, grant, self.relay)
+    def _close_grant(self, grant: Any) -> None:
+        # Never waited for: a slow relay would hold up the end of what's billed.
+        watch_tools._close_watch_grant_on_relay_later(grant, self.relay)

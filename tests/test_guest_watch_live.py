@@ -34,7 +34,7 @@ class FakeCarrier:
         self.before_offer()
         return "v=0\r\no=host"
 
-    def join(self, sdp):
+    def join(self, sdp, over=None):
         if self.fail:
             raise live.LiveError(self.fail)
         self.joined = sdp
@@ -98,8 +98,21 @@ def test_revoked_while_the_host_makes_its_offer_asks_openai_for_nothing(loop, la
 
     openai.prepare = prepare
     *_, refusal = ring(loop, lane, records)
-    assert refusal["code"] == "not_yours" and openai.opened == []
+    assert refusal["code"] == "not_yours" and openai.sessions == []
     assert until(lambda: carried[0].closed)
+
+
+def test_a_call_that_ended_while_openai_answered_never_gets_its_sound(loop, lane, records, root, openai, carried):  # noqa: F811
+    openai.before_answer = lambda: [records.revoke(guest.id) for guest in records.all()]
+    *_, refusal = ring(loop, lane, records)
+    assert refusal["code"] == "not_yours" and carried[0].joined is None
+    assert openai.sessions[0].closed and until(lambda: carried[0].closed)
+
+
+def test_a_refused_call_takes_no_place_at_the_relay(loop, lane, records, openai, carried):  # noqa: F811
+    openai.fail = "live_limit"
+    *_, refusal = ring(loop, lane, records)
+    assert refusal["code"] == "live_limit" and carried == []
 
 
 def test_a_call_whose_sound_never_came_up_or_stopped_is_closed_at_openai(loop, lane, records, root, openai, carried):  # noqa: F811
@@ -170,6 +183,7 @@ class Socket:
 
 class Helper:
     made: list = []
+    slow = 0.0
 
     def __init__(self, session):
         self.session, self.writes, self.closed, self.reason = session, [], False, None
@@ -187,6 +201,7 @@ class Helper:
             self.connected.set()
 
     async def close(self):
+        await asyncio.sleep(Helper.slow)
         self.closed = True
 
     def hears(self, kind, plain):
@@ -224,12 +239,14 @@ class TheWatch:
 def way(monkeypatch):
     """A carrier's surroundings: ``way.carrier()`` makes one."""
     state = types.SimpleNamespace(posts=[], closed=[], sockets=[], lost=threading.Event(), carriers=[], status=201,
-                                  audio=True, presence=[])
+                                  audio=True, presence=[], refuses=False, slow=0.0)
     Helper.made = []
     monkeypatch.setattr(audio, "_GptLiveHelper", Helper)
     monkeypatch.setattr(audio, "WATCH_AUDIO_CONNECT_TIMEOUT_S", 0.3)
     monkeypatch.setattr(watch, "_pairing", lambda bot: ("https://relay.example", "the-hosts-credential"))
     monkeypatch.setattr(watch, "_busy", {})
+    monkeypatch.setattr(watch, "_no_audio", {})
+    monkeypatch.setattr(watch, "LINK_S", 0.5)
 
     async def presence(profile, hold):
         state.presence.append(hold)
@@ -238,12 +255,15 @@ def way(monkeypatch):
 
     def relay(url, method, credential, payload, timeout):
         if method == "DELETE":
+            time.sleep(state.slow)
             state.closed.append(url.rsplit("/", 1)[1])
             return 204, {}
         state.posts.append(payload)
         return state.status, {"grant_id": f"{len(state.posts):022d}", "expires_at": None, "audio": state.audio}
 
     async def connect(url, credential):
+        if state.refuses:
+            raise audio.WatchAudioRelayRefused(503)
         socket = Socket()
         state.sockets.append((url, socket))
         return socket
@@ -268,7 +288,7 @@ def talking(way):
     socket = way.sockets[-1][1]
     socket.put(device.hello())
     socket.put(device.start())
-    assert until(lambda: carrier._away_since is None)
+    assert until(lambda: carrier._bridge.session is not None)
     carrier.join("v=0\r\no=openai")
     assert until(lambda: any(kind == 3 and body["type"] == "started" for kind, body in device.heard(socket)))
     return carrier, device, socket
@@ -293,7 +313,7 @@ def test_sound_goes_both_ways_and_nothing_else_reaches_the_call(way):
     assert carrier.audio["key"] not in json.dumps(asked) and carrier.audio["watch_key"] not in json.dumps(asked)
     assert "the-hosts-credential" not in json.dumps(carrier.audio)
     carrier.close()
-    assert helper.closed and way.closed == [carrier.audio["grant"]] and way.presence == []
+    assert helper.closed and until(lambda: way.closed == [carrier.audio["grant"]]) and way.presence == []
     assert not way.lost.is_set() and watch._busy == {}
 
 
@@ -334,7 +354,7 @@ def test_a_renewed_grant_moves_the_watch_and_keeps_the_call(way, monkeypatch):
     assert until(lambda: carrier.audio["grant"] != first)
     moved = [body for kind, body in device.heard(socket) if kind == 3 and body["type"] == "moved"]
     assert moved == [{"type": "moved", "audio": carrier.audio}]
-    assert way.closed == [first], "the old one is closed before the new one's link opens"
+    assert until(lambda: way.closed == [first])
     assert until(lambda: len(way.sockets) == 2)
     again, link = TheWatch(carrier.audio), way.sockets[1][1]
     link.put(again.hello())
@@ -361,7 +381,7 @@ def test_a_relay_that_wont_carry_it_leaves_nothing_open(way, status, echo, code)
     with pytest.raises(watch.CarryError) as refused:
         carrier.offer()
     assert refused.value.code == code and until(lambda: watch._busy == {}) and Helper.made[0].closed
-    assert len(way.closed) == (0 if status == 503 else 1)
+    assert until(lambda: len(way.closed) == (0 if status == 503 else 1)) and not way.lost.is_set()
 
 
 def test_a_call_whose_sound_never_connects_is_refused(way):
@@ -370,3 +390,125 @@ def test_a_call_whose_sound_never_connects_is_refused(way):
     Helper.made[0].connects = False
     with pytest.raises(watch.CarryError):
         carrier.join("v=0\r\no=openai")
+    assert not way.lost.is_set(), "it's refused where it's started, not lost"
+
+
+def test_a_relay_without_a_link_to_spare_is_known_before_openai_is_asked(way):
+    way.refuses = True
+    carrier = way.carrier()
+    with pytest.raises(watch.CarryError) as refused:
+        carrier.offer()
+    assert refused.value.code == "live_failed" and not way.lost.is_set()
+    assert until(lambda: watch._busy == {} and len(way.closed) == 1)
+
+
+def test_a_join_stops_waiting_once_the_call_is_over(way, monkeypatch):
+    monkeypatch.setattr(audio, "WATCH_AUDIO_CONNECT_TIMEOUT_S", 20)
+    carrier = way.carrier()
+    carrier.offer()
+    Helper.made[0].connects = False
+    over = threading.Event()
+    threading.Timer(0.2, over.set).start()
+    began = time.monotonic()
+    with pytest.raises(watch.CarryError):
+        carrier.join("v=0\r\no=openai", over)
+    assert time.monotonic() - began < 3
+
+
+def test_what_was_handed_over_while_the_watch_was_away_waits_for_it(way):
+    carrier, _, socket = talking(way)
+    socket.put(bytes([0, audio.WATCH_AUDIO_NOTICE_GONE]))
+    assert until(lambda: carrier._away_since is not None)
+    helper = Helper.made[0]
+    for number in range(3):
+        helper.hears(2, b'{"type":"session.delegation.created","n":%d}' % number)
+    helper.hears(1, b"\x01\x01")
+    back = TheWatch(carrier.audio)
+    socket.put(back.hello())
+    socket.put(back.start())
+    assert until(lambda: len(back.heard(socket)) >= 4)
+    helper.hears(2, b'{"type":"later"}')
+    assert until(lambda: len(back.heard(socket)) >= 5)
+    kinds = [body["type"] if kind == 3 else json.loads(body).get("n", "later") for kind, body in back.heard(socket)]
+    assert kinds == ["started", 0, 1, 2, "later"], "in order, once, and no old sound"
+
+
+@pytest.mark.parametrize("slow", ["relay", "helper"])
+def test_slow_closing_never_holds_up_the_end_of_what_is_billed(way, monkeypatch, slow):
+    monkeypatch.setattr(watch, "AWAY_S", 0.2)
+    way.slow, helper_slow = (3.0, 0.0) if slow == "relay" else (0.0, 3.0)
+    monkeypatch.setattr(Helper, "slow", helper_slow)
+    _, _, socket = talking(way)
+    began = time.monotonic()
+    socket.put(bytes([0, audio.WATCH_AUDIO_NOTICE_GONE]))
+    assert way.lost.wait(5) and time.monotonic() - began < 2.5
+    if slow == "relay":
+        assert until(lambda: watch._busy == {}, 1), "nor the next call"
+
+
+def test_renewing_again_and_again_never_keeps_an_unheard_call(way, monkeypatch):
+    carrier, _, socket = talking(way)
+    monkeypatch.setattr(watch, "AWAY_S", 3.0)
+    monkeypatch.setattr(watch, "RENEW_S", 10 ** 6)
+    monkeypatch.setattr(watch, "RENEW_RETRY_S", 0.5)
+    socket.put(bytes([0, audio.WATCH_AUDIO_NOTICE_GONE]))
+    assert way.lost.wait(8), "each new link started the wait again"
+    assert len(way.posts) > 2
+
+
+def test_starting_slowly_isnt_the_watch_staying_away(way, monkeypatch):
+    monkeypatch.setattr(watch, "AWAY_S", 0.2)
+    carrier = way.carrier()
+    carrier.offer()
+    device = TheWatch(carrier.audio)
+    socket = way.sockets[0][1]
+    socket.put(device.hello())
+    socket.put(device.start())
+    assert until(lambda: carrier._bridge.session is not None)
+    socket.put(bytes([0, audio.WATCH_AUDIO_NOTICE_GONE]))
+    time.sleep(1.5)  # OpenAI takes its time
+    carrier.join("v=0\r\no=openai")
+    assert carrier.joined
+
+
+def test_a_relay_without_watch_audio_isnt_offered_again(way, monkeypatch, tmp_path):
+    monkeypatch.undo()
+    monkeypatch.setattr(watch, "_no_audio", {"https://relay.example": time.monotonic() + 60})
+    path = tmp_path / "conduit-push.json"
+    path.write_text(json.dumps({"credential": "c", "gateway_id": "g", "relay_url": "https://relay.example"}))
+    monkeypatch.setattr(plugin_api.core, "_pairing_state_path", lambda: path)
+    monkeypatch.setattr(plugin_api.core, "_profile_scope", lambda bot: contextlib.nullcontext())
+    assert watch._pairing("laifu") is None
+    watch._no_audio.clear()
+    assert watch._pairing("laifu") == ("https://relay.example", "c")
+
+
+def test_a_watchs_offer_is_asked_for_within_the_limits_and_gives_its_place_back(monkeypatch, tmp_path):
+    guest_live_api, gpt_live = plugin_api.guest_live, plugin_api.gpt_live
+    monkeypatch.setattr(gpt_live, "_gpt_live_settings", lambda: {"conduit_api_billing": True, "api_key": "k",
+                                                                 "conduit_api_daily_calls": 1})
+    monkeypatch.setattr(plugin_api.core, "_profile_scope", lambda profile: contextlib.nullcontext())
+    monkeypatch.setattr(gpt_live, "_gpt_live_api_daily", gpt_live._PersistentDailyLimiter(
+        20, message="no more", path_fn=lambda: tmp_path / "daily.json"))
+    posted, asked = [], []
+
+    def post(url, headers, body):
+        posted.append(body["transport"]["sdp"])
+        return 201, live_tests.OPENED, ""
+
+    host = guest_live_api.Provider(post=post, attach=lambda session, base_url, key: session)
+
+    def fails():
+        asked.append("fails")
+        raise live_tests.lane_module.LiveError("busy")
+
+    def offer():
+        asked.append("made")
+        return "v=0 host"
+
+    with pytest.raises(live_tests.lane_module.LiveError):
+        host.open("laifu", fails, "rules", "p", lambda *_: None)
+    host.open("laifu", offer, "rules", "p", lambda *_: None)
+    with pytest.raises(live_tests.lane_module.LiveError) as spent:
+        host.open("laifu", offer, "rules", "p", lambda *_: None)
+    assert spent.value.code == "live_limit" and asked == ["fails", "made"] and posted == ["v=0 host"]

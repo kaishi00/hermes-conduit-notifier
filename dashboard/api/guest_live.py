@@ -21,7 +21,7 @@ import copy
 import json
 import re
 import urllib.parse
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Union
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
@@ -190,9 +190,9 @@ class Provider:
                 except guest_watch_live.CarryError as exc:
                     raise lane.LiveError(exc.code) from None
 
-            def join(self, answer: str) -> None:
+            def join(self, answer: str, over: Any = None) -> None:
                 try:
-                    super().join(answer)
+                    super().join(answer, over)
                 except guest_watch_live.CarryError as exc:
                     raise lane.LiveError(exc.code) from None
 
@@ -201,7 +201,7 @@ class Provider:
         except guest_watch_live.CarryError as exc:
             raise lane.LiveError(exc.code) from None
 
-    def open(self, bot: str, offer: str, instructions: str, person: str,
+    def open(self, bot: str, offer: Union[str, Callable[[], str]], instructions: str, person: str,
              on_session: Callable[[str, tuple], None]) -> Session:
         lane = _lane()
         with core._profile_scope(bot):
@@ -220,6 +220,14 @@ class Provider:
                     slot = gpt_live._gpt_live_api_daily.acquire(slot_key, limit=limit)
                 except core.TokenError:
                     raise lane.LiveError("live_limit") from None
+            if callable(offer):
+                # A Watch's, which takes a helper and a place at the relay: only for a call within its limits.
+                try:
+                    offer = offer()
+                except BaseException:
+                    if slot is not None:
+                        gpt_live._gpt_live_api_daily.release(slot_key, slot)
+                    raise
             body = {"session": session_config(live, instructions, person), "transport": {"type": "webrtc", "sdp": offer}}
             try:
                 status, text, _location = self._post(f"{base_url}/live/sessions", {"Authorization": f"Bearer {key}"}, body)

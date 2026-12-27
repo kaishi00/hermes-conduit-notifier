@@ -68,6 +68,9 @@ class FakeProvider:
         self.opened.append((bot, offer, instructions, person))
         if self.fail:
             raise live.LiveError(self.fail)
+        if callable(offer):
+            offer = offer()
+            self.opened[-1] = (bot, offer, instructions, person)
         session = FakeSession(f"live_sess_{len(self.opened)}")
         self.sessions.append(session)
         on_session(session.id, session.origin)
