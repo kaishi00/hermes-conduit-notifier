@@ -751,6 +751,78 @@ def test_ssh_name_search_and_recent_out_of_time_say_so(crowded, tools, monkeypat
     assert _names(recent["entries"]) == ["note.txt"] and recent["truncated"] is True
 
 
+@pytest.mark.parametrize("command", ["stat", "readlink"])
+def test_ssh_name_search_leaves_out_only_the_name_whose_file_hangs(tmp_path, tools, monkeypatch, command):
+    monkeypatch.setattr(wf, "SSH_ROW_TIME_S", 2)
+    for name in ("hit1.txt", "hit2.txt", "hit3.txt"):
+        (tmp_path / name).write_text("x")
+    if command == "readlink":
+        (tmp_path / "hit2.txt").unlink()
+        (tmp_path / "hit2.txt").symlink_to("hit1.txt")
+    hangs = 'case "$*" in */hit2.txt*) exec sleep 30;; esac; exec "$real" "$@"'
+    shell = tools(tmp_path, **{command: hangs}, **({"realpath": "exit 1"} if command == "readlink" else {}))
+    started = time.monotonic()
+    found = wf.SshWorkspace(shell).search(str(tmp_path.resolve()), "hit", contents=False)
+    assert _names(found["names"]) == ["hit1.txt", "hit3.txt"] and found["truncated"] is True
+    assert time.monotonic() - started < 10
+
+
+def test_ssh_recent_keeps_what_it_read_before_a_file_that_hangs(tmp_path, tools, monkeypatch):
+    monkeypatch.setattr(wf, "SSH_WALK_TIME_S", SHORT_WALK_S)
+    for name in ("1.txt", "2.txt", "3.txt", "slow.txt"):
+        (tmp_path / name).write_text("x")
+    # As GNU's stat does: what it read waits for the end, unless stdbuf asked for each line as it comes.
+    shell = tools(tmp_path, stat='case "$*" in */slow.txt*) ;; *) exec "$real" "$@";; esac\n'
+                  'shift 3; read=\nfor f; do case $f in */slow.txt) continue;; esac\n'
+                  'l=$("$real" -c "%Y %s %n//" -- "$f"); if [ "${_STDBUF_O:-}" = L ]; then echo "$l"; else read="$read$l"; fi; done\n'
+                  'exec sleep 30')
+    recent = wf.SshWorkspace(shell).recent(str(tmp_path.resolve()))
+    assert _names(recent["entries"]) == ["1.txt", "2.txt", "3.txt"] and recent["truncated"] is True
+
+
+def test_ssh_links_to_secrets_never_fill_a_search_by_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(wf, "SEARCH_MAX_RESULTS", 3)
+    (tmp_path / "Keys" / ".SSH").mkdir(parents=True)
+    (tmp_path / "Keys" / ".SSH" / "work").write_text("x")
+    (tmp_path / ".Env.Local").write_text("x")
+    for index in range(10):
+        (tmp_path / f"hit{index}").symlink_to(("Keys/.SSH/work", ".Env.Local", "Keys/.SSH")[index % 3])
+    (tmp_path / "deeper").mkdir()
+    (tmp_path / "deeper" / "hit.txt").write_text("x")
+    found = ssh(tmp_path).search(str(tmp_path.resolve()), "hit", contents=False)
+    assert _names(found["names"]) == ["hit.txt"] and found["truncated"] is False
+
+
+def test_ssh_content_search_reads_nothing_past_its_limit(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_text("hay\n")
+    root = str(tmp_path.resolve())
+    line = f"{root}/a.txt\0" + "1:hay"
+    # All of the match but its last letter is within the limit.
+    monkeypatch.setattr(wf, "SEARCH_MAX_OUTPUT_BYTES", len(line) - 1)
+    found = ssh(tmp_path).search(root, "hay", contents=True)
+    assert found["matches"] == [] and found["truncated"] is True
+    monkeypatch.setattr(wf, "SEARCH_MAX_OUTPUT_BYTES", len(line))
+    found = ssh(tmp_path).search(root, "hay", contents=True)
+    assert _names(found["matches"]) == ["a.txt"] and found["truncated"] is True
+
+
+@pytest.mark.parametrize("quick", [True, False])
+def test_ssh_search_with_a_grep_that_knows_no_null_stops_at_a_file_that_hangs(tmp_path, tools, monkeypatch, quick):
+    monkeypatch.setattr(wf, "SSH_WALK_TIME_S", SHORT_WALK_S)
+    (tmp_path / "deeper").mkdir()
+    (tmp_path / "near.txt").write_text("needle\n")
+    (tmp_path / "deeper" / "slow.txt").write_text("needle\n")
+    shell = tools(tmp_path, grep='for a; do case $a in --null|-*I*) exit 2;; esac; done\n'
+                  f'case "$*" in {"-qiF" if quick else "-inF"}*/slow.txt) echo $$ >> "$log"; exec sleep 30;; esac; exec "$real" "$@"')
+    started = time.monotonic()
+    found = wf.SshWorkspace(shell).search(str(tmp_path.resolve()), "needle", contents=True)
+    assert _names(found["matches"]) == ["near.txt"] and found["truncated"] is True
+    assert time.monotonic() - started < 10
+    for pid in shell.log.read_text().split():  # nothing is left waiting there
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid), 0)
+
+
 def test_ssh_search_and_recent_open_nothing_in_a_folder_that_holds_keys(tmp_path, tools):
     keys = tmp_path / ".ssh"
     keys.mkdir()
