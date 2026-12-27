@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.22 (2026-12-27)
+
+### Fixes
+
+- A plugin that gets stuck when you type /new can't hold up a Hermes restart.
+
 ## 0.350.21 (2026-12-27)
 
 ### Fixes
