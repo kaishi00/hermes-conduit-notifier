@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.20 (2026-12-27)
+
+### Fixes
+
+- Typing /new in Conduit now tells Hermes' other plugins that a new chat took over (Hermes' session reset hook), so
+  one that carries a hand-off note into the new chat can. Needs the next Conduit app or desktop version.
+
 ## 0.350.19 (2026-12-27)
 
 ### Fixes
