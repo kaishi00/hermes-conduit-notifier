@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.351.2 (2026-12-27)
+
+### Fixes
+
+- Tapping an approval's notification opens the chat that asked, on its approval, instead of an empty chat that
+  says it couldn't be restored. A call about an approval and its row in Needs you open that chat too.
+
 ## 0.351.1 (2026-12-27)
 
 ### Fixes
