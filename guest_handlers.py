@@ -310,7 +310,8 @@ def _note_zone(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer",
     try:
         store, zone = loop.reminders.store, request.get("zone")
         # Only an app that shows reminders says its zone.
-        store.note_device(guest.id, peer.id, zone, shows=shows or zone is not None)
+        store.note_device(guest.id, peer.id, zone, shows=shows or zone is not None,
+                          can_ring=request.get("rings") is True)
         if request.get("turn"):
             store.note_turn_zone(request["turn"], guest.id, zone)
     except Exception as exc:  # noqa: BLE001 - the message still goes; a reminder uses the zone kept before
@@ -1327,6 +1328,16 @@ def on_reminders(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer
     return body if guest_protocol.encoded_len(body) <= guest_protocol.DONE_PART_BYTES else refused(request, "too_large")
 
 
+def on_ring(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """A reminder's call answered or declined on this device. Only an ok lets it speak the words, which come
+    with it; the others are told right away."""
+    code, call = loop.reminders.calls.settle(guest, peer.id, request["id"], request["did"])
+    if call is None:
+        return refused(request, code)
+    loop.reminders.tell_ended()
+    return guest_protocol.reply_body(request["req"], {"text": call.text, "bot": call.profile, "due": call.due})
+
+
 def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: str, text: str) -> None:
     """A guest's notification for their turn's close (``response.ready`` with
     the reply's first words, ``turn.failed``) or prompt (``approval.needed``),
@@ -1368,4 +1379,5 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.FILE: on_file,
     guest_protocol.PUSH: on_push,
     guest_protocol.REMINDERS: on_reminders,
+    guest_protocol.RING: on_ring,
 }

@@ -737,7 +737,7 @@ def test_a_removed_bots_reminders_dont_count(records, store):
 @pytest.mark.parametrize("args", [
     {"at": "2026-12-26T14:00"}, {"at": "tomorrow"}, {}, {"at": "2099-01-01T09:00"},
     {"at": "2026-12-26T17:00", "text": " "}, {"at": "2026-12-26T17:00", "repeat": "sometimes"},
-    {"at": "2026-12-26T17:00", "how": "call"}, {"at": "2026-12-26T17:00", "repeat": "weekly", "days": ["noday"]},
+    {"at": "2026-12-26T17:00", "how": "fax"}, {"at": "2026-12-26T17:00", "repeat": "weekly", "days": ["noday"]},
     {"in_minutes": True}, {"at": "2026-12-26T17:00", "in_minutes": 20}, {"at": "2026-12-26T17:00", "every": 2}])
 def test_what_cant_be_kept_is_said_and_nothing_kept(records, store, call, args):
     guest = add_guest(records, "dev-a")
