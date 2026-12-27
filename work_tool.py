@@ -7586,14 +7586,21 @@ def _process_receipt(home: Path, work: work_store.Work, session_id: str, result:
         data = json.loads(result) if isinstance(result, str) else result
     except ValueError:
         return
-    if not isinstance(data, dict) or not isinstance(data.get("session_id"), str) or not data["session_id"]:
+    if not isinstance(data, dict):
         return
-    notified = data.get("notify_on_complete") is True and not data.get("error") and data.get("exit_code") == 0
-    owner = _live_owner(data["session_id"], session_id) if notified else None
+    yielded = data.get("status") == work_runtime.YIELDED
+    if not yielded and (not isinstance(data.get("session_id"), str) or not data["session_id"]):
+        return
+    recorded = False
     try:
-        work_runtime.record(work_store.Store(home),work,data,call)
+        recorded = work_runtime.record(work_store.Store(home),work,data,call)
     except Exception:
         logger.warning('assignment: launch not recorded',exc_info=True)
+    # The yielded result alone says notify even when Hermes disabled it.
+    notified = bool(recorded) if yielded else work_runtime.notified_launch(data)
+    owner = _live_owner(data["session_id"], session_id) if notified else None
+    if yielded and owner is None:
+        notified = False
     with _wake_lock:
         began = _turn_began.get(_began_key(home, work.ref))
         if began is not None and work.turn_at == began:

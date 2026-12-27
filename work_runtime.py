@@ -555,29 +555,48 @@ def hear(home,con,a):
         return
 
 
+YIELDED='yielded_to_background'
+
+
+def notified_launch(data):
+    """A launch, never evidence of completion. Hermes adopts a running foreground command on redirect."""
+    if data.get('notify_on_complete') is not True:return False
+    if data.get('status')==YIELDED:
+        return ('exit_code' in data and data['exit_code'] is None and 'error' in data and data['error'] is None
+                and type(data.get('pid')) is int and data['pid']>0)
+    return data.get('exit_code')==0 and not data.get('error')
+
+
 def record(store,w,data,call=''):
     if not enabled(store.home):return
-    name=data['session_id']
-    if not re.fullmatch('proc_[0-9a-f]{12}',name):return
+    name=data.get('session_id')
+    exact=isinstance(name,str) and re.fullmatch('proc_[0-9a-f]{12}',name)
+    if not exact and data.get('status')!=YIELDED:return
     reg=registry()
-    job=reg.get(name) if reg else None
+    # Hermes also resolves short prefixes. Never look one up as launch evidence.
+    job=reg.get(name) if exact and reg else None
     with store._db() as con:
         a=get(con,w.ref)
-        if not a or a['state']!='working' or not current(con,a) or name in a['jobs']:return
+        if not a or a['state']!='working' or not current(con,a) or (exact and name in a['jobs']):return
         if len(a['jobs'])>=JOBS:  # those that ended and were told make room
             if all(j['seen'] is False or k in a.get('deferred',{}) for k,j in a['jobs'].items()):hear(store.home,con,a)
             a['jobs']={k:j for k,j in a['jobs'].items() if not j['seen'] or k in a.get('deferred',{})}
         if (not job or job.id!=name or job.parent_session_id!=w.session_id or not job.owner_task_id
                 or not job.session_key or job.detached is not False or job.pid!=data.get('pid')
                 or type(job.pid) is not int or not w.turn_at<=job.started_at<=time.time()
-                or job.notify_on_complete is not True or data.get('notify_on_complete') is not True
-                or data.get('exit_code')!=0 or data.get('error') or len(a['jobs'])>=JOBS):
+                or job.notify_on_complete is not True or not notified_launch(data) or len(a['jobs'])>=JOBS
+                or (data.get('status')==YIELDED and not con.execute(
+                    "SELECT 1 FROM steps WHERE ref=? AND session_id=? AND tool='terminal' AND tool_call_id=? "
+                    "AND outcome='ok' AND ? BETWEEN started_at AND ended_at",
+                    (w.ref,w.session_id,call,job.started_at)).fetchone())):
             a['uncertain']=True
             save(con,a,'working','unverified-launch')
             return
         a['jobs'][name]=dict(identity=identity(job),started=job.started_at,tries=0,next=0,seen=False,call=call,host=work_store.host_stamp(),route=job.session_key)
+        if data.get('status')==YIELDED:a['jobs'][name]['yielded']=True
         if call.startswith(CELL):a['jobs'][name]['pid']=job.pid  # its launch has no message of its own to read this from
         save(con,a,'working','job:'+name)
+        return True
 
 
 def admission(home,sid,name,started,route,*,finishing=False,now=''):
@@ -589,7 +608,10 @@ def admission(home,sid,name,started,route,*,finishing=False,now=''):
         for rid,status,outcome,payload in rows:
             obj=json.loads(payload)
             info=obj.get('local_automation_v1') or obj.get('native_text_v1',{}).get('automation',{})
-            if key in info.get('identities',[info.get('identity')]):
+            ids=info.get('identities',[info.get('identity')])
+            if not isinstance(ids,list):return 'refused'
+            if key in ids:
+                if ids.count(key)!=1:return 'refused'
                 if (info.get('owner')!=sid or info.get('target')!=sid or info.get('route')!=route
                         or info.get('identity')!=rid or info.get('display_kind')!='process_complete'):
                     return 'refused'
@@ -622,8 +644,8 @@ def _consumed_snapshot(home,a,name,entry,job):
                         (sid,entry['call'],entry['started'])).fetchall()
         if len(rows)!=1:raise ValueError('launch')
         launch=json.loads(rows[0][1]);pid=launch.get('pid') if isinstance(launch,dict) else None
-        if (type(pid) is not int or pid<=0 or launch.get('session_id')!=name or launch.get('error')
-                or launch.get('notify_on_complete') is not True or launch.get('exit_code')!=0
+        if (type(pid) is not int or pid<=0 or launch.get('session_id')!=name or not notified_launch(launch)
+                or (entry.get('yielded') and not entry['call'].startswith(CELL) and launch.get('status')!=YIELDED)
                 or token(name,job.started_at,pid,sid,job.owner_task_id,job.session_key)!=entry['identity']):
             raise ValueError('launch identity')
         key=json.dumps(['completion',name,job.started_at],separators=(',',':'))
@@ -680,6 +702,7 @@ def read_by_owner(home,a,name,entry,job):
                 try:got=json.loads(content)
                 except ValueError:continue
                 if (isinstance(got,dict) and got.get('status')=='exited' and not got.get('error') and type(got.get('exit_code')) is int
+                        and (not entry.get('yielded') or (got.get('session_id',name)==name and got.get('pid',job.pid)==job.pid))
                         and got['exit_code']==job.exit_code and got.get('command') and got['command']==getattr(job,'command',None)):return mid
     except sqlite3.Error:pass
     return None
@@ -1196,6 +1219,10 @@ def _settle(store,w,body,began,failed):
                 read=read_by_owner(store.home,a,name,j,job) if status in ('missing','failure') else None
                 if bad:
                     status=failure_delivery(store.home,con,a,name,job,finishing=True)
+                    # A yielded call returned partial output. Delivery of a failed exit does not
+                    # turn that launch turn's report into a verified result.
+                    if j.get('yielded') and j['started']>=began and intent=='completed':
+                        save(con,a,'blocked','process-failure');return False
                     if status!='missing' or not (owed or gave):read=None  # a failed job still clears nothing for the bot's own work
                 if read:
                     j['seen']=True
