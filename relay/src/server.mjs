@@ -692,6 +692,8 @@ async function route(request, response) {
     // The Watch only hears of a ring it was rung with. A phone that has rung
     // out gets no stop (RING_PHONE_RINGS_MS); one the call reached late, still
     // ringing, reads the settle here itself.
+    // A Watch's settle always reaches the phone: it starts the Watch's call or
+    // tells Hermes of its decline.
     const phoneRangOut = settle.by === 'computer' && Date.now() - ring.createdAt >= RING_PHONE_RINGS_MS;
     const stops = [];
     for (const device of ['phone', 'watch']) {

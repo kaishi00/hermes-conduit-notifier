@@ -443,7 +443,7 @@ gateway-bound inactive records still require separately reviewed maintenance.
 | DELETE | `/v1/watch-tools/grants/:id` | Close a grant (either side; always 204, so a wrong key learns nothing) |
 | GET (WebSocket) | `/v1/watch-audio/:id/host` | The gateway's side of a Watch call's audio (a grant opened with `audio: true`) |
 | GET (WebSocket) | `/v1/watch-audio/:id/watch` | The Watch's side of it (the grant's relay key) |
-| POST | `/v1/rings/:id/settled` | The phone or the Watch answered or declined a call that rings on both (0.10+; the ring's token from the call push). A computer may also settle `by: "computer"` with outcome `answered` or `declined` (0.35+; `declined` stops the phone/Watch without counting as answered); the first settle wins, later ones answer 409 `already_settled` |
+| POST | `/v1/rings/:id/settled` | The phone or the Watch answered or declined a call that rings on both (0.10+; the ring's token from the call push). A computer may also settle `by: "computer"` with outcome `answered` or `declined` (0.35+; `declined` stops the phone/Watch without counting as answered (a computer's settle 45 s or more in stops only the Watch, relay 0.35.1+)); the first settle wins, later ones answer 409 `already_settled` |
 | GET | `/v1/rings/:id/settled` | How the ring settled, for a device whose stop push didn't land: 204 while it rings, else `{id, by, settled}` and the Watch's sealed `start` when it answered (0.34+; the ring's token as the bearer, `no-store`) |
 | PUT | `/v1/rings/:id/session` | The phone stores the sealed session of a call the Watch answered (0.11+; the ring's token) |
 | GET | `/v1/rings/:id/session` | The Watch fetches it, waiting up to `?wait=20` seconds (0.11+; the ring's token as the bearer) |
