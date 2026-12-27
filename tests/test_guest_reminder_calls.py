@@ -270,7 +270,7 @@ def test_their_watch_never_rings_or_takes_the_answer(loop, lane, records, relay,
     assert ring(loop, lane, "dev-b", call_id)["code"] == "gone"
     assert ring(loop, lane, "dev-b", call_id, "decline")["code"] == "gone"
     assert ring(loop, lane, "dev-a", call_id)["ok"]
-    assert "ring" not in told(lane, "dev-b")[0]
+    assert all("ring" not in body for body in told(lane, "dev-b"))
 
 
 def test_with_only_their_watch_it_is_a_reminder_not_a_call(loop, lane, records, store, clock, notes, monkeypatch):
