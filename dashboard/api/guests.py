@@ -343,8 +343,9 @@ async def post_guest_invite(request: Request, response: Response) -> Any:
 async def get_guests(request: Request, response: Response) -> Any:
     """Every guest with their devices, usage today and this month (turns, and
     tokens where Hermes reported them), Always allows and whether they're
-    revoked (a revoke still finishing), and ``private_sessions``: the
-    Private guest chats the owner's chat lists leave out."""
+    revoked (a revoke still finishing), ``private_sessions``: the Private
+    guest chats the owner's chat lists leave out, and ``shared_sessions``:
+    who started each Shared chat a guest did."""
     response.headers["Cache-Control"] = "no-store"
     handlers = _module("guest_handlers")
     return await _route(request, lambda loop: handlers.owner_view(loop.records, loop.ledger), "list")
