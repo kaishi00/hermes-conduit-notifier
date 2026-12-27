@@ -2225,10 +2225,11 @@ test('plugin-supplied dashboard_id can never affect the REAL APNs payload; null 
   // Dedicated relay with payload capture so assertions run against the
   // actual outgoing APNs notification, not /v1/meta or the event ack.
   const capturePath = join(dir, `capture-${Date.now()}.jsonl`);
-  const captureRelay = await startRelay(port + 2000, 'accept', join(dir, 'relay-data-capture.json'), {
+  const capturePort = await freePort();
+  const captureRelay = await startRelay(capturePort, 'accept', join(dir, 'relay-data-capture.json'), {
     APNS_CAPTURE_PATH: capturePath,
   });
-  const captureBase = `http://127.0.0.1:${port + 2000}`;
+  const captureBase = `http://127.0.0.1:${capturePort}`;
   try {
     const registered = await api(captureBase, '/v1/installations', {
       method: 'POST',
@@ -2315,7 +2316,7 @@ test('plugin-supplied dashboard_id can never affect the REAL APNs payload; null 
       'the attacker-chosen identity never reaches the wire'
     );
   } finally {
-    captureRelay.kill();
+    await stopRelay(captureRelay);
   }
 });
 
@@ -2325,10 +2326,11 @@ test('full collision matrix: one installation, two gateways, identical dashboard
   // plugin-minted request_id. Nothing may swallow, answer, cancel, or
   // rebind anything across the gateway boundary.
   const capturePath = join(dir, `capture-matrix-${Date.now()}.jsonl`);
-  const matrixRelay = await startRelay(port + 3000, 'accept', join(dir, 'relay-data-matrix.json'), {
+  const matrixPort = await freePort();
+  const matrixRelay = await startRelay(matrixPort, 'accept', join(dir, 'relay-data-matrix.json'), {
     APNS_CAPTURE_PATH: capturePath,
   });
-  const matrixBase = `http://127.0.0.1:${port + 3000}`;
+  const matrixBase = `http://127.0.0.1:${matrixPort}`;
   try {
     const registered = await api(matrixBase, '/v1/installations', {
       method: 'POST',
@@ -2497,7 +2499,7 @@ test('full collision matrix: one installation, two gateways, identical dashboard
     assert.equal(lyingEntry.notification.payload.conduit.gateway_id, gaId, 'event-body gateway_id is dropped');
     assert.equal(lyingEntry.notification.payload.conduit.dashboard_id, dashboardA, 'event-body dashboard_id is dropped');
   } finally {
-    matrixRelay.kill();
+    await stopRelay(matrixRelay);
   }
 });
 

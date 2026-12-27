@@ -47,7 +47,8 @@ export async function startRelay(port, env, { timeoutMs = 10_000 } = {}) {
     };
     const timer = setTimeout(() => fail(`did not start in ${timeoutMs} ms`), timeoutMs);
     // 'close', not 'exit': everything it wrote has arrived by then.
-    child.once('close', (code, signal) => { clearTimeout(timer); fail(`ended before it listened (${signal ?? code})`); });
+    const ended = (code, signal) => { clearTimeout(timer); fail(`ended before it listened (${signal ?? code})`); };
+    child.once('close', ended);
     for (const stream of [child.stdout, child.stderr]) {
       let pending = '';
       stream.setEncoding('utf8');
@@ -58,7 +59,7 @@ export async function startRelay(port, env, { timeoutMs = 10_000 } = {}) {
           let entry;
           try { entry = JSON.parse(line); } catch { continue; }
           child.logs.push(entry);
-          if (entry?.message === 'Conduit push relay listening') { clearTimeout(timer); resolve(); }
+          if (entry?.message === 'Conduit push relay listening') { clearTimeout(timer); child.off('close', ended); resolve(); }
         }
       });
     }
