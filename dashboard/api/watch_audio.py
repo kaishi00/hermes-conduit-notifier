@@ -95,6 +95,8 @@ WATCH_AUDIO_MAX_LIMIT_MINUTES = 24 * 60
 WATCH_AUDIO_GOODBYE_S = 8.0
 # How long a second try waits for the gateway to close the first try's session.
 WATCH_AUDIO_CLOSE_WAIT_S = 10.0
+# And how long one that was refused for it does: as long as that close can take.
+WATCH_AUDIO_SLOW_CLOSE_WAIT_S = gpt_live.GPT_LIVE_REQUEST_TIMEOUT_S
 WATCH_AUDIO_LIMIT_REACHED = "This call reached its time limit on Nous credits."
 # Conduit's own words for it on the phone (GPTLiveConversationController.timeLimitGoodbye).
 WATCH_AUDIO_LIMIT_GOODBYE = ("[Conduit: this call has reached the time limit the user set. Tell them in one short "
@@ -797,6 +799,8 @@ class _GptLiveWatchSession(_WatchAudioSession):
         self.held: list = []
         # Nous sessions this call opened, closed on the gateway as each ends.
         self.releases: list = []
+        # Their closes that aren't done yet.
+        self.closing: list = []
 
     async def forward(self, kind: int, plain: bytes) -> None:
         if not self.live:
@@ -812,7 +816,7 @@ class _GptLiveWatchSession(_WatchAudioSession):
         for stun in ((), WATCH_AUDIO_STUN):
             if self.bridge.limit_left() == 0:
                 raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
-            closing: list = []
+            carried = False  # whether any audio could reach the Watch
             helper = _GptLiveHelper(self)
             self.helper = helper
             try:
@@ -820,6 +824,7 @@ class _GptLiveWatchSession(_WatchAudioSession):
                 if await self._connect(helper, retry=not stun):
                     if self.bridge.limit_left() == 0:  # it ran out while this one connected
                         raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
+                    carried = True
                     await self._started(helper)
                     self.bridge.start_limit()
                     await _first_done(self.bridge.limit_left(), self.stopping.wait(), helper.ended.wait())
@@ -834,17 +839,24 @@ class _GptLiveWatchSession(_WatchAudioSession):
             finally:
                 self.live = False
                 # Before the helper's own close, which can take seconds or be cancelled.
-                # One that never connected carried no audio: it isn't one of the day's calls.
+                # One that never started for the Watch carried no audio: it isn't one of the day's calls.
                 while self.releases:
-                    closing.append(gpt_live.release_nous_session_later(*self.releases.pop(),
-                                                                       unused=not helper.connected.is_set()))
+                    closed = gpt_live.release_nous_session_later(*self.releases.pop(), unused=not carried)
+                    if closed is not None:
+                        self.closing.append(asyncio.wrap_future(closed))
                 await helper.close()
             # Trying again opens another session: this one's place has to be free
             # first, on an account that may hold only so many.
-            waiting = [asyncio.wrap_future(future) for future in closing if future is not None]
-            if waiting:
-                await asyncio.wait(waiting, timeout=WATCH_AUDIO_CLOSE_WAIT_S)
+            await self._closed(WATCH_AUDIO_CLOSE_WAIT_S)
+            if self.stopping.is_set():
+                return
         raise self._unreachable()
+
+    async def _closed(self, timeout: float) -> None:
+        """Waits for this call's earlier sessions to close, or for it to be stopped."""
+        if self.closing:
+            await _first_done(timeout, asyncio.wait(self.closing), self.stopping.wait())
+        self.closing = [future for future in self.closing if not future.done()]
 
     async def _say_goodbye(self, helper: _GptLiveHelper) -> None:
         await helper.write("E", json.dumps({"type": "session.commentary.append", "content": WATCH_AUDIO_LIMIT_GOODBYE,
@@ -887,8 +899,20 @@ class _GptLiveWatchSession(_WatchAudioSession):
                 briefing=request.get("briefing"), greeting=request.get("greeting"),
                 call_opening=request.get("call_opening"), billing=self.bridge.billing)
 
+        # The first try's place, in the day's count or on the account, comes back once it's closed.
+        held = bool(self.closing)
         try:
-            answer = await gpt_live.start_gpt_live_session(profile, start)
+            try:
+                answer = await gpt_live.start_gpt_live_session(profile, start)
+            except core.TokenError as exc:
+                if exc.status != 429 or not held:
+                    raise
+                await self._closed(WATCH_AUDIO_SLOW_CLOSE_WAIT_S)
+                if self.stopping.is_set():
+                    return False
+                if self.bridge.limit_left() == 0:
+                    raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
+                answer = await gpt_live.start_gpt_live_session(profile, start)
         except asyncio.TimeoutError:
             raise WatchAudioFailure("unreachable", "GPT-Live timed out starting the call")
         except core.TokenError as exc:

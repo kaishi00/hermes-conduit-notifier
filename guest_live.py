@@ -44,8 +44,8 @@ if TYPE_CHECKING:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 # How the host reaches OpenAI: dashboard/api/guest_live.py sets it in the process that serves guests.
-# ``ready(bot)``, ``allowed(bot)``, ``open(bot, offer, instructions, person, on_session)`` and
-# ``reopen(bot, session_id, origin)``; a session's ``origin`` is where, and with which key, it was opened.
+# ``ready(bot)``, ``allowed(bot)``, ``open(bot, offer, instructions, person, on_session)``, which calls
+# ``on_session(session_id, origin)``, and ``reopen(bot, session_id, origin)``; a session's ``origin`` is where, and with which key, it was opened.
 provider: Any = None
 
 RECV_S = 0.25
@@ -156,8 +156,8 @@ class _Call:
         self.answered: dict[str, str] = {}
         # On standby the voice says nothing until someone speaks, so what it's to say waits for that.
         self.paused = False
-        # (delegation, event type, words) for the voice, from the turns' threads.
-        self.outbox: "queue.Queue[tuple[Optional[str], str, str]]" = queue.Queue()
+        # (delegation, event type, words, whether they say it never ran) for the voice, from the turns' threads.
+        self.outbox: "queue.Queue[tuple[Optional[str], str, str, bool]]" = queue.Queue()
         # What's left of the one being said: a dropped socket goes on from here.
         self.sending: list[dict] = []
 
@@ -180,6 +180,9 @@ class Calls:
         self._lock = threading.Lock()
         self._calls: dict[str, _Call] = {}
         self._turns: dict[str, tuple[_Call, str]] = {}
+        # Where, and with which key, each call not known to be closed was made: the bot's key may change
+        # before it is. In memory only, so a restart has just the bot's key as it is then.
+        self._origins: dict[str, Any] = {}
         # A call in the ledger isn't known to be closed.
         self._unsettled = False
         self._recovered_at = 0.0
@@ -264,7 +267,7 @@ class Calls:
             call.waiting.pop(request["delegation"], None)
             call.chat = chat_id
             if request["delegation"] in call.late:
-                call.outbox.put((request["delegation"], "session.thinking.append", GOT_THROUGH))
+                call.outbox.put((request["delegation"], "session.thinking.append", GOT_THROUGH, False))
             return True
 
     def not_started(self, guest: "Guest", peer: "GuestPeer", request: dict, code: Any) -> None:
@@ -275,7 +278,7 @@ class Calls:
             call.waiting.pop(request["delegation"], None)
             if request["delegation"] in call.answered:
                 return  # sent twice: its answer is, or will be, said
-        call.outbox.put((request["delegation"], "session.commentary.append", NOT_STARTED.get(code, NOT_STARTED[None])))
+        call.outbox.put((request["delegation"], "session.commentary.append", NOT_STARTED.get(code, NOT_STARTED[None]), True))
 
     # --- What the voice is told ------------------------------------------------------
 
@@ -309,7 +312,7 @@ class Calls:
         with self._lock:
             call, delegation = self._turns.get(turn_id, (None, ""))
         if call is not None and not call.over.is_set():
-            call.outbox.put((delegation, kind, text))
+            call.outbox.put((delegation, kind, text, False))
 
     # --- Ending from outside ----------------------------------------------------------
 
@@ -363,7 +366,7 @@ class Calls:
         seconds, closed = None, not row["session"]
         if not closed and provider is not None:
             try:
-                seconds, closed = _finish(provider.reopen(row["bot"], row["session"], None))
+                seconds, closed = _finish(self._reopen(row))
             except Gone:
                 closed = True
             except Exception as exc:  # noqa: BLE001 - tried again
@@ -372,11 +375,28 @@ class Calls:
             if self.loop.clock() - row["started_at"] < GIVE_UP_S:
                 return False
             logger.warning("A guest's Live call was never confirmed closed: given up after a day")
+        self._origins.pop(row["id"], None)
         if seconds is None and row["session"]:
             seconds = max(row["seconds"] or 0, MIN_S)  # it was made, so it was billed
         self.loop.ledger.end_call(row["id"], row["reason"] or "host_restarted", seconds)
         logger.info("Closed a guest's Live call left open")
         return True
+
+    def _reopen(self, row: dict) -> Any:
+        """The call as it was made, else (that key may be revoked by now) with the bot's key as it is."""
+        origin = self._origins.get(row["id"])
+        if origin is None:
+            return provider.reopen(row["bot"], row["session"], None)
+        try:
+            return provider.reopen(row["bot"], row["session"], origin)
+        except Gone:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the other key is still worth a try
+            logger.info("A Live call left open not reached as it was made (%s)", type(exc).__name__)
+        try:
+            return provider.reopen(row["bot"], row["session"], None)
+        except Gone:  # maybe another account's key: not proof that it's closed
+            raise LiveError("live_failed") from None
 
     def wait_idle(self, timeout: float) -> bool:
         until = time.monotonic() + timeout
@@ -427,8 +447,12 @@ class Calls:
                 raise LiveError("not_yours" if wrong in ("revoked", "access_changed") else "unavailable")
             names = {"bot": session_titles._bot_name(self.loop.profile_home(call.bot)), "guest": call.guest.name}
             person = hashlib.sha256(f"conduit-guest:{call.guest.id}".encode()).hexdigest()
-            session = provider.open(call.bot, call.asks[0]["sdp"], RULES.format(**names), person,
-                                    lambda session_id: ledger.set_call_session(call.id, session_id))
+
+            def made(session_id: str, origin: Any) -> None:
+                self._origins[call.id] = origin
+                ledger.set_call_session(call.id, session_id)
+
+            session = provider.open(call.bot, call.asks[0]["sdp"], RULES.format(**names), person, made)
             call.started = call.beat = time.monotonic()
             wrong = call.reason or self._wrong(call)  # it may have gone while OpenAI answered
             if wrong is None and not provider.allowed(call.bot):
@@ -501,8 +525,7 @@ class Calls:
                 late = [key for key, came in call.waiting.items() if now - came >= HANDOVER_S]
                 for delegation in late:
                     del call.waiting[delegation]
-                    call.late.add(delegation)
-                    call.outbox.put((delegation, "session.commentary.append", NOT_STARTED[None]))
+                    call.outbox.put((delegation, "session.commentary.append", NOT_STARTED[None], True))
             try:
                 self._send_waiting(call, session)
                 event = session.recv(RECV_S)
@@ -543,11 +566,14 @@ class Calls:
                 call.sending.pop(0)
                 continue
             try:
-                delegation, kind, text = call.outbox.get_nowait()
+                delegation, kind, text, never_ran = call.outbox.get_nowait()
             except queue.Empty:
                 return
-            if text == NOT_STARTED[None] and delegation in call.answered:
-                continue  # it got through before this was said
+            if never_ran:
+                with self._lock:
+                    if delegation in call.answered:
+                        continue  # it got through before this was said
+                    call.late.add(delegation)
             known = delegation if delegation in call.delegations else None
             call.sending = [{"type": kind, "delegation_id": known, "content": piece} for piece in pieces(text)]
 
@@ -597,7 +623,9 @@ class Calls:
             self._calls.pop(call.id, None)
             for turn_id in [turn_id for turn_id, (owner, _) in self._turns.items() if owner is call]:
                 del self._turns[turn_id]
-        if noted and not closed:
+        if closed:
+            self._origins.pop(call.id, None)
+        elif noted:
             self._unsettled = True
         call.closed.set()
 
