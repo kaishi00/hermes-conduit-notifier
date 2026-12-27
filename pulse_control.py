@@ -516,10 +516,12 @@ def _do_it_route(like: dict, chat: Any, workers: dict) -> dict[str, str]:
 
 
 def _do_it_likes(pulse_store: Any, home: Optional[Path], cards: list[dict], chat: Any, workers: dict,
-                 now: float) -> dict[int, dict[str, str]]:
+                 elsewhere: dict[tuple[str, str], str], now: float) -> dict[int, dict[str, str]]:
     """The cards' "do_it_like", by card id: where Do it went the last time
     it got a card of the same kind (pulse_learning.lesson_kind) done, within
-    DO_IT_LIKE_S; a card's own Do it is no lesson for itself."""
+    DO_IT_LIKE_S; a card's own Do it is no lesson for itself, and "own" is
+    left out for a card from a scheduled job's run (``elsewhere``), which
+    takes no messages."""
     worked = pulse_store.routes_that_worked([pulse_learning.lesson_kind(card) for card in cards], now - DO_IT_LIKE_S)
     if not worked:
         return {}
@@ -532,7 +534,10 @@ def _do_it_likes(pulse_store: Any, home: Optional[Path], cards: list[dict], chat
     for card in cards:
         like = worked.get(pulse_learning.lesson_kind(card))
         if like is not None and like["card_id"] != card["id"]:
-            out[card["id"]] = _do_it_route(like, chat, workers)
+            route = _do_it_route(like, chat, workers)
+            own = (card.get("profile") or "", card.get("chat_id") or "")
+            if route["route"] != "own" or elsewhere.get(own) != pulse_followup.CRON:
+                out[card["id"]] = route
     return out
 
 
@@ -551,9 +556,11 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     from a Kanban task's worker has "kanban_task", the task's id ("" when
     unknown): the app shows the task, and Do it starts a new chat. A card
     whose chat Do it goes past by default has "do_it_elsewhere" ("gateway"
-    for a messaging platform's chat, "idle" for one quiet for three days):
-    the app opens a new chat, or Settings > Pulse's Bot Chat, in its place,
-    and a long press can still pick the card's own chat (issue 3827).
+    for a messaging platform's chat, "idle" for one quiet for three days,
+    "cron" for a scheduled job's run): the app opens a new chat, or Settings
+    > Pulse's Bot Chat, in its place, and a long press can still pick the
+    card's own chat (issue 3827), but not a job's run, which takes no
+    messages (hermes-conduit issue 5522).
     A card of a kind Do it got done lately has "do_it_like": {"route":
     "bot", "new" or "own", "profile": the bot's profile for "bot"}, where
     Do it went the last time it got one done (pulse_store.routes_that_worked,
@@ -577,11 +584,12 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
     # A card from a Kanban task's worker names the task (pulse_followup.worker_tasks).
     workers = pulse_followup.worker_tasks(Path(home), cards) if home is not None else {}
     events = _card_events(Path(home), cards) if looks and home is not None else {}
-    # A card whose chat is a messaging platform's or has gone quiet: Do it
-    # opens a new chat by default (issue 3827), the chat itself one pick away.
+    # A card whose chat is a messaging platform's, has gone quiet or is a
+    # scheduled job's run: Do it opens a new chat by default (issue 3827),
+    # the chat itself one pick away unless it's a job's run (issue 5522).
     elsewhere = _do_it_elsewhere(home, cards, chat, workers, now)
     # Where Do it last got a card of the same kind done: the app offers it first.
-    likes = _do_it_likes(pulse_store, home, cards, chat, workers, now)
+    likes = _do_it_likes(pulse_store, home, cards, chat, workers, elsewhere, now)
     line_states = pulse_learning.brief_line_states(pulse_store, cards) if looks else {}
     entries = []
     for card in cards:
@@ -931,10 +939,11 @@ def bring_up(pulse_store: Any, candidate_id: Any, home: Optional[Path] = None,
     if task is not None:
         entry["kanban_task"] = task
     chat = pulse.home_chat(pulse_store, Path(home))[0] if home is not None else None
-    reason = _do_it_elsewhere(home, [card], chat, workers, now).get(key)
+    elsewhere = _do_it_elsewhere(home, [card], chat, workers, now)
+    reason = elsewhere.get(key)
     if reason:
         entry["do_it_elsewhere"] = reason
-    like = _do_it_likes(pulse_store, home, [card], chat, workers, now).get(card["id"])
+    like = _do_it_likes(pulse_store, home, [card], chat, workers, elsewhere, now).get(card["id"])
     if like is not None:
         entry["do_it_like"] = like
     return entry

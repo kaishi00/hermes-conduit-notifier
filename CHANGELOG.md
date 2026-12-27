@@ -15,6 +15,22 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.24 (2026-12-27)
+
+### Fixes
+
+- Do it on a Pulse card that a scheduled job added opens a new chat (or the
+  Bot Chat picked in Settings > Pulse). Before, it went to the job's own chat,
+  where Hermes refuses messages.
+
+## 0.350.23 (2026-12-27)
+
+### Fixes
+
+- A bot whose name is its profile's with capitals ("Homie" for homie) now
+  pairs under that name, not the computer's. Pair it again to rename one
+  that's already paired.
+
 ## 0.350.22 (2026-12-27)
 
 ### Fixes

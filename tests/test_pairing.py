@@ -109,6 +109,28 @@ def test_an_unnamed_pairing_takes_the_bots_name(tmp_path, monkeypatch):
     assert sent[-1]["gateway_name"] == "Studio"
 
 
+@pytest.mark.parametrize("profile, title, name", [
+    ("homie", "Homie", "Homie"),
+    ("Homie", "Homie", "Homie"),  # a request's spelling of the profile, not its id
+    ("homie", "homie", "box Hermes (homie)"),
+    ("default", "Default", "Default"),
+    ("default", "default", "box Hermes"),
+])
+def test_a_bots_name_that_capitalizes_its_id_is_kept(tmp_path, monkeypatch, profile, title, name):
+    # The name is read from profile.yaml, as a real pairing reads it (issue 2063).
+    client = api.self_update._plugin_client()
+    titles = importlib.import_module(f"{client.__package__}.session_titles")
+    home = tmp_path if profile == "default" else tmp_path / "profiles" / "homie"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "profile.yaml").write_text(f"display_name: homie\nui_meta:\n  hermes-bots:\n    title: {title}\n")
+    monkeypatch.setattr(titles, "_home", lambda: home)
+    calls = []
+    api.pairing.pair_profile({"pairing_code": CODE}, profile=profile, path=tmp_path / "s.json",
+                             claim=_recording_claim(calls))
+    assert calls[0][2] == name
+    assert client.default_gateway_name(profile) == name  # the CLI's pairing
+
+
 def test_an_unnamed_profile_comes_from_the_dashboards_home(tmp_path, monkeypatch):
     # A dashboard scoped to a named profile names the gateway as the CLI does.
     client = api.self_update._plugin_client()

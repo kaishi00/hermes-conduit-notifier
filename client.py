@@ -345,8 +345,9 @@ def default_gateway_name(profile: str | None = None) -> str:
         logger.debug("No bot name for the pairing", exc_info=True)
     scoped = (profile or "").strip()
     main = scoped.lower() in ("", "default", "current")
-    # A name that is only the profile id names it no more than the id.
-    if bot and bot.lower() != ("default" if main else scoped).lower():
+    # A name that is only the profile id names it no more than the id. Ids are
+    # lowercase, so "Homie" for homie is a name someone gave (issue 2063).
+    if bot and bot != ("default" if main else scoped.lower()):
         return bot[:80]
     name = f"{socket.gethostname()} Hermes"
     return (name if main else f"{name} ({scoped})")[:80]
