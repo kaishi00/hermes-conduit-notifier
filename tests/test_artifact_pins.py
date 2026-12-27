@@ -287,6 +287,27 @@ def test_an_undo_leaves_what_an_earlier_removal_did(tmp_path):
     assert store.view() == {}
 
 
+@pytest.mark.parametrize("escaped", [False, True])
+def test_whatever_a_removal_could_send_its_undo_can(client, tmp_path, escaped):
+    def post(body):
+        text = json.dumps(body, ensure_ascii=False)
+        return client.post(f"{BASE}/artifacts/removed", content=(text.replace("/", "\\/") if escaped else text).encode(),
+                           headers={"content-type": "application/json"})
+
+    ids = [f"/{n:03}" + "/a" * 2_040 for n in range(200)]
+    assert post({"remove": ids}).json()["changed"] == 200
+    was = post({"remove": ids}).json()["was"]
+    assert len(was) == 200
+    earlier = {key: at - 50 for key, at in was.items()}
+    assert post({"restore": ids, "was": earlier}).json()["changed"] == 200
+    assert pins.RemovedStore(tmp_path / "home").view() == earlier
+    assert post({"restore": ids}).json()["changed"] == 200
+    # A removal is held to what it was: a larger one could never be undone.
+    wide = [f"/{n:03}" + "\u00e9" * 4_000 for n in range(200)]
+    assert post({"remove": wide}).status_code == 413
+    assert pins.RemovedStore(tmp_path / "home").view() == {}
+
+
 def test_a_path_no_answer_can_carry_is_refused_not_a_crash(client, tmp_path):
     _hermes = {"headers": {"content-type": "application/json"}}
     body = '{"ids": ["\\udc80", "/a"]}'

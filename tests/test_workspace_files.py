@@ -1677,13 +1677,15 @@ def test_a_file_whose_name_ends_in_a_space_goes_itself_never_the_one_without_it(
     assert folder.check_artifacts([f"{twin}{tail}"])["files"] == [{"id": f"{twin}{tail}", "refused": "gone"}]
 
 
+@pytest.mark.parametrize("tail", [" ", "\t", "\n"])
 @pytest.mark.parametrize("kind", ["local", _LocalShell])
-def test_a_file_hermes_reads_as_another_is_never_saved_over(tree, kind):
+def test_a_file_hermes_reads_as_another_is_never_saved_over(tree, kind, tail):
     # Hermes' file route trims, so the text on screen is notes.txt's.
-    own = tree / "notes.txt "
+    own = tree / f"notes.txt{tail}"
     own.write_text("mine")
     with pytest.raises(wf.WorkspaceError) as exc:
         _workspace(tree, kind).save(str(tree), str(own), "nothing here\n", own.stat().st_mtime)
+    assert "a space, tab or line break" in str(exc.value)
     assert exc.value.status == 409 and own.read_text() == "mine" and (tree / "notes.txt").read_text() == "nothing here\n"
 
 

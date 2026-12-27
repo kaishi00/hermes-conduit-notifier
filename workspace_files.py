@@ -114,11 +114,12 @@ class _Refused(Exception):
 
 
 def _editable(raw: Any) -> None:
-    """Refuses a save of a name that ends in a space: Conduit shows a file's
+    """Refuses a save of a name that ends in white space: Conduit shows a file's
     text as Hermes reads it, and Hermes trims the path, so the text came from
     the file of the same name without the space."""
     if _path_text(raw)[-1].isspace():
-        raise WorkspaceError(409, "Hermes can't read a file whose name ends in a space, so it can't be edited here")
+        raise WorkspaceError(409, "Hermes can't read a file whose name ends in a space, tab or line break, "
+                                  "so it can't be edited here")
 
 
 def _is_saved_copy(path: str) -> bool:
