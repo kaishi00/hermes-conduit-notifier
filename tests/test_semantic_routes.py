@@ -274,6 +274,15 @@ def test_a_model_hermes_answers_through_its_own_wrapper_tests_and_routes(desk,mo
     assert (call_['provider'],call_['input'],call_['output'])==('openai-codex',70,6)
 
 
+@pytest.mark.parametrize('name,base,why',[('APITimeoutError',ConnectionError,'timed-out'),('TimeoutError',TimeoutError,'timed-out'),('APIConnectionError',ConnectionError,'not-reached')])
+def test_the_test_says_a_slow_model_was_slow(desk,monkeypatch,name,base,why):
+    """The provider SDKs raise a timeout of their own, which isn't Python's."""
+    desk.on.set_meta('impact_route','on');picked(desk.home,provider='openai-codex',model='gpt-6.2-sol')
+    def create(**kw):raise type(name,(base,),{})('slow')
+    hermes_models(monkeypatch,create=create)
+    assert model.trial(desk.home)['why']==why
+
+
 def test_trial_sends_only_the_made_up_question(desk,monkeypatch):
     picked(desk.home,provider='opencode-go',model='jev-1.16')
     said=dict(type='choice',choice='WAKE_WORKER',probabilities={'WAKE_WORKER':.9})
