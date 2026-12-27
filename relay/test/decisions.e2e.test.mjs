@@ -2975,7 +2975,7 @@ test('a computer can decline, stopping the other device without answering, and /
   }
 });
 
-test('a computer settle after the devices rang out is kept but pushes no stop (hermes-conduit issue 5499)', async () => {
+test('a computer settle after the phone rang out is kept but pushes the phone no stop (hermes-conduit issue 5499)', async () => {
   const skewFile = join(dir, 'clock-skew-ring-rang-out');
   const preload = join(dir, 'clock-skew-ring-rang-out.mjs');
   writeFileSync(preload, `import { readFileSync } from 'node:fs';
@@ -2987,9 +2987,10 @@ Date.now = () => { try { return real() + Number(readFileSync(${JSON.stringify(sk
     const { json: { ring } } = await f.send('call:000000000000000000000073');
     await waitFor(() => f.captured().length === 2, 'both ring');
     writeFileSync(skewFile, '46000');
-    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'declined' }), { status: 200, json: { settled: true, notified: false } });
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'declined' }), { status: 200, json: { settled: true, notified: true } });
+    await waitFor(() => f.captured().length === 3, 'the Watch stop');
     await f.quiet();
-    assert.equal(f.captured().length, 2, 'no stop for a phone or a Watch that rang out');
+    assert.deepEqual(f.captured().slice(2).map((push) => push.deviceToken), ['7'.repeat(64)], 'the Watch alone');
     const read = await api(f.base, `/v1/rings/${ring.id}/settled`, { credential: ring.token });
     assert.equal(read.status, 200);
     assert.deepEqual(read.json, { id: ring.id, by: 'computer', settled: 'declined' }, 'one still ringing reads it');
