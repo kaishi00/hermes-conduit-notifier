@@ -2235,7 +2235,10 @@ and every bot's own setting too:
   settled in the last six hours), or three shared words with work that
   finished in the last two hours (the next step of its job). A match is
   refused with the workstreams and why (`similar_work`), so the Bot Chat
-  sends the work there with `work_send`; `new: true` starts it anyway.
+  sends the work there with `work_send`; `new: true` starts it anyway. Two
+  starts at the same moment are held against each other too, so one task
+  handed out twice at once starts once; two different parts of one request
+  each start.
 - A workstream the plugin starts when a Bot Chat turn runs out of quick
   steps is named by Hermes' title model (`auxiliary.title_generation`)
   from your whole message and the steps taken, before it starts, so its
