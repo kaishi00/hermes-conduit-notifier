@@ -530,6 +530,18 @@ test('a reply, a failed turn and a finished task share one slot per chat; an app
   assert.equal(approval.payload.aps['thread-id'], kinds[0].payload.aps['thread-id']);
 });
 
+test('an approval names the session its tap opens beside the key it is answered by (issue 2076)', () => {
+  const base = { type: 'approval.needed', event_id: 'approval:cmp00001', session_id: 'agent:main:local:dm:local-1' };
+  const sent = (extra) => notificationFor(validateEvent({ ...base, ...extra }), preferences).payload;
+  const { body, conduit } = sent({ stored_session_id: 'local-1' });
+  for (const routing of [body.conduit, conduit]) {
+    assert.equal(routing.session_id, base.session_id);
+    assert.equal(routing.stored_session_id, 'local-1');
+  }
+  assert.equal('stored_session_id' in sent({}).body.conduit, false);
+  assert.equal('stored_session_id' in sent({ stored_session_id: 'a\nb' }).body.conduit, false);
+});
+
 test('a slot threads and replaces in place of the chat: each run of a job replaces the last (#1579)', () => {
   const slot = '0123456789abcdef';
   const runs = ['cron_daily_20261030_120000', 'cron_daily_20261031_120000'].map((sessionId, n) => notificationFor(
