@@ -1267,13 +1267,13 @@ class SshWorkspace:
             raise WorkspaceError(502, "The SSH workspace request failed")
 
     def search(self, root_raw: Any, query: Any, contents: bool) -> Dict[str, Any]:
+        started = time.monotonic()
         root = self.root(root_raw)
         needle = str(query or "").strip()
-        if not needle:
+        if not needle or self._sensitive(root):  # a folder that holds keys isn't read
             return {"root": root, "names": [], "matches": [], "truncated": False}
         if len(needle) > 200:
             raise WorkspaceError(400, "That search is too long")
-        started = time.monotonic()
         # find's -iname treats *, ? and [ as patterns: escape them.
         pattern = "*" + "".join("\\" + ch if ch in "*?[]\\" else ch for ch in needle) + "*"
         walk = self._walk(root, SSH_WALK_TIME_S, f"-iname {shlex.quote(pattern)}", "printf '%s//\\n' \"$1\"", each=True)
@@ -1335,11 +1335,15 @@ class SshWorkspace:
 
     def recent(self, root_raw: Any, limit: int = RECENT_LIMIT) -> Dict[str, Any]:
         root = self.root(root_raw)
+        if self._sensitive(root):
+            return {"root": root, "entries": [], "truncated": False}
         # One past the cap, so the answer can say it was cut.
         raw = self._raw(f"{{ {self._walk(root, SSH_WALK_TIME_S, '-type f', _STAT_MANY)}; }}"
                         f" | head -n {SEARCH_MAX_FILES + 1}", SSH_WALK_TIME_S)
         files: List[Dict[str, Any]] = []
-        for record in raw.split(b"//\n"):
+        # What follows the last // was cut inside a name. One past the cap only
+        # says that there is more.
+        for record in raw.split(b"//\n")[:-1][:SEARCH_MAX_FILES]:
             found = re.fullmatch(rb"(-?\d+) (\d+) (/.*)", record, re.DOTALL)
             if found is None:
                 continue
