@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.9 (2026-12-27)
+
+### Fixes
+
+- With a context engine such as LCM-X, `/compress` and Compress Now no longer store another copy of everything they kept, which made a long chat open slower each time.
+
 ## 0.350.8 (2026-12-26)
 
 ### Fixes
