@@ -8030,7 +8030,12 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
         if (text and not (failed or interrupted or screen or _call_of(work)) and _watched(work)
                 and _cut(text, DIGEST_RESULT_CHARS) == _cut(settled.last_result, DIGEST_RESULT_CHARS)):
             work_replay.remember_report(home, settled, line + options, included)
-        _report(home, work, line, kind="call" if _call_of(work) else "work", bot_chat_extra=options)
+        check = ""
+        if (settled.status == "waiting" and settled.last_result and text not in ("", "[SILENT]", "Still working.")
+                and not _in_room(work) and not _call_of(work)):
+            from . import work_resolution
+            check = work_resolution.report_key(settled)
+        _report(home, work, line, kind="call" if _call_of(work) else "work", bot_chat_extra=options, check=check)
         if shown:
             _shown_named(store, work.ref, shown_turn)
 
@@ -9209,6 +9214,10 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
     phase=work_prereqs.phase(store,work)
     if not phase and work.kind=='workstream' and not work.closed_at:phase=work_runtime.state(store,work.ref)
     if phase:row['assignment_state']=phase
+    if phase == "blocked" and work.status == "waiting" and not work.closed_at and work.last_result:
+        from . import work_resolution
+        if work_resolution.delivery_unconfirmed(store, work):
+            row["report_delivery_unconfirmed"] = True
     from . import work_questions
     if phase in ('waiting','needs_input') and work_questions.asked(store,work):
         # Its question waits in its chat: with what waits on the user, not with the finished. Counted once, as a question.
@@ -10522,7 +10531,7 @@ def _in_room(work: work_store.Work) -> bool:
 
 
 def _report(home: Path, work: work_store.Work, line: str, kind: str = "work", chat: Optional[str] = None,
-            key: str = "", item: str = "", bot_chat_extra: str = "") -> None:
+            key: str = "", item: str = "", bot_chat_extra: str = "", check: str = "") -> None:
     """A line about a workstream for whoever it reports to: posted in the
     group room it was started from (room_work), else queued for the Bot
     Chat's work update, as is a room's line that couldn't be posted, with
@@ -10565,7 +10574,10 @@ def _report(home: Path, work: work_store.Work, line: str, kind: str = "work", ch
             # Decided now, by the turn that reported: by the update's send a later turn (one an ask's send
             # queued) may have started, which says nothing of this report (issue 1682, GLM on #1686).
             _note_peer_report(home, target, line + bot_chat_extra)
-        _queue_wake(home, target, line + bot_chat_extra, kind=kind)
+        if check:
+            _queue_wake(home, target, line + bot_chat_extra, kind=kind, ref=work.ref, report=check)
+        else:
+            _queue_wake(home, target, line + bot_chat_extra, kind=kind)
         # Settled only once the Bot Chat's line is kept: a restart in between posts it again.
         _settle_room_line(store, item, "refused")
     else:
@@ -10601,7 +10613,7 @@ def _line_tracked(home: Path, item: str) -> bool:
 
 
 def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", item: str = "",
-                ref: str = "", due: str = "") -> None:
+                ref: str = "", due: str = "", report: str = "") -> None:
     """A line for a Bot Chat's next work update, batched; ``kind`` "ask"
     for an ask from another bot (its turn says how to answer), "answer" for
     the user's yes tapped on a question's card (its turn is theirs), "call" for
@@ -10646,7 +10658,7 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
             item = work_store.Store(home).outbox_add(
                 ref, {"ask": "line_ask", "answer": "line_answer", "tell": "line_tell",
                       "check": "line_check"}.get(kind, "line"),
-                coordinator, line, due=due)
+                coordinator, line, due=due, **({"item": report + uuid.uuid4().hex[:16]} if report else {}))
             if due and not item:
                 return  # already on its way
         except Exception:  # noqa: BLE001 — the digest still carries the work

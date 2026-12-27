@@ -1,0 +1,90 @@
+"""A worker saved its report but the Bot Chat update went unconfirmed (#2081)."""
+import json
+import sqlite3
+
+import pytest
+
+from test_assignment_runtime import (BOT_CHAT, WORKER, assign, bots, call, end, hermes, home, on, rt, runtime, work)
+
+# Exercise the real wake against test_work's in-memory Hermes session methods.
+wake = work.work_broker.Broker.wake
+
+
+def card(on):
+    return work.app_list(on.home)["work"][0]
+
+
+@pytest.mark.parametrize("response", ["permission_denied", "SESSION_OWNER_BUSY", "queued", "unconfirmed"])
+def test_report_delivery(response, runtime, on, hermes, monkeypatch):
+    assign(on, hermes)
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "WAKE_OWNER_BUSY_RETRY_S", 60)
+    if response == "permission_denied":
+        # A Desktop worker whose Bot Chat still names the previous principal.
+        with sqlite3.connect(runtime.db) as db:
+            db.execute("ALTER TABLE session_admissions ADD COLUMN intent TEXT DEFAULT 'queue'")
+            for name in ("created_source", "user_id", "chat_type", "chat_id", "parent_session_id", "session_key"):
+                db.execute("ALTER TABLE sessions ADD COLUMN " + name + " TEXT")
+            db.execute("UPDATE sessions SET user_id='owner',chat_type='dm',chat_id=id,session_key='agent:herta:local:dm:'||id")
+            db.execute("UPDATE sessions SET source='gui',created_source='desktop' WHERE id=?", (WORKER,))
+            db.execute("INSERT INTO session_admissions VALUES (NULL,?,'owner','initial','started',NULL,'{}','queue')", (WORKER,))
+            db.execute("UPDATE sessions SET user_id='previous' WHERE id=?", (BOT_CHAT,))
+        assert call("work_progress", {"assignment": "completed"}, WORKER)["error"] == "assignment_scope"
+        assert any(e["text"] == "intent-denied" and json.loads(e["detail"])["gate"] == "worker-source"
+                   for e in on.ledger(kinds=("runtime",)))
+    if response != "queued":
+        reason = work.work_broker.OWNER_UNCONFIRMED if response == "unconfirmed" else response
+        hermes.refuse["prompt.submit"] = {"code": 403 if response == "permission_denied" else 4090, "message": "private detail", "data": {"reason": reason}}
+    end(runtime, "The saved report.", None)
+    row = card(on)
+    assert row["status"] == "waiting" and row["assignment_state"] == "blocked"
+    assert row["session_id"] == WORKER and on.get("W1").last_result == "The saved report."
+    assert not row["error"] and not row["result"] and not runtime.messages[BOT_CHAT]
+    assert row.get("report_delivery_unconfirmed", False) is (response in ("permission_denied", "unconfirmed"))
+    assert card(on) == row
+    if response == "SESSION_OWNER_BUSY":
+        assert any(item["kind"] == "line" for item in on.outbox_pending())
+        hermes.refuse.clear()
+        work.flush_wakes()
+        assert not card(on).get("report_delivery_unconfirmed")
+    assert not [item for item in on.outbox_pending() if item["kind"] in ("wake", "line")]
+    work.flush_wakes()
+    assert len(hermes.named("prompt.submit")) == (2 if response == "SESSION_OWNER_BUSY" else 1)
+    assert rt.state(on, "W1") == "blocked"
+
+
+def test_the_refusal_belongs_only_to_that_report(runtime, on, hermes, monkeypatch):
+    assign(on, hermes)
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    hermes.refuse["prompt.submit"] = {"code": 403, "message": "permission_denied"}
+    end(runtime, "Identical report.", None)
+    assert card(on)["report_delivery_unconfirmed"]
+    on.update("W1", pinned_at=1)
+    assert card(on)["report_delivery_unconfirmed"]
+    assert on.get("W1").last_result == "Identical report."
+    hermes.refuse.clear()
+    on.update("W1", status="running")
+    work.turn_started(WORKER)
+    end(runtime, "Identical report.", None)
+    assert card(on)["assignment_state"] == "blocked"
+    assert "report_delivery_unconfirmed" not in card(on)
+
+
+def test_no_guessing_from_another_wake_or_report_text(runtime, on, hermes, monkeypatch):
+    assign(on, hermes)
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    end(runtime, "Saved.", None)
+    line, = on.outbox_rows("W1", "line")
+    assert line["outcome"] == "queued"
+    # A different wake failed, even with the very same words.
+    other = on.outbox_add("", "line", BOT_CHAT, line["text"])
+    on.outbox_done(other, "refused")
+    assert "report_delivery_unconfirmed" not in card(on)
+    on.outbox_done(line["id"], "refused")
+    assert card(on)["report_delivery_unconfirmed"]
+    with on._db() as db:
+        db.execute("UPDATE outbox SET target='different-chat' WHERE id=?", (line["id"],))
+    assert "report_delivery_unconfirmed" not in card(on)
