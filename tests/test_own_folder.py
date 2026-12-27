@@ -1,6 +1,8 @@
 """The suite never touches a real Hermes home, whichever Hermes it finds and wherever its temporary folder is."""
 import os
 import pathlib
+import shutil
+import site
 import sqlite3
 import subprocess
 import sys
@@ -20,23 +22,43 @@ def test_home_and_hermes_home_are_this_runs_own():
 
 
 def test_guest_files_elsewhere_are_refused_before_they_are_opened(tmp_path, monkeypatch):
-    monkeypatch.setattr(conftest, "_private", [str(tmp_path / "mine")])
+    monkeypatch.setattr(conftest, "_private", [os.path.realpath(tmp_path / "mine")])
     theirs, mine = tmp_path / "theirs" / "conduit-guests", tmp_path / "mine" / "conduit-guests"
     for where in (theirs, mine):
-        conftest._private.append(str(where))
+        conftest._private.append(os.path.realpath(where))
         where.mkdir(parents=True)
         (where / "loop.lock").touch()
         conftest._private.pop()
     path = theirs / "reminders.db"
     for reach in (lambda: sqlite3.connect(path), lambda: sqlite3.connect(f"{path.as_uri()}?mode=rwc", uri=True),
                   lambda: open(theirs / "loop.lock"), lambda: os.open(theirs / "loop.lock", os.O_RDWR),
-                  lambda: os.remove(theirs / "loop.lock"), lambda: os.replace(mine / "loop.lock", theirs / "loop.lock"),
+                  lambda: os.remove(theirs / "loop.lock"), lambda: os.truncate(theirs / "loop.lock", 0),
+                  lambda: os.rmdir(theirs), lambda: os.replace(mine / "loop.lock", theirs / "loop.lock"),
                   lambda: sqlite3.connect(tmp_path / "mine" / ".." / "theirs" / "conduit-guests" / "reminders.db")):
         with pytest.raises(PermissionError, match="outside its own folder"):
             reach()
     assert not path.exists() and conftest._strays
     conftest._strays.clear()
     sqlite3.connect(mine / "reminders.db").close()
+
+
+def test_the_hermes_it_was_started_in_is_refused_even_under_the_temporary_folder(tmp_path, monkeypatch):
+    theirs, mine = tmp_path / ".hermes" / "conduit-guests", tmp_path / ".hermes" / "scratch" / "conduit-guests"
+    mine.mkdir(parents=True)
+    monkeypatch.setattr(conftest, "_theirs", [os.path.realpath(theirs)])
+    with pytest.raises(PermissionError, match="outside its own folder"):
+        theirs.mkdir()
+    conftest._strays.clear()
+    sqlite3.connect(mine / "reminders.db").close()
+
+
+def test_an_old_runs_folder_can_be_cleared_away(tmp_path):
+    """pytest keeps three runs and deletes the rest; what it can't delete stays on the disk for good."""
+    old = tmp_path / "old" / "conduit-guests"
+    old.mkdir(parents=True)
+    (old / "reminders.db").touch()
+    shutil.rmtree(tmp_path / "old")
+    assert not old.parent.exists()
 
 
 def test_a_real_hermes_and_a_temporary_folder_inside_its_home_reach_nothing_of_it(tmp_path):
@@ -59,10 +81,11 @@ def test_a_real_hermes_and_a_temporary_folder_inside_its_home_reach_nothing_of_i
             return here.parent.parent if here.parent.name == "profiles" else here
         """))
     env = {**os.environ, "HOME": str(home), "HERMES_HOME": str(scratch.parents[1]), "TMPDIR": str(scratch),
-           "PYTHONPATH": str(hermes)}
-    env.pop("PYTEST_XDIST_WORKER", None)
+           "PYTHONPATH": os.pathsep.join([str(hermes), *filter(os.path.isdir, [site.getusersitepackages()])])}
+    for name in ("PYTEST_XDIST_WORKER", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
+        env.pop(name, None)
     done = subprocess.run([sys.executable, "-m", "pytest", "--rootdir=tests", "tests/test_guest_reminders.py", "-q",
                            "-p", "no:cacheprovider", "-p", "no:xdist"],
                           cwd=ROOT, env=env, capture_output=True, text=True, timeout=240)
-    assert done.returncode == 0, done.stdout[-3000:]
+    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
     assert not (home / ".hermes" / "conduit-guests").exists()

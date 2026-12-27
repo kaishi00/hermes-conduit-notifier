@@ -30,6 +30,8 @@ import pytest
 # HOME goes with it: a real Hermes takes any home under ~/.hermes for ~/.hermes
 # itself (get_default_hermes_root), and that's where the temporary folder is
 # when a bot runs this suite. Children get both.
+_theirs = [os.path.expanduser("~/.hermes"), *filter(None, [os.environ.get("HERMES_HOME")])]
+_theirs += [os.path.dirname(os.path.dirname(home)) for home in _theirs if os.path.basename(os.path.dirname(home)) == "profiles"]
 _area = os.path.realpath(tempfile.mkdtemp(prefix="conduit-tests-hermes-"))
 atexit.register(shutil.rmtree, _area, True)
 os.environ.update(HOME=os.path.join(_area, "home"), HERMES_HOME=os.path.join(_area, "hermes"))
@@ -44,7 +46,13 @@ for _name in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_H
 # the refusal for a busy file.
 GUEST_FILES = "conduit-guests"
 _private = [os.path.realpath(tempfile.gettempdir()), _area]
+# The guest files of the Hermes this was started in: never, even with the temporary folder above them.
+_theirs = [os.path.realpath(os.path.join(home, GUEST_FILES)) for home in _theirs]
 _strays = []
+
+
+def _inside(path, roots):
+    return any(os.path.commonpath((path, root)) == root for root in roots)
 
 
 def _stray(path):
@@ -57,12 +65,35 @@ def _stray(path):
         path = urllib.request.url2pathname(path[5:].split("?", 1)[0])
         path = "/" + path.lstrip("/") if path.startswith("//") else path
     path = os.path.realpath(path)
-    return GUEST_FILES in path.split(os.sep) and not any(
-        os.path.commonpath((path, root)) == root for root in _private)
+    return GUEST_FILES in path.split(os.sep) and (_inside(path, _theirs) or not _inside(path, _private))
+
+
+# Where each event has its paths, and the open folder a relative one starts from.
+_reaches = {"open": ((0, None),), "sqlite3.connect": ((0, None),), "os.truncate": ((0, None),),
+            "os.mkdir": ((0, 2),), "os.remove": ((0, 1),), "os.rmdir": ((0, 1),), "os.rename": ((0, 2), (1, 3))}
+
+
+def _reached(event, args):
+    for at, folder in _reaches[event]:
+        path = args[at]
+        if not isinstance(path, (str, bytes, os.PathLike)) or os.path.isabs(path):
+            yield path
+            continue
+        path = os.fsdecode(path)
+        if folder is not None and args[folder] >= 0:
+            try:
+                path = os.path.join(os.readlink(f"/proc/self/fd/{args[folder]}"), path)
+            except OSError:
+                continue
+        elif event == "open" and path == GUEST_FILES and not os.path.lexists(path):
+            # Not from here: shutil.rmtree opens a folder from its parent, which this event leaves out.
+            # Refused, pytest could never clear its old runs away.
+            continue
+        yield path
 
 
 def _keep_out(event, args):
-    if event in ("open", "sqlite3.connect", "os.mkdir", "os.remove", "os.rename") and any(map(_stray, args[:2])):
+    if event in _reaches and any(map(_stray, _reached(event, args))):
         _strays.append(event)
         raise PermissionError("a test reached for guest files outside its own folder")
 
@@ -84,7 +115,7 @@ if "hermes_constants" not in sys.modules:
     del _constants
 # Asked before any test is collected: where would the guest lane's files go?
 _root_of = getattr(sys.modules["hermes_constants"], "get_default_hermes_root", None)
-if _root_of is not None and _stray(os.path.join(_root_of(), GUEST_FILES)):
+if _root_of is not None and not _inside(os.path.realpath(_root_of()), [_area]):
     pytest.exit("Hermes puts the guest lane's files outside this run's own folder: nothing was run", returncode=4)
 del _root_of
 # A home that can't be made, even by root: under a file. Tests of a Hermes
