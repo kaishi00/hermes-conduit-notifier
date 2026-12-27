@@ -15,6 +15,18 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.352.0 (2026-12-27)
+
+### Fixes
+
+- Removing a guest along with their Private chats no longer forgets that a guest
+  started their Shared ones, which stay in Hermes.
+
+### New and improved
+
+- Your own chat lists can say which guest started a Shared chat, once the
+  Conduit app is updated too. Private chats are never named.
+
 ## 0.351.3 (2026-12-27)
 
 ### Fixes
