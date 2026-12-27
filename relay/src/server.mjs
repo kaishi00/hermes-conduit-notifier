@@ -10,7 +10,7 @@ import { SWEEP_INTERVAL_MS } from './event-ledger.mjs';
 import { limitsFromEnv } from './limits.mjs';
 import { LIVE_ACTIVITIES_CAPABILITY, LIVE_ACTIVITY_STARTS_CAPABILITY, LiveActivities, validateRegistration, validateReport, validateStartToken, validateToken } from './live-activities.mjs';
 import { MAPS_TOKEN_ROUTE, MAPS_TOKENS_CAPABILITY, mapsTokensFromEnv } from './maps-tokens.mjs';
-import { RING_CONTROL_ROUTE, RING_CONTROL_WAIT_MAX_MS, RING_ROUTE, RING_SESSION_MAX_CHARS, RING_SESSION_ROUTE, RING_SESSION_WAIT_MAX_MS, Rings, ringBearer, validControl, validSessionStore, validSettle } from './rings.mjs';
+import { RING_CONTROL_ROUTE, RING_CONTROL_WAIT_MAX_MS, RING_DEVICE_RINGS_MS, RING_ROUTE, RING_SESSION_MAX_CHARS, RING_SESSION_ROUTE, RING_SESSION_WAIT_MAX_MS, Rings, ringBearer, validControl, validSessionStore, validSettle } from './rings.mjs';
 import { normalizeDashboardId, NOTIFICATION_SOUNDS, preferenceDefault, RelayStore, sanitizeBatchQuestions } from './store.mjs';
 import { TOKEN_PROOF_CAPABILITY, TokenChallenges, tokenChallengePush, tokenProofModeFromEnv } from './token-proof.mjs';
 import { CLOSE_GRANT_CLOSED, WATCH_AUDIO_CAPABILITY, WatchAudioBridges, watchAudioUpgrade } from './watch-audio.mjs';
@@ -689,9 +689,12 @@ async function route(request, response) {
     if (!ring) return sendJson(response, 404, { error: 'unknown_ring' });
     const installation = store.activeInstallation(ring.installationId);
     // The phone and the Watch stop each other; a computer's answer stops both.
-    // The Watch only hears of a ring it was rung with.
+    // The Watch only hears of a ring it was rung with. Once they have rung out
+    // there is nothing to stop (RING_DEVICE_RINGS_MS); one the push reached
+    // late, still ringing, reads the settle here itself.
+    const rangOut = settle.by === 'computer' && Date.now() - ring.createdAt >= RING_DEVICE_RINGS_MS;
     const stops = [];
-    for (const device of ['phone', 'watch']) {
+    for (const device of rangOut ? [] : ['phone', 'watch']) {
       if (device === settle.by) continue;
       if (device === 'watch' && !ring.watch) continue;
       if (installation?.[device === 'watch' ? 'watchVoipToken' : 'voipToken']) stops.push(device);

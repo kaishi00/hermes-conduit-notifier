@@ -1214,8 +1214,11 @@ class CallStore:
                                 title: Any = "", reason: Any = "", age_s: Any = 0
                                 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """``record_outcome``, and the relay handle for a still-ringing ring
-        of that call whose decline or miss should settle it, taken out in the
-        same lock so it settles once. An answered ring is never settled."""
+        of that call whose decline should settle it, taken out in the same
+        lock so it settles once. An answered ring is never settled, nor a
+        missed one: the iPhone reports a miss once it has stopped ringing,
+        and iOS kills Conduit over a stop push that finds no call there
+        (hermes-conduit issue 5499)."""
         return self._record_outcome(call_id, session_ids, outcome, kind=kind, title=title,
                                     reason=reason, age_s=age_s, take_handle=True)
 
@@ -1238,7 +1241,7 @@ class CallStore:
             if ring is not None and ring["state"] == "answered":
                 return {"status": "recorded"}, None
             now = self.clock()
-            if (take_handle and ring is not None and ring["state"] == "ringing"
+            if (take_handle and outcome == "declined" and ring is not None and ring["state"] == "ringing"
                     and now - ring["at"] < RING_ANSWER_WINDOW_S):
                 handle = state["ring_handles"].pop(call_id, None)
             self._settle_rings(state, outcome, call_id)

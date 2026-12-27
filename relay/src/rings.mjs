@@ -43,6 +43,11 @@ export const RING_COMPUTER_SETTLED_BY = new Set(['computer']);
 // A computer's settle comes while the call still rings, so one older than the
 // ring's own 60 s is refused (the phone's 45 s of ringing, with room to spare).
 export const RING_COMPUTER_SETTLE_MAX_MS = 60 * 1000;
+// How long the iPhone and the Watch ring a call. A computer's settle that
+// comes later stops nobody: iOS kills Conduit over a VoIP push it shows no call
+// for, and after a few kills stops delivering calls to that iPhone at all
+// (hermes-conduit issue 5499).
+export const RING_DEVICE_RINGS_MS = 45 * 1000;
 export const RING_OUTCOMES = new Set(['answered', 'declined']);
 
 // A stored session is fetched within seconds of the answer; the Watch gives

@@ -2975,6 +2975,29 @@ test('a computer can decline, stopping the other device without answering, and /
   }
 });
 
+test('a computer settle after the devices rang out is kept but pushes no stop (hermes-conduit issue 5499)', async () => {
+  const skewFile = join(dir, 'clock-skew-ring-rang-out');
+  const preload = join(dir, 'clock-skew-ring-rang-out.mjs');
+  writeFileSync(preload, `import { readFileSync } from 'node:fs';
+const real = Date.now.bind(Date);
+Date.now = () => { try { return real() + Number(readFileSync(${JSON.stringify(skewFile)}, 'utf8')); } catch { return real(); } };
+`);
+  const f = await ringFixture('computer-ring-rang-out', { watchToken: true, env: { NODE_OPTIONS: `--import=${preload}` } });
+  try {
+    const { json: { ring } } = await f.send('call:000000000000000000000073');
+    await waitFor(() => f.captured().length === 2, 'both ring');
+    writeFileSync(skewFile, '46000');
+    assert.deepEqual(await f.settle(ring, { by: 'computer', outcome: 'declined' }), { status: 200, json: { settled: true, notified: false } });
+    await f.quiet();
+    assert.equal(f.captured().length, 2, 'no stop for a phone or a Watch that rang out');
+    const read = await api(f.base, `/v1/rings/${ring.id}/settled`, { credential: ring.token });
+    assert.equal(read.status, 200);
+    assert.deepEqual(read.json, { id: ring.id, by: 'computer', settled: 'declined' }, 'one still ringing reads it');
+  } finally {
+    await stopRelay(f.child);
+  }
+});
+
 test('a computer settle on a ring older than 60 s is refused with no state change, and the push expires with the ring', async () => {
   // Moves the relay's clock on by the number of milliseconds in the file, once it exists.
   const skewFile = join(dir, 'clock-skew-ring-stale');
