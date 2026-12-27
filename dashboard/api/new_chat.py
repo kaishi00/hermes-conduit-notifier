@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
@@ -29,6 +30,8 @@ MAX_BODY_BYTES = 4 * 1024
 MAX_ID_CHARS = 256
 # A slow plugin keeps running past this; the answer doesn't wait for it.
 HOOK_WAIT_S = 10.0
+# Its own threads, so plugins that never return can't use up the ones other routes share.
+_hook_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="conduit-new-chat-hook")
 _limiter = core._MintLimiter(60, 60.0, message="Too many new chats; try again shortly")
 
 
@@ -109,9 +112,12 @@ async def post_session_replaced(request: Request, response: Response, profile: O
         if hook is None:
             return {"ok": True, "told": False}
         try:
-            await asyncio.wait_for(asyncio.to_thread(hook), HOOK_WAIT_S)
+            await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(_hook_executor, hook), HOOK_WAIT_S)
         except asyncio.TimeoutError:
             core.logger.warning("conduit_push: a plugin's on_session_reset is taking over %ss; not waiting", HOOK_WAIT_S)
+        except Exception:  # noqa: BLE001 — the new chat is made either way, and a retry would tell the others twice
+            core.logger.warning("conduit_push: Hermes' on_session_reset hook failed", exc_info=True)
+            return {"ok": True, "told": False}
         return {"ok": True, "told": True}
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)

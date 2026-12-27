@@ -95,3 +95,12 @@ def test_a_slow_plugin_doesnt_hold_the_answer(monkeypatch, client, fired):
         assert not done.is_set()
     finally:
         done.set()
+
+
+def test_a_failing_hook_doesnt_fail_the_new_chat(monkeypatch, client, fired):
+    def fail(name, **kwargs):
+        raise RuntimeError("a plugin broke")
+    _tui(monkeypatch, {"a": {}, "b": {}})
+    monkeypatch.setattr(api.voice_calls, "_fire_voice_hook", fail)
+    answer = client.post(PATH, json={"old_session_id": "a", "new_session_id": "b"})
+    assert (answer.status_code, answer.json()) == (200, {"ok": True, "told": False})
