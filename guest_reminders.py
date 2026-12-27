@@ -300,10 +300,11 @@ class Store:
             if changed is not None and (changed.paused or changed.next_at != found.next_at):
                 changed = replace(changed, going=False)
             elif changed is not None and (changed.text, changed.how) != (found.text, found.how):
-                # What's still to go says it the new way. What a device was told already stays as it was.
+                # What's still to go says it the new way. What its chat or a device already has stays as it was.
                 for out, sent in connection.execute("SELECT id, sent FROM deliveries WHERE reminder=? AND guest=?",
                                                     (found.id, guest.id)).fetchall():
-                    if not json.loads(sent).get(OUT):
+                    gone = json.loads(sent)
+                    if not gone.get(OUT) and "chat" not in gone:
                         connection.execute("UPDATE deliveries SET text=?, how=? WHERE id=?",
                                            (changed.text, changed.how, out))
                     elif found.going:
