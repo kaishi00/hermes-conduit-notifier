@@ -240,9 +240,11 @@ def test_the_socket_replays_streams_takes_input_and_says_when_it_ends(client, tm
         assert ws.receive_json()["type"] == "exit"
 
 
-@pytest.mark.parametrize("finish", ["before", "hello", "replay", "live", "caught-up", "quiet", "slow"])
+@pytest.mark.parametrize("finish", [
+    "before", "hello", "replay", "live", "caught-up", "quiet", "slow", "key-after", "key-during", "cancel",
+])
 def test_reconnecting_viewer_gets_last_bytes_before_exit(client, host, monkeypatch, finish):
-    """After watch(), the reader can finish during either initial send."""
+    """After watch(), the reader can finish during either initial send or as a live key arrives."""
     import asyncio
     import threading
 
@@ -269,6 +271,21 @@ def test_reconnecting_viewer_gets_last_bytes_before_exit(client, host, monkeypat
             patch.setattr(th, "os", types.SimpleNamespace(read=lambda fd, n: next(chunks), close=lambda fd: None))
             term._read()
 
+    # Hold the first live output until an input frame has been handled. The
+    # reader can finish before the key arrives or while the write is queued.
+    late_key = finish in ("key-after", "key-during", "cancel")
+    blocked = asyncio.Event()
+    workers = set()
+    key_handled = asyncio.Event()
+    if finish == "key-during":
+        write = term.write
+
+        def delayed_write(data):
+            finish_reading()
+            write(data)
+
+        monkeypatch.setattr(term, "write", delayed_write)
+
     monkeypatch.setitem(host._terminals, term.id, term)
     frames, closes = [], []
     events = [{"type": "websocket.connect"}]
@@ -276,6 +293,13 @@ def test_reconnecting_viewer_gets_last_bytes_before_exit(client, host, monkeypat
     async def receive():
         if events:
             return events.pop()
+        if late_key:
+            workers.add(asyncio.current_task())
+            if term.exit_code is None:
+                if finish != "key-during":
+                    await asyncio.to_thread(finish_reading)
+                return {"type": "websocket.receive", "text": json.dumps({"type": "input", "data": "k"})}
+            key_handled.set()
         if finish == "live":
             await asyncio.to_thread(finish_reading)
         await asyncio.Future()
@@ -283,6 +307,12 @@ def test_reconnecting_viewer_gets_last_bytes_before_exit(client, host, monkeypat
     async def send(event):
         if event["type"] == "websocket.send":
             frame = json.loads(event["text"])
+            if late_key and frame["type"] == "output" and frame["end"] > len(prefix + missed):
+                await key_handled.wait()
+                if finish == "cancel":
+                    workers.add(asyncio.current_task())
+                    blocked.set()
+                    await asyncio.Future()
             frames.append(frame)
             if frame["type"] == "hello" and finish in ("hello", "caught-up", "quiet"):
                 await asyncio.to_thread(finish_reading)
@@ -293,7 +323,15 @@ def test_reconnecting_viewer_gets_last_bytes_before_exit(client, host, monkeypat
 
     async def run():
         ws = api.terminals.WebSocket({"type": "websocket", "query_string": b"id=test&since=4"}, receive, send)
-        await asyncio.wait_for(api.terminals.terminal_socket(ws), timeout=3)
+        task = asyncio.create_task(api.terminals.terminal_socket(ws))
+        if finish == "cancel":
+            await asyncio.wait_for(blocked.wait(), timeout=3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert len(workers) == 2 and all(worker.done() for worker in workers)
+        else:
+            await asyncio.wait_for(task, timeout=3)
 
     try:
         if finish == "before":
@@ -303,11 +341,15 @@ def test_reconnecting_viewer_gets_last_bytes_before_exit(client, host, monkeypat
         host._terminals.pop(term.id, None)
     assert frames[0]["type"] == "hello"
     assert not term.watched
+    if finish == "cancel":
+        assert not closes
+        return
     if finish == "slow":
         assert closes == [api.terminals.CLOSE_SLOW]
         assert [f["type"] for f in frames] == ["hello", "output", "output"]
         assert frames[-1]["end"] == len(prefix + missed + tail[0])
         return
+    assert frames[-1]["type"] == "exit"
     received = b""
     for frame in frames[1:-1]:
         assert frame["type"] == "output"
