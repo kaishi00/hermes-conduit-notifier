@@ -7409,6 +7409,14 @@ with `live`. How a call works:
   The guest gets no key, and OpenAI refuses any event the guest's device sends.
   The owner's ChatGPT sign-in is never used for a guest, and only OpenAI's own
   API is.
+- A Watch has no WebRTC, so its `guest.live` says `audio: "host"` instead of an
+  offer. This host then joins the call with the helper the owner's own Watch calls
+  use and passes the sound on, sealed, through the push relay
+  (`dashboard/api/guest_watch_live.py`). `guest.bots` lists the feature `watch-live`
+  where that can work: the profile is paired and the helper is already set up. The
+  relay grant is for sound alone, a Watch away for 45 seconds ends the call, and one
+  runs at a time per paired profile, since the relay carries two links a host and
+  the other is for the owner's own Watch.
 - What the voice hands over comes back as `guest.live.turn` and runs as an
   ordinary guest turn: the guest's tools, Shared or Private rules, daily
   messages and approvals, which only a tap on the guest's screen answers. Its

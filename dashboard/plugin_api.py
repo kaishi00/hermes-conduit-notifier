@@ -78,6 +78,7 @@ they run:
     guests                Guests: family and friends who reach your bots
                           without a Hermes of their own; invites, the list,
                           changes, revoke, and the guest lane's loop
+    guest_watch_live      The sound of a guest's Live call on their Watch
     guest_live            Guests' Live calls: this host's OpenAI key, and the
                           bots an owner allows them on
     workspace             Artifacts and workspace files

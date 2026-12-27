@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, Optional
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-from . import core, gpt_live, grok_live, guests
+from . import core, gpt_live, grok_live, guest_watch_live, guests
 
 logger = core.logger
 router = core.router
@@ -175,6 +175,31 @@ class Provider:
         """Whether a call that's on may go on: the owner's switch alone."""
         with core._profile_scope(bot):
             return gpt_live._gpt_live_api_enabled(gpt_live._gpt_live_settings())
+
+    def carries(self, bot: str) -> bool:
+        return guest_watch_live.ready(bot)
+
+    def carry(self, bot: str, on_lost: Callable[[], None]) -> Any:
+        """The sound of a Watch's call, whose errors are the lane's."""
+        lane = _lane()
+
+        class Carrier(guest_watch_live.Carrier):
+            def offer(self) -> str:
+                try:
+                    return super().offer()
+                except guest_watch_live.CarryError as exc:
+                    raise lane.LiveError(exc.code) from None
+
+            def join(self, answer: str) -> None:
+                try:
+                    super().join(answer)
+                except guest_watch_live.CarryError as exc:
+                    raise lane.LiveError(exc.code) from None
+
+        try:
+            return Carrier(bot, on_lost)
+        except guest_watch_live.CarryError as exc:
+            raise lane.LiveError(exc.code) from None
 
     def open(self, bot: str, offer: str, instructions: str, person: str,
              on_session: Callable[[str, tuple], None]) -> Session:

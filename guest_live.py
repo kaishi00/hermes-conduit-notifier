@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 # How the host reaches OpenAI: dashboard/api/guest_live.py sets it in the process that serves guests.
 # ``ready(bot)``, ``allowed(bot)``, ``open(bot, offer, instructions, person, on_session)``, which calls
-# ``on_session(session_id, origin)``, and ``reopen(bot, session_id, origin)``; a session's ``origin`` is where, and with which key, it was opened.
+# ``on_session(session_id, origin)``, ``carries(bot)`` and ``carry(bot, on_lost)`` for a Watch (guest_watch_live.py), and ``reopen(bot, session_id, origin)``; a session's ``origin`` is where, and with which key, it was opened.
 provider: Any = None
 
 RECV_S = 0.25
@@ -145,6 +145,8 @@ class _Call:
         # The requests waiting for this call's answer, then OpenAI's answer itself, for a request sent again.
         self.asks: list[dict] = []
         self.sdp: Optional[str] = None
+        # A Watch's call: this host carries its sound.
+        self.carrier: Any = None
         self.delegations: set[str] = set()
         # The chat this call's first request opened: the later ones go on in it.
         self.chat: Optional[str] = None
@@ -199,6 +201,14 @@ class Calls:
             logger.info("A bot's Live call setup couldn't be read (%s)", type(exc).__name__)
             return False
 
+    def carries(self, bot: str) -> bool:
+        """Whether this host could take a Live call with ``bot`` from a Watch."""
+        try:
+            return self.ready(bot) and provider.carries(bot) is True
+        except Exception as exc:  # noqa: BLE001 - then the Watch is offered none
+            logger.info("Whether a Watch can call a bot couldn't be read (%s)", type(exc).__name__)
+            return False
+
     def start(self, guest: "Guest", peer: "GuestPeer", request: dict) -> Optional[dict]:
         """Starts a call off the reading thread; its answer goes from there."""
         call = _Call(request["call"], guest, peer, request["bot"], request["classic"])
@@ -209,7 +219,7 @@ class Calls:
                 if mine.guest.id != guest.id or mine.peer.id != peer.id or mine.over.is_set():
                     return guest_handlers.refused(request, "call_ended")
                 if mine.sdp is not None:
-                    return guest_protocol.reply_body(request["req"], {"call": mine.id, "sdp": mine.sdp})
+                    return guest_protocol.reply_body(request["req"], _joining(mine))
                 if all(ask["req"] != request["req"] for ask in mine.asks):
                     mine.asks.append(request)
                 return None  # answered once its call has started
@@ -219,6 +229,8 @@ class Calls:
             return guest_handlers.refused(request, row["reason"] if told else "call_ended")
         if not self.ready(call.bot):
             return guest_handlers.refused(request, "live_off")
+        if "audio" in request and not self.carries(call.bot):
+            return guest_handlers.refused(request, "unavailable")
         with self._lock:
             # A device is on one call: a new one ends whatever it left behind, and waits for that to close.
             older = [other for other in self._calls.values() if other.peer.id == peer.id]
@@ -236,7 +248,10 @@ class Calls:
         if call is None:
             return guest_handlers.refused(request, "call_ended")
         call.beat = time.monotonic()
-        return guest_protocol.reply_body(request["req"], {"call": call.id, "seconds": call.used()})
+        body = {"call": call.id, "seconds": call.used()}
+        if call.carrier is not None:
+            body["audio"] = call.carrier.audio  # another one once the relay's was renewed
+        return guest_protocol.reply_body(request["req"], body)
 
     def hang_up(self, guest: "Guest", peer: "GuestPeer", request: dict) -> dict:
         call = self._theirs(guest, peer, request["call"])
@@ -436,6 +451,13 @@ class Calls:
             raise LiveError("call_ended")
 
     def _serve(self, call: _Call, older: list[_Call]) -> None:
+        try:
+            self._hold(call, older)
+        finally:
+            if call.carrier is not None:
+                call.carrier.close()
+
+    def _hold(self, call: _Call, older: list[_Call]) -> None:
         ledger, session, noted = self.loop.ledger, None, False
         try:
             if not ledger.begin_call(call.id, call.guest.id, call.peer.id, call.bot):
@@ -452,7 +474,17 @@ class Calls:
                 self._origins[call.id] = origin
                 ledger.set_call_session(call.id, session_id)
 
-            session = provider.open(call.bot, call.asks[0]["sdp"], RULES.format(**names), person, made)
+            if "audio" in call.asks[0]:
+                call.carrier = provider.carry(call.bot, lambda: call.end("lost"))
+                offer = call.carrier.offer()
+                wrong = call.reason or self._wrong(call)  # making the offer took a while
+                if wrong is not None:
+                    raise LiveError("not_yours" if wrong in ("revoked", "access_changed") else "call_ended")
+            else:
+                offer = call.asks[0]["sdp"]
+            session = provider.open(call.bot, offer, RULES.format(**names), person, made)
+            if call.carrier is not None:
+                call.carrier.join(session.answer)
             call.started = call.beat = time.monotonic()
             wrong = call.reason or self._wrong(call)  # it may have gone while OpenAI answered
             if wrong is None and not provider.allowed(call.bot):
@@ -463,6 +495,8 @@ class Calls:
                                 else wrong if wrong == "live_off" else "call_ended")
         except Exception as exc:  # noqa: BLE001 - the guest hears why, never silence
             code = exc.code if isinstance(exc, LiveError) else "live_failed"
+            if call.reason is not None and code == "live_failed":
+                code = "not_yours" if call.reason in ("revoked", "access_changed") else "call_ended"
             if not isinstance(exc, LiveError):
                 logger.warning("A guest's Live call didn't start (%s)", type(exc).__name__)
             seconds, closed = None, True
@@ -478,7 +512,7 @@ class Calls:
             return
         with self._lock:
             call.sdp = session.answer
-        self._answer(call, lambda ask: guest_protocol.reply_body(ask["req"], {"call": call.id, "sdp": call.sdp}))
+        self._answer(call, lambda ask: guest_protocol.reply_body(ask["req"], _joining(call)))
         logger.info("A guest's Live call started")
         try:
             session = self._run(call, session)
@@ -487,6 +521,8 @@ class Calls:
             call.end("lost")
         # The device first: it drops the sound at once, while OpenAI may finish a sentence.
         call.end("lost")
+        if call.carrier is not None:
+            call.carrier.close(wait=False)  # what's billed closes first
         try:
             threading.Thread(target=self._say_over, args=(call,), name="conduit-guest-call-over", daemon=True).start()
         except RuntimeError:
@@ -628,6 +664,11 @@ class Calls:
         elif noted:
             self._unsettled = True
         call.closed.set()
+
+
+def _joining(call: _Call) -> dict:
+    """What the device joins its call with: OpenAI's answer, or, on a Watch, where this host carries the sound."""
+    return {"call": call.id, "sdp": call.sdp} if call.carrier is None else {"call": call.id, "audio": call.carrier.audio}
 
 
 def _seconds(event: dict) -> Optional[float]:
