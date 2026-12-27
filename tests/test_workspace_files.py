@@ -806,6 +806,54 @@ def test_ssh_content_search_reads_nothing_past_its_limit(tmp_path, monkeypatch):
     assert _names(found["matches"]) == ["a.txt"] and found["truncated"] is True
 
 
+def test_ssh_links_to_a_secret_folder_itself_never_fill_a_search_by_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(wf, "SEARCH_MAX_RESULTS", 3)
+    (tmp_path / "Keys" / ".SSH").mkdir(parents=True)
+    for index in range(10):
+        (tmp_path / f"hit{index}").symlink_to("Keys/.SSH")
+    (tmp_path / "deeper").mkdir()
+    (tmp_path / "deeper" / "hit.txt").write_text("x")
+    found = ssh(tmp_path).search(str(tmp_path.resolve()), "hit", contents=False)
+    assert _names(found["names"]) == ["hit.txt"] and found["truncated"] is False
+
+
+def test_ssh_name_search_lists_a_link_into_a_folder_named_like_a_secret_file(tmp_path):
+    (tmp_path / ".env.d").mkdir()
+    (tmp_path / ".env.d" / "real.txt").write_text("x")
+    (tmp_path / "hit-link").symlink_to(".env.d/real.txt")
+    (tmp_path / "hit-file").write_text("x")
+    found = ssh(tmp_path).search(str(tmp_path.resolve()), "hit", contents=False)
+    assert _names(found["names"]) == ["hit-file", "hit-link"] and found["truncated"] is False
+
+
+@pytest.mark.parametrize("builtin", ["[", "cd"])
+@pytest.mark.skipif(shutil.which("bash") is None, reason="only bash lets a function stand in for [")
+def test_ssh_name_search_leaves_out_only_the_link_whose_target_hangs(tmp_path, monkeypatch, builtin):
+    monkeypatch.setattr(wf, "SSH_ROW_TIME_S", 2)
+    (tmp_path / "far").mkdir()
+    for name in ("hit1.txt", "hit3.txt"):
+        (tmp_path / name).write_text("x")
+    (tmp_path / "hit2").symlink_to("far")
+    # The shell's own checks, as on a mount whose server is gone.
+    hangs = {"[": '[() { case "$1 $2" in "-d "*/hit2) exec sleep 30;; esac; builtin [ "$@"; }\n',
+             "cd": 'cd() { case "$*" in */hit2) exec sleep 30;; esac; builtin cd "$@"; }\n'}[builtin]
+    shell = ssh(tmp_path)
+    run = shell._fs._execute
+    monkeypatch.setattr(shell._fs, "_execute", lambda script, **kw: run(f"exec bash -c {shlex.quote(hangs + script)}", **kw))
+    started = time.monotonic()
+    found = shell.search(str(tmp_path.resolve()), "hit", contents=False)
+    assert _names(found["names"]) == ["hit1.txt", "hit3.txt"] and found["truncated"] is True
+    assert time.monotonic() - started < 10
+
+
+def test_ssh_content_search_never_matches_a_character_its_limit_cut(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_text("\u00e9 \ufffd\n", encoding="utf-8")
+    root = str(tmp_path.resolve())
+    monkeypatch.setattr(wf, "SEARCH_MAX_OUTPUT_BYTES", len(f"{root}/a.txt\0" + "1:") + 1)
+    found = ssh(tmp_path).search(root, "\ufffd", contents=True)
+    assert found["matches"] == [] and found["truncated"] is True
+
+
 @pytest.mark.parametrize("quick", [True, False])
 def test_ssh_search_with_a_grep_that_knows_no_null_stops_at_a_file_that_hangs(tmp_path, tools, monkeypatch, quick):
     monkeypatch.setattr(wf, "SSH_WALK_TIME_S", SHORT_WALK_S)

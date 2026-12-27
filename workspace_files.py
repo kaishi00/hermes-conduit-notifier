@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import math
 import binascii
+import codecs
 import errno
 import os
 import posixpath
@@ -963,17 +964,20 @@ def _search_file(path: str, lowered: str) -> List[Dict[str, Any]]:
 # With $_in set to within, what asks about a file is stopped at $end too, and
 # rec prints nothing then.
 _STAT = r'''
-meta() {
-  if _ms=$(${_in-} stat -c '%Y %s' -- "$1" 2>/dev/null); then printf '%s' "$_ms";
-  elif _ms=$(${_in-} stat -f '%m %z' -- "$1" 2>/dev/null); then printf '%s' "$_ms";
-  else printf '0 0'; fi
+look() {  # what $1 is ($2 as rec's), then stat with $3 and $4: one command, so within stops all of it
+  if [ "$2" != l ] && [ -d "$1" ]; then printf 'd '; else printf 'f '; fi
+  exec stat "$3" "$4" -- "$1"
+}
+meta() {  # d or f, the date and the size
+  _ms=$(${_in-} look "$1" "$2" -c '%Y %s' 2>/dev/null) || _ms=$(${_in-} look "$1" "$2" -f '%m %z' 2>/dev/null) ||
+    _ms="${_ms%% *} 0 0"
+  printf '%s' "$_ms"
 }
 rec() {
   # $2 = l: a link shown as itself, not where it leads. $3: where a link
   # leads, sent along so a link to a secret stays out.
   _rt=${3:-}
-  if [ "$2" != l ] && [ -d "$1" ]; then kind=d; else kind=f; fi
-  set -- "$1" "$kind" $(meta "$1")
+  set -- "$1" $(meta "$1" "$2")
   if [ -n "${_in-}" ] && [ $(date +%s) -ge $end ]; then return 1; fi  # stopped, or as good as
   if [ -n "$_rt" ]; then
     printf '%s\t%s\t%s\t%s\t%s\n' "$(printf '%s' "$1" | base64 | tr -d '\r\n')" "$2" "$3" "$4" \
@@ -990,7 +994,8 @@ rec() {
 # command's own line break).
 _FOLDERS = r'''
 up() { case $1 in */*) up=${1%/*};; *) up=.;; esac; [ -n "$up" ] || up=/; }  # the folder $1 is in
-real() { real=$(cd -P -- "$1" 2>/dev/null && pwd -P && printf x) || return 1; real=${real%?x}; }  # where folder $1 is
+at() { [ -d "$1" ] || return 2; cd -P -- "$1" 2>/dev/null && pwd -P && printf x || return 1; }
+real() { real=$(${_in-} at "$1") || return; real=${real%?x}; }  # where folder $1 is; 2 when it isn't a folder
 said() { printf '__CONDUIT_FS_PATH__:'; printf '%s' "$1" | base64 | tr -d '\r\n'; echo; }
 '''
 # A walk ends each path with // and a line break: no path from find holds //, so
@@ -1145,7 +1150,7 @@ class SshWorkspace:
                 ' case "$real/" in "$root"/*|"$root/") return 0;; esac; return 1; }\n'
                 # Where $1 itself leads: a folder's real path, or a link's
                 # target, which must stay inside too.
-                'follows() { if [ -d "$1" ]; then real "$1" || return 1; r=$real;'
+                'follows() { real "$1"; _fr=$?; if [ $_fr -eq 0 ]; then r=$real; elif [ $_fr -ne 2 ]; then return 1;'
                 ' elif [ -L "$1" ]; then r=$(${_in-} realpath -- "$1" 2>/dev/null && printf x)'
                 ' || r=$(${_in-} readlink -f -- "$1" 2>/dev/null && printf x) || r=; r=${r%?x};'
                 # Neither on an older BSD: follow the chain with plain readlink.
@@ -1317,8 +1322,9 @@ class SshWorkspace:
         # find's -iname treats *, ? and [ as patterns: escape them.
         pattern = "*" + "".join("\\" + ch if ch in "*?[]\\" else ch for ch in needle) + "*"
         walk = self._walk(root, f"-iname {shlex.quote(pattern)}", "printf '%s//\\n' \"$1\"", each=True)
-        secrets_led_to = "|".join([*(f"*/{_any_case(name)}" for name in _SECRET_NAMES),
-                                   *(f"*/{_any_case(name)}/*" for name in sorted(_SENSITIVE_DIRS))])
+        # In a case, * goes past a /: a file's name is held against the last part alone.
+        secret_files = "|".join(map(_any_case, _SECRET_NAMES))
+        in_secret_dirs = "|".join(f"*/{_any_case(name)}/*" for name in sorted(_SENSITIVE_DIRS))
         name_lines = self._timed(
             _STAT + _WITHIN + self._guard(root) + f"( {walk} ) | {{ n=0; f=; _in=within; all=$end; while IFS= read -r l; do f=$f$l;"
             " case $f in *//) f=${f%//};; *) f=\"$f\n\"; continue;; esac;"
@@ -1328,7 +1334,8 @@ class SshWorkspace:
             f" end=$((now + {SSH_ROW_TIME_S})); [ $end -lt $all ] || end=$all;"
             # A link goes with where it leads, so one to a secret stays out.
             ' k=; r=; if [ -L "$f" ]; then'
-            f' if follows "$f"; then case $r in {secrets_led_to}) f=; continue;; esac; else k=l; r=; fi; fi;'
+            f' if follows "$f"; then case $r/ in {in_secret_dirs}) f=; continue;; esac;'
+            f' case ${{r##*/}} in {secret_files}) f=; continue;; esac; else k=l; r=; fi; fi;'
             # More than are listed: some can lead to a secret only Hermes knows,
             # and those are dropped below, before the others are counted.
             f" n=$((n+1)); [ $n -le {2 * SEARCH_MAX_RESULTS} ] || {{ echo {_CUT}; break; }};"
@@ -1348,8 +1355,11 @@ class SshWorkspace:
             by_path: Dict[str, Dict[str, Any]] = {}
             lowered = needle.lower()
             begun = ""
-            # Without the byte past the limit, which only says that there was more.
-            for line in (raw or b"")[:SEARCH_MAX_OUTPUT_BYTES].decode("utf-8", errors="replace").split("\n"):
+            # Without the byte past the limit, which only says that there was
+            # more, and without a character that the limit cut in two.
+            text_read = codecs.getincrementaldecoder("utf-8")("replace").decode(
+                (raw or b"")[:SEARCH_MAX_OUTPUT_BYTES], final=len(raw or b"") <= SEARCH_MAX_OUTPUT_BYTES)
+            for line in text_read.split("\n"):
                 if line == _CUT:
                     truncated = True
                     break
@@ -1447,7 +1457,7 @@ class SshWorkspace:
             # The date is whole seconds: the file as it is now (its inode,
             # size and date to the nanosecond, GNU's stat or BSD's) is what
             # the look right before landing compares.
-            stale = (_STAT + f'set -- $(meta "$t"); [ "$1" = "{int(expected_mtime)}" ] || '
+            stale = (_STAT + f'set -- $(meta "$t" l); shift; [ "$1" = "{int(expected_mtime)}" ] || '
                      f'{{ echo {_ERROR}ESTALE; exit 1; }}\n'
                      'snap() { stat -c \'%i %s %y %z\' -- "$1" 2>/dev/null || stat -f \'%i %z %Fm %Fc\' -- "$1" 2>/dev/null'
                      ' || ls -lin -- "$1"; }\n'
