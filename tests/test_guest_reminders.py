@@ -461,6 +461,28 @@ def test_one_already_going_out_refuses_new_words_and_says_so(loop, lane, records
     assert not notes.written
 
 
+@pytest.mark.parametrize("repeat", [None, {"unit": "day", "interval": 1}])
+def test_new_words_after_its_message_is_written_never_split_the_two(loop, lane, records, store, clock, notes, call, monkeypatch, repeat):
+    """Between its chat message and its notification: the two say the same, and no change is confirmed and lost."""
+    guest = add_guest(records, "dev-a")
+    own_chat(loop, guest)
+    kept = keep(store, records.get(guest.id), how="message", repeat=repeat)
+    real, said = store.going_out, []
+
+    def reworded_first(delivery_id, sent):
+        said.append(call(records.get(guest.id), action="update", id=kept.id, text="Fetch the kids"))
+        return real(delivery_id, sent)
+
+    monkeypatch.setattr(store, "going_out", reworded_first)
+    fire(loop, clock, "2026-12-26T17:00")
+    (_, written), = notes.written.values()
+    assert written.endswith("\nPick up the kids") and [b["text"] for b in told(lane, "dev-a")] == ["Pick up the kids"]
+    if repeat is None:
+        assert "how it arrives" in said[0]["error"] and "reminder" not in said[0]
+    else:
+        assert [r.text for r in store.of(records.get(guest.id))] == ["Fetch the kids"]  # from the next time
+
+
 def test_a_repeating_one_going_out_takes_new_words_from_the_next_time(loop, lane, records, relay, store, clock, notes, monkeypatch):
     guest = add_guest(records, "dev-a")
     _paired(records, guest, "dev-a")

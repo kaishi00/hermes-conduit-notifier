@@ -15,6 +15,25 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.11 (2026-12-27)
+
+### Fixes
+
+- On the newest Hermes test builds, a long chat whose helper model is only paused for a few minutes no longer says that
+  none is set up and to run `hermes setup`. It names the paused model and when it's back, as on the released Hermes.
+
+## 0.350.10 (2026-12-27)
+
+### Fixes
+
+- A guest who changed a reminder's words just as it went out could get the old words in the chat and the new ones in the notification. Now both say the same, and the bot says when it's too late to change one.
+
+## 0.350.9 (2026-12-27)
+
+### Fixes
+
+- With a context engine such as LCM-X, `/compress` and Compress Now no longer store another copy of everything they kept, which made a long chat open slower each time.
+
 ## 0.350.8 (2026-12-26)
 
 ### Fixes

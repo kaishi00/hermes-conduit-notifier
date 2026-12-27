@@ -26,9 +26,16 @@ A message's first archived copy has to stay: Hermes places a message by the
 first of its copies that the chat shows. With none left, a message kept from
 before one that was summarized would show after it.
 
-Copies already stored stay; this only stops new ones. A ``/compress`` typed in
-a desktop or phone chat is published another way (``session.mutate``), which
-still archives what it kept: one copy for each time someone asks, no pile.
+A ``/compress`` typed in a desktop or phone chat, and Compress Now, is
+published another way (``session.mutate``): ``compress_in_transaction`` calls
+``archive_on_connection`` on its own transaction and names nothing, so all it
+kept went to the archive again (1,282 rows of Herta's chat at once, the same
+evening). ``install`` wraps that one too, and asks the archive on the same
+transaction.
+
+Copies already stored stay; this only stops new ones. The old copy of a kept
+row stays in the table as well, set aside, but costs the page a tenth of an
+archived one: 48,000 of them took it to 0.36 s, 50,000 archived ones to 3.5 s.
 """
 
 from __future__ import annotations
@@ -56,9 +63,13 @@ logger = logging.getLogger(__name__)
 
 ARCHIVE = "agent.conversation_compression_archive"
 FUNCTION = "commit_compaction"
+# Where /compress from a chat commits, by name too (persistence.sqlite.authority._mutation_publish).
+PUBLISH = "persistence.sqlite.workers._compression"
+PUBLISH_FUNCTION = "archive_on_connection"
 _GUARD_FLAG = "__conduit_carried_rows__"
 # Every load's guard on duty (on_duty, notifier#1196).
 ON_DUTY = "conduit_push_carried_rows_guards"
+PUBLISH_ON_DUTY = "conduit_push_carried_rows_publish_guards"
 STATE_DB = "state.db"
 # The chat's live messages with a copy in the archive that Hermes gives the same place (display_identity). The unary
 # plus has SQLite start from the few live rows instead of the uid index, which holds every copy (0.3 s to 0.01 s).
@@ -69,8 +80,8 @@ WHERE live.session_id = ? AND live.active = 1 AND +live.message_uid IS NOT NULL 
     AND old.display_identity = live.display_identity AND old.active = 0 AND old.compacted = 1)"""
 
 _lock = threading.Lock()
-# Hermes' archive module, its own commit, and this load's guard.
-_installed: Optional[tuple[Any, Callable[..., Any], Callable[..., Any]]] = None
+# This load's guards: the list each is on duty in, Hermes' module, the function's name, Hermes' own, the guard.
+_installed: list[tuple[str, Any, str, Callable[..., Any], Callable[..., Any]]] = []
 
 
 def archived(db_path: Path, session_id: str) -> set[str]:
@@ -96,54 +107,71 @@ def carried(compacted: Any, options: dict[str, Any], in_archive: Callable[[], se
     return named + kept if kept else None
 
 
-def _guard(own: Callable[..., Any]) -> Callable[..., Any]:
+def _name_kept(compacted: Any, options: dict[str, Any], in_archive: Callable[[], set[str]]) -> None:
+    """Adds the kept rows to the commit's *options*, or leaves them as they are when that can't be worked out."""
+    try:
+        rows = carried(compacted, options, in_archive)
+    except Exception:  # noqa: BLE001 - the compaction goes on as Hermes has it
+        logger.warning("conduit_push: couldn't name the rows a compaction kept, so they are archived again", exc_info=True)
+        return
+    if rows is not None:
+        options["carried_messages"] = rows
+
+
+def _guard_commit(own: Callable[..., Any]) -> Callable[..., Any]:
     def commit(session_db: Any, persistence: Any, session_id: Any, compacted_messages: Any, *args: Any, **options: Any) -> Any:
-        try:
-            rows = carried(compacted_messages, options, lambda: archived(
-                Path(persistence.scope.profile_dir) / STATE_DB, str(session_id)))
-        except Exception:  # noqa: BLE001 - the compaction goes on as Hermes has it
-            logger.warning("conduit_push: couldn't name the rows a compaction kept, so they are archived again", exc_info=True)
-            rows = None
-        if rows is not None:
-            options["carried_messages"] = rows
+        _name_kept(compacted_messages, options, lambda: archived(
+            Path(persistence.scope.profile_dir) / STATE_DB, str(session_id)))
         return own(session_db, persistence, session_id, compacted_messages, *args, **options)
 
-    functools.update_wrapper(commit, own)
-    setattr(commit, _GUARD_FLAG, True)
     return commit
 
 
+def _guard_publish(own: Callable[..., Any]) -> Callable[..., Any]:
+    def publish(holder: Any, conn: Any, session_id: Any, compacted_messages: Any, *args: Any, **options: Any) -> Any:
+        # A worker's own compaction comes through here too, with its rows named already (commit_compaction).
+        if not args and "carried_messages" not in options:
+            _name_kept(compacted_messages, options, lambda: {
+                row[0] for row in conn.execute(_ARCHIVED, (str(session_id),))})
+        return own(holder, conn, session_id, compacted_messages, *args, **options)
+
+    return publish
+
+
+_TARGETS = ((ON_DUTY, ARCHIVE, FUNCTION, _guard_commit), (PUBLISH_ON_DUTY, PUBLISH, PUBLISH_FUNCTION, _guard_publish))
+
+
 def install() -> bool:
-    """Puts the guard on Hermes' commit, once per process. False when this
-    Hermes has none, whose compactions then archive what they keep too."""
-    global _installed
+    """Puts the guards on Hermes' two commits, once per process. False when this
+    Hermes has neither, whose compactions then archive what they keep too."""
     with _lock:
-        if _installed is not None:
+        if _installed:
             return True
-        try:
-            archive = importlib.import_module(ARCHIVE)
-        except Exception:  # noqa: BLE001 - not in Hermes' process (tests, the relay), or an older Hermes
-            logger.debug("conduit_push: no Hermes compaction commit to guard", exc_info=True)
-            return False
-        own = getattr(archive, FUNCTION, None)
-        # A guard an earlier load of the plugin left behind wraps Hermes' own.
-        while callable(own) and getattr(own, _GUARD_FLAG, False):
-            own = getattr(own, "__wrapped__", None)
-        if not callable(own):
-            logger.info("conduit_push: this Hermes has no %s, so a context engine's kept rows are archived too", FUNCTION)
-            return False
-        guard = _guard(own)
-        on_duty.put_on(ON_DUTY, archive, FUNCTION, guard)
-        _installed = (archive, own, guard)
-        return True
+        for on_duty_list, module, name, wrap in _TARGETS:
+            try:
+                owner = importlib.import_module(module)
+            except Exception:  # noqa: BLE001 - not in Hermes' process (tests, the relay), or an older Hermes
+                logger.debug("conduit_push: no Hermes %s to guard", module, exc_info=True)
+                continue
+            own = getattr(owner, name, None)
+            # A guard an earlier load of the plugin left behind wraps Hermes' own.
+            while callable(own) and getattr(own, _GUARD_FLAG, False):
+                own = getattr(own, "__wrapped__", None)
+            if not callable(own):
+                logger.info("conduit_push: this Hermes has no %s, so what its compactions keep is archived too", name)
+                continue
+            guard = functools.update_wrapper(wrap(own), own)
+            setattr(guard, _GUARD_FLAG, True)
+            on_duty.put_on(on_duty_list, owner, name, guard)
+            _installed.append((on_duty_list, owner, name, own, guard))
+        return bool(_installed)
 
 
 def uninstall() -> None:
-    """Takes this load's guard off duty (the plugin unloads): another load's
-    takes over, else Hermes' own commit goes back (on_duty)."""
-    global _installed
+    """Takes this load's guards off duty (the plugin unloads): another load's
+    take over, else Hermes' own commits go back (on_duty)."""
     with _lock:
-        installed, _installed = _installed, None
-        if installed is not None:
-            archive, own, guard = installed
-            on_duty.hand_back(ON_DUTY, archive, FUNCTION, own, guard)
+        installed = _installed[:]
+        _installed.clear()
+        for on_duty_list, owner, name, own, guard in installed:
+            on_duty.hand_back(on_duty_list, owner, name, own, guard)

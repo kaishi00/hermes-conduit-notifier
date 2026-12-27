@@ -119,8 +119,11 @@ watch_paths:
   - gateway/session_automation.py
   - gateway/session_detached.py
   - gateway/run_busy.py
-  # helper_holds.py wraps _emit_feasibility_notice and rewords its no-provider warning, loaded with importlib.
+  # helper_holds.py wraps _emit_feasibility_notice where check_compression_model_feasibility is defined and rewords
+  # its no-provider warning, found through agent.conversation_compression (importlib). Its parts moved to
+  # agent/compaction/ in the 2026-12-26 canaries, commit_compaction (carried_rows.py) with them.
   - agent/conversation_compression.py
+  - agent/compaction/conversation_compression*.py
   # Conduit for desktop's shared browser answers Hermes' in-app browser tools (desktop_preview,
   # drive_preview, annotate_preview) on the chat's socket: upstream/test_shared_browser.py.
   - tools/preview_tool.py
@@ -828,7 +831,10 @@ notes:
     copy stays, since a message's place in the chat is its first shown copy's id (display_order, kept by messages'
     triggers). Hermes compares each with the stored row inside the commit
     (persistence.sqlite.conversation._store.coverage._resolve_carried_row_ids), so a changed row still goes to the
-    archive. upstream/test_carried_rows.py runs Hermes' commit on a real store both ways.
+    archive. A /compress from a chat commits through persistence.sqlite.workers._compression.archive_on_connection
+    (persistence.sqlite.authority._mutation_publish.compress_in_transaction imports it at the commit) and names
+    nothing either, so carried_rows wraps that too and asks the archive on the same transaction.
+    upstream/test_carried_rows.py runs Hermes' commit on a real store both ways.
   a silent engine's compaction, shown: >-
     Hermes announces an automatic compaction as a status its clients get as kind "compacting", and both apps then
     show Compressing…. It asks the context engine for the line first, and LCM-X answers none, so a reply that waited
@@ -880,8 +886,12 @@ notes:
     configured ... Run `hermes setup`" for ten minutes though one is. helper_holds wraps both,
     reached by name through their modules: a fallback stopped by a spent deadline isn't held, and
     _emit_feasibility_notice's no-provider warning names the helpers on hold instead (it reads
-    _aux_unhealthy_until and hermes_constants.hermes_home_key). upstream/test_helper_holds.py
-    checks Hermes' own hold (a known failure) and both guards on the real modules.
+    _aux_unhealthy_until and hermes_constants.hermes_home_key). The check calls the notice by name in
+    the module that defines it, agent.conversation_compression up to v1.1.1 and
+    agent.compaction.conversation_compression_feasibility since the 2026-12-26 canary, where the first
+    only imports both; helper_holds follows check_compression_model_feasibility to its own module.
+    upstream/test_helper_holds.py checks Hermes' own hold (a known failure) and both guards through
+    Hermes' own calls: a fallback's request, and an agent's check of its helper.
   helper routes: >-
     When a compaction summary's own helper fails, agent.auxiliary_client._try_main_agent_model_fallback
     tries the chat's own model through resolve_provider_client(provider=..., model=...) with no base URL,

@@ -1,4 +1,5 @@
 """One slow summary no longer takes a chat's helper models away (helper_holds)."""
+import functools
 import importlib.util
 import sys
 import time
@@ -12,13 +13,24 @@ DEADLINE_ERR = TimeoutError("Auxiliary streamed call timed out at the host compr
                             "(the caller already stopped waiting)")
 HERMES_SAYS = ("⚠ No auxiliary LLM provider configured: Hermes has no helper model for summarising long chats, "
                "so older messages will be cut without a summary. Run `hermes setup` to add one.")
+# Hermes' check and the function it warns through, each reached by name in the module that defines them.
+CHECK_SOURCE = """
+def _emit_feasibility_notice(agent, msg):
+    warned.append(msg)
 
 
-@pytest.fixture
-def holds(monkeypatch):
+def check_compression_model_feasibility(agent, msg):
+    _emit_feasibility_notice(agent, msg)
+"""
+
+
+@pytest.fixture(params=["one module", "moved"])
+def holds(monkeypatch, request):
     """helper_holds, loaded fresh, beside stand-ins for Hermes' auxiliary
     client (its hold table and quarantine) and compression module
-    (upstream/test_helper_holds.py holds the real ones to it)."""
+    (upstream/test_helper_holds.py holds the real ones to it). The check is
+    defined in the compression module (up to v1.1.1), or in one that module
+    imports it from (the 2026-12-26 canary, notifier#2042)."""
     client = types.ModuleType("agent.auxiliary_client")
     client._aux_unhealthy_until = {}
     client.deadline = None
@@ -32,7 +44,14 @@ def holds(monkeypatch):
     client._quarantine_fallback_candidate = quarantine
     compression = types.ModuleType("agent.conversation_compression")
     warned = []
-    compression._emit_feasibility_notice = lambda agent, msg: warned.append(msg)
+    home = compression
+    if request.param == "moved":
+        home = types.ModuleType("agent.compaction.conversation_compression_feasibility")
+    home.warned = warned
+    exec(CHECK_SOURCE, vars(home))
+    compression._emit_feasibility_notice = home._emit_feasibility_notice
+    compression.check_compression_model_feasibility = home.check_compression_model_feasibility
+    monkeypatch.setitem(sys.modules, home.__name__, home)
     agent = types.ModuleType("agent")
     agent.auxiliary_client, agent.conversation_compression = client, compression
     constants = types.ModuleType("hermes_constants")
@@ -45,6 +64,7 @@ def holds(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.client, module.compression, module.held, module.warned = client, compression, held, warned
+    module.home, module.check = home, compression.check_compression_model_feasibility
     yield module
     module.uninstall()
 
@@ -86,7 +106,7 @@ def test_the_warning_names_helpers_on_hold(holds):
     until[("home", "openrouter")] = time.time() - 5
     until[("home", "custom-endpoint", "sk-proj-abc")] = time.time() + 400  # not a host: never shown
     until[("home", "")] = time.time() + 60  # nothing to name: it doesn't set the time either
-    holds.compression._emit_feasibility_notice(object(), HERMES_SAYS)
+    holds.check(object(), HERMES_SAYS)
     said = holds.warned[-1]
     assert "(zai, api.stepfun.ai, a custom endpoint)" in said and "the first of them is back in about 5 minutes" in said
     assert "helper models" in said and "are paused" in said
@@ -95,10 +115,10 @@ def test_the_warning_names_helpers_on_hold(holds):
 
 def test_hermes_words_stand_when_nothing_is_on_hold_or_for_other_warnings(holds):
     assert holds.install()
-    holds.compression._emit_feasibility_notice(object(), HERMES_SAYS)
+    holds.check(object(), HERMES_SAYS)
     holds.client._aux_unhealthy_until[("home", "zai")] = time.time() + 60
     other = "⚠ Configured auxiliary compression provider 'zai' is unavailable, so ..."
-    holds.compression._emit_feasibility_notice(object(), other)
+    holds.check(object(), other)
     assert holds.warned == [HERMES_SAYS, other]
 
 
@@ -120,19 +140,20 @@ def test_a_hold_table_that_cant_be_read_leaves_hermes_words(holds):
             raise RuntimeError("dictionary changed size during iteration")
 
     holds.client._aux_unhealthy_until = Shifting()
-    holds.compression._emit_feasibility_notice(object(), HERMES_SAYS)
+    holds.check(object(), HERMES_SAYS)
     assert holds.warned == [HERMES_SAYS]
 
 
 def test_install_is_once_and_uninstall_puts_hermes_own_back(holds):
     own_q = holds.client._quarantine_fallback_candidate
-    own_n = holds.compression._emit_feasibility_notice
+    own_n = holds.home._emit_feasibility_notice
     assert holds.install() and holds.install()
     guard = holds.client._quarantine_fallback_candidate
     assert guard is not own_q and guard.__wrapped__ is own_q
+    assert holds.home._emit_feasibility_notice.__wrapped__ is own_n
     holds.uninstall()
     assert holds.client._quarantine_fallback_candidate is own_q
-    assert holds.compression._emit_feasibility_notice is own_n
+    assert holds.home._emit_feasibility_notice is own_n
 
 
 def test_a_guard_an_earlier_load_left_is_unwrapped(holds):
@@ -141,3 +162,35 @@ def test_a_guard_an_earlier_load_left_is_unwrapped(holds):
     holds._installed.clear()  # a reload of the plugin: its guard stays on Hermes
     assert holds.install()
     assert holds.client._quarantine_fallback_candidate.__wrapped__ is own_q
+
+
+def test_a_reload_doesnt_word_the_warning_twice(holds):
+    own_n = holds.home._emit_feasibility_notice
+    assert holds.install()
+    holds._installed.clear()
+    assert holds.install()
+    assert holds.home._emit_feasibility_notice.__wrapped__ is own_n
+    holds.client._aux_unhealthy_until[("home", "zai")] = time.time() + 290
+    holds.check(object(), HERMES_SAYS)
+    assert len(holds.warned) == 1 and "(zai)" in holds.warned[0]
+
+
+def test_a_check_another_plugin_wrapped_is_followed(holds):
+    own = holds.check
+
+    @functools.wraps(own)
+    def theirs(*args):
+        return own(*args)
+
+    holds.compression.check_compression_model_feasibility = theirs
+    assert holds.install()
+    holds.client._aux_unhealthy_until[("home", "zai")] = time.time() + 290
+    theirs(object(), HERMES_SAYS)
+    assert "(zai)" in holds.warned[0]
+
+
+def test_a_hermes_without_the_check_still_loses_no_hold(holds):
+    del holds.compression.check_compression_model_feasibility, holds.compression._emit_feasibility_notice
+    assert holds.install()
+    _quarantine(holds, DEADLINE_ERR)
+    assert holds.held == []

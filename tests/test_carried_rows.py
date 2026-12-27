@@ -143,3 +143,42 @@ def test_a_hermes_without_the_commit_is_left_as_it_is(archive):
     assert not module.install()
     module.uninstall()
     assert not hasattr(archive, "commit_compaction")
+
+
+@pytest.fixture
+def publishing(monkeypatch):
+    """A stand-in for the module a chat's own /compress commits through."""
+    module = types.ModuleType("persistence.sqlite.workers._compression")
+    module.seen = []
+
+    def archive_on_connection(holder, conn, session_id, compacted_messages, *args, **options):
+        module.seen.append((session_id, compacted_messages, args, options))
+        return 3
+
+    module.archive_on_connection = module.own = archive_on_connection
+    for name in ("persistence", "persistence.sqlite", "persistence.sqlite.workers"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.delitem(sys.modules, "conduit_push_carried_rows_publish_guards", raising=False)
+    return module
+
+
+def test_a_chats_own_compress_names_them_on_its_transaction(publishing, guard, store):
+    rows = [SUMMARY, *KEPT]
+    with sqlite3.connect(store.scope.profile_dir / "state.db") as conn:
+        assert publishing.archive_on_connection(None, conn, "chat", rows) == 3
+        # A worker's compaction named its rows where it began, or found none to name.
+        publishing.archive_on_connection(None, conn, "chat", rows, carried_messages=[])
+    conn.close()
+    publishing.archive_on_connection(None, None, "chat", rows)  # no transaction to ask: Hermes' own way
+    assert [seen[3] for seen in publishing.seen] == [{"carried_messages": KEPT}, {"carried_messages": []}, {}]
+    guard.uninstall()
+    assert publishing.archive_on_connection is publishing.own
+
+
+def test_one_commit_is_guarded_without_the_other(publishing, archive):
+    del archive.commit_compaction
+    module = _load()
+    assert module.install()
+    module.uninstall()
+    assert publishing.archive_on_connection is publishing.own

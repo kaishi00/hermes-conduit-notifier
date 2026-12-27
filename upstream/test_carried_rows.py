@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import sqlite3
 import sys
+import types
 from typing import Any
 
 import pytest
@@ -149,6 +150,42 @@ def test_a_message_the_engine_changed_keeps_its_archived_copy(db, tmp_path) -> N
         module.uninstall()
     assert _archived(tmp_path, "line 5") == 2
     assert _archived(tmp_path, "line 6") == 1
+
+
+def _compress(handle: Any, home: Any) -> None:
+    """A chat's own /compress: its answer is published inside the receipt's transaction."""
+    from persistence.sqlite.authority import _mutation_publish as publish
+
+    kept = [row.as_openai_message() for row in handle.messages.read_conversation(SID)]
+    kept = [row for row in kept if row["content"] != SUMMARY][1:]
+    connection = sqlite3.connect(home / "state.db", isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        publish.compress_in_transaction(types.SimpleNamespace(), connection, SID, {}, {
+            "in_place": True, "messages": [{"role": "user", "content": SUMMARY}, *kept]})
+        connection.execute("COMMIT")
+    finally:
+        connection.close()
+
+
+def test_a_chats_own_compress_archives_what_it_keeps_once(db, tmp_path, monkeypatch) -> None:
+    from persistence.sqlite.authority import _mutation_publish as publish
+
+    # The receipt's own checks (no turn, the right generation) aren't what this is about.
+    monkeypatch.setattr(publish, "validate_prepared", lambda *a: {"target": SID, "receipt": {"policy": {}}})
+    module = _load()
+    before = _shown(db)
+    assert module.install()
+    try:
+        for _ in range(3):
+            _compress(db, tmp_path)
+    finally:
+        module.uninstall()
+    assert _shown(db) == before
+    assert _archived(tmp_path, "line 11") == 1
+    assert _archived(tmp_path, "ask 0") == 1
+    assert [row["content"] for row in _held(db)] == [SUMMARY, *(f"line {n}" for n in range(12))]
 
 
 def test_hermes_stores_what_an_engine_keeps_once(db, tmp_path, known_failure: Any) -> None:
