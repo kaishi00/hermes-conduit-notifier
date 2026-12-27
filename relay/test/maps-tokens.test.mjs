@@ -1,13 +1,12 @@
 import { strict as assert } from 'node:assert';
 import { createVerify, generateKeyPairSync, randomBytes } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import { MapsTokens, mapsTokensFromEnv } from '../src/maps-tokens.mjs';
+import { freePort, startRelay } from '../test-support/relay.mjs';
 
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
@@ -77,27 +76,16 @@ test('no key, or an unreadable one, leaves maps off', () => {
   assert.ok(mapsTokensFromEnv({ MAPS_KEY_PATH: '/x', MAPS_KEY_ID: 'K', APNS_TEAM_ID: 'T' }, { readFile: () => pem, warn }));
 });
 
-async function startRelay(extraEnv) {
+async function pairedRelay(extraEnv) {
   const dir = mkdtempSync(join(tmpdir(), 'conduit-relay-maps-'));
-  const port = 23000 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   const keyPath = join(dir, 'apns.pem');
   writeFileSync(keyPath, privateKey.export({ type: 'sec1', format: 'pem' }));
-  const child = spawn(process.execPath, ['src/server.mjs'], {
-    cwd: fileURLToPath(new URL('..', import.meta.url)),
-    env: {
-      ...process.env, HOST: '127.0.0.1', PORT: String(port), PUBLIC_URL: `https://relay-${port}.example`,
-      DATA_PATH: join(dir, 'relay.json'), APNS_KEY_PATH: keyPath, APNS_KEY_ID: 'AAAAAAAAAA', APNS_TEAM_ID: 'BBBBBBBBBB',
-      APNS_TOPIC: 'com.milim.relay', APNS_MODE: 'accept', RELAY_TOKEN_PROOF: 'optional', RELAY_TEST_SEAMS: '1', ...extraEnv,
-    },
-    stdio: 'ignore',
+  const child = await startRelay(port, {
+    DATA_PATH: join(dir, 'relay.json'), APNS_KEY_PATH: keyPath, APNS_KEY_ID: 'AAAAAAAAAA', APNS_TEAM_ID: 'BBBBBBBBBB',
+    APNS_TOPIC: 'com.milim.relay', APNS_MODE: 'accept', RELAY_TOKEN_PROOF: 'optional', RELAY_TEST_SEAMS: '1', ...extraEnv,
   });
   const base = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    try { if ((await fetch(`${base}/healthz`)).ok) break; } catch {}
-    if (Date.now() > deadline) throw new Error('relay did not start');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
   const api = async (path, { method = 'GET', body, credential } = {}) => {
     const response = await fetch(`${base}${path}`, {
       method,
@@ -113,7 +101,7 @@ async function startRelay(extraEnv) {
 }
 
 test('a paired host gets a maps token; nobody else does', async () => {
-  const relay = await startRelay({ MAPS_MODE: 'fake' });
+  const relay = await pairedRelay({ MAPS_MODE: 'fake' });
   try {
     assert.equal((await relay.api('/v1/maps/token', { method: 'POST' })).status, 401);
     const issued = await relay.api('/v1/maps/token', { method: 'POST', credential: relay.gateway });
@@ -125,7 +113,7 @@ test('a paired host gets a maps token; nobody else does', async () => {
 });
 
 test('a relay without a Maps key says so', async () => {
-  const relay = await startRelay({});
+  const relay = await pairedRelay({});
   try {
     const issued = await relay.api('/v1/maps/token', { method: 'POST', credential: relay.gateway });
     assert.equal(issued.status, 404);

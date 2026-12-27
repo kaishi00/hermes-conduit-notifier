@@ -1,14 +1,13 @@
 import { strict as assert } from 'node:assert';
 import { generateKeyPairSync } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import { RelayStore } from '../src/store.mjs';
 import { CrashReports, MAX_FRAME_LEVELS, MAX_TRACE_LINES, MAX_TRACE_LINE_CHARS, crashReportRoutes, crashReportsFromEnv, signature, validateReport } from '../src/crash-reports.mjs';
+import { freePort, startRelay } from '../test-support/relay.mjs';
 
 const TOKEN = 'a'.repeat(40);
 
@@ -182,30 +181,19 @@ test('no token or a short one, no reports', () => {
   assert.equal(crashReportsFromEnv({ CRASH_REPORTS_TOKEN: 'short' }, '/tmp/x/relay.json').reports, null, 'a short token leaves reports off, the relay up');
 });
 
-async function startRelay(extraEnv) {
+async function pairedRelay(extraEnv) {
   const dir = mkdtempSync(join(tmpdir(), 'conduit-relay-crash-'));
-  const port = 24000 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   const keyPath = join(dir, 'apns.pem');
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   writeFileSync(keyPath, privateKey.export({ type: 'sec1', format: 'pem' }));
   const created = new RelayStore(join(dir, 'relay.json')).createInstallation({ bundleId: 'com.milim.relay', deviceToken: 'd'.repeat(64), environment: 'production' });
   const device = `${created.installation.id}.${created.deviceSecret}`;
-  const child = spawn(process.execPath, ['src/server.mjs'], {
-    cwd: fileURLToPath(new URL('..', import.meta.url)),
-    env: {
-      ...process.env, HOST: '127.0.0.1', PORT: String(port), PUBLIC_URL: `https://relay-${port}.example`,
-      DATA_PATH: join(dir, 'relay.json'), APNS_KEY_PATH: keyPath, APNS_KEY_ID: 'AAAAAAAAAA', APNS_TEAM_ID: 'BBBBBBBBBB',
-      APNS_TOPIC: 'com.milim.relay', APNS_MODE: 'accept', RELAY_TOKEN_PROOF: 'optional', RELAY_TEST_SEAMS: '1', ...extraEnv,
-    },
-    stdio: 'ignore',
+  const child = await startRelay(port, {
+    DATA_PATH: join(dir, 'relay.json'), APNS_KEY_PATH: keyPath, APNS_KEY_ID: 'AAAAAAAAAA', APNS_TEAM_ID: 'BBBBBBBBBB',
+    APNS_TOPIC: 'com.milim.relay', APNS_MODE: 'accept', RELAY_TOKEN_PROOF: 'optional', RELAY_TEST_SEAMS: '1', ...extraEnv,
   });
   const base = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    try { if ((await fetch(`${base}/healthz`)).ok) break; } catch {}
-    if (Date.now() > deadline) throw new Error('relay did not start');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
   const api = async (path, { method = 'GET', body, token } = {}) => {
     const response = await fetch(`${base}${path}`, {
       method,
@@ -219,7 +207,7 @@ async function startRelay(extraEnv) {
 }
 
 test('anyone posts a report; only the token reads them', async () => {
-  const relay = await startRelay({ CRASH_REPORTS_TOKEN: TOKEN });
+  const relay = await pairedRelay({ CRASH_REPORTS_TOKEN: TOKEN });
   try {
     const sent = await relay.api('/v1/crash-reports', { method: 'POST', body: post() });
     assert.equal(sent.status, 201);
@@ -241,7 +229,7 @@ test('anyone posts a report; only the token reads them', async () => {
 });
 
 test('a chat trace posts alone, and a big diagnostic still takes a full trace', async () => {
-  const relay = await startRelay({ CRASH_REPORTS_TOKEN: TOKEN });
+  const relay = await pairedRelay({ CRASH_REPORTS_TOKEN: TOKEN });
   try {
     const chat = await relay.api('/v1/crash-reports', { method: 'POST', body: chatPost() });
     assert.equal(chat.status, 201);
@@ -260,7 +248,7 @@ test('a chat trace posts alone, and a big diagnostic still takes a full trace', 
 });
 
 test('one address is held to its hourly budget', async () => {
-  const relay = await startRelay({ CRASH_REPORTS_TOKEN: TOKEN });
+  const relay = await pairedRelay({ CRASH_REPORTS_TOKEN: TOKEN });
   try {
     const statuses = [];
     for (let index = 0; index < 11; index += 1) {
@@ -273,7 +261,7 @@ test('one address is held to its hourly budget', async () => {
 });
 
 test('a relay without the token takes no reports', async () => {
-  const relay = await startRelay({});
+  const relay = await pairedRelay({});
   try {
     assert.equal((await relay.api('/v1/crash-reports', { method: 'POST', body: post() })).status, 404);
     assert.ok(!(await relay.capabilities()).includes('crash-reports'));

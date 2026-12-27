@@ -3,11 +3,10 @@ import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 
 import { MAX_CALL_CT_CHARS } from '../src/watch-tools.mjs';
+import { freePort, startRelay } from '../test-support/relay.mjs';
 
 // Watch tool grants against a real relay process: a paired gateway opens a
 // grant, a "Watch" posts sealed calls with the grant's relay key, and the
@@ -15,7 +14,7 @@ import { MAX_CALL_CT_CHARS } from '../src/watch-tools.mjs';
 // here; the sealing itself is the plugin's and Conduit's (tested there).
 
 const dir = mkdtempSync(join(tmpdir(), 'conduit-relay-watch-'));
-const port = 21000 + Math.floor(Math.random() * 1000);
+const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
 const keyPath = join(dir, 'ephemeral-key.pem');
 const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -38,35 +37,19 @@ async function api(path, { method = 'GET', body, credential } = {}) {
 }
 
 before(async () => {
-  child = spawn(process.execPath, ['src/server.mjs'], {
-    cwd: fileURLToPath(new URL('..', import.meta.url)),
-    env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(port),
-      PUBLIC_URL: `https://relay-${port}.example`,
-      DATA_PATH: join(dir, 'relay.json'),
-      APNS_KEY_PATH: keyPath,
-      APNS_KEY_ID: 'AAAAAAAAAA',
-      APNS_TEAM_ID: 'BBBBBBBBBB',
-      APNS_TOPIC: 'com.milim.relay',
-      RELAY_TOKEN_PROOF: 'optional',
-      APNS_MODE: 'accept',
-      RELAY_TEST_SEAMS: '1',
-      WATCH_CALL_WAIT_MS: String(CALL_WAIT_MS),
-      WATCH_HOST_POLL_WAIT_MS: '400',
-      WATCH_HOST_GONE_MS: String(HOST_GONE_MS),
-    },
-    stdio: 'ignore',
+  child = await startRelay(port, {
+    DATA_PATH: join(dir, 'relay.json'),
+    APNS_KEY_PATH: keyPath,
+    APNS_KEY_ID: 'AAAAAAAAAA',
+    APNS_TEAM_ID: 'BBBBBBBBBB',
+    APNS_TOPIC: 'com.milim.relay',
+    RELAY_TOKEN_PROOF: 'optional',
+    APNS_MODE: 'accept',
+    RELAY_TEST_SEAMS: '1',
+    WATCH_CALL_WAIT_MS: String(CALL_WAIT_MS),
+    WATCH_HOST_POLL_WAIT_MS: '400',
+    WATCH_HOST_GONE_MS: String(HOST_GONE_MS),
   });
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${base}/healthz`)).ok) break;
-    } catch {}
-    if (Date.now() > deadline) throw new Error('relay did not start');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
   await pairGateways();
 });
 
