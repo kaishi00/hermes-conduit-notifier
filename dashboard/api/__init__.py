@@ -35,6 +35,7 @@ MODULES = (
     "chat_sync",
     "chat_unread",
     "chat_previews",
+    "new_chat",
     "review_changes",
     "pairing",
     "notifications",

@@ -30,7 +30,7 @@ core = api.core
 FOLLOWS_CHATS = {
     ("POST", "/sessions/takeover"), ("POST", "/turn-surface"), ("POST", "/turn-surface/discard"),
     ("POST", "/browser/closed"), ("GET", "/predict"), ("POST", "/predict"), ("POST", "/side-question"),
-    ("GET", "/sessions/desktop-views"),
+    ("GET", "/sessions/desktop-views"), ("POST", "/sessions/replaced"),
     ("POST", "/watch-tools/memory-off"),
     ("POST", "/watch-tools/grant"), ("POST", "/watch-tools/revoke"),
     ("GET", "/watch-audio/status"), ("POST", "/watch-audio/prepare"),
