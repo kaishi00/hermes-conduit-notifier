@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import functools
 import importlib
+import inspect
 import logging
+import sys
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -44,6 +46,8 @@ logger = logging.getLogger(__name__)
 
 CLIENT = "agent.auxiliary_client"
 COMPRESSION = "agent.conversation_compression"
+# The check that gives the warning, by the name Hermes itself imports it under.
+CHECK = "check_compression_model_feasibility"
 QUARANTINE = "_quarantine_fallback_candidate"
 NOTICE = "_emit_feasibility_notice"
 _GUARD_FLAG = "__conduit_helper_holds__"
@@ -171,6 +175,19 @@ def _wrap(module: Any, name: str, make: Callable[[Callable[..., Any]], Callable[
     return True
 
 
+def _notice_home(compression: Any) -> Any:
+    """The module whose NOTICE Hermes' check calls: the one the check is
+    defined in. That was COMPRESSION itself up to v1.1.1; since the 2026-12-26
+    canary COMPRESSION only imports both names from another module, and a guard
+    on its copy of NOTICE is never called (notifier#2042)."""
+    try:
+        names = getattr(inspect.unwrap(getattr(compression, CHECK)), "__globals__", None)
+        home = sys.modules.get(names["__name__"])
+        return home if home is not None and vars(home) is names else compression
+    except Exception:  # noqa: BLE001 - a Hermes without the check, or one that can't be followed
+        return compression
+
+
 def install() -> bool:
     """Puts both guards on, once per process. False when this Hermes has
     neither (or isn't here: the relay, tests, the CLI)."""
@@ -187,7 +204,8 @@ def install() -> bool:
             compression = importlib.import_module(COMPRESSION)
         except Exception:  # noqa: BLE001
             compression = None
-        worded = compression is not None and _wrap(compression, NOTICE, lambda own: _notice_guard(client, own))
+        worded = compression is not None and _wrap(
+            _notice_home(compression), NOTICE, lambda own: _notice_guard(client, own))
         return held or worded
 
 
