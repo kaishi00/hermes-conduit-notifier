@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.12 (2026-12-27)
+
+### Fixes
+
+- Typing just as a shell ended could disconnect the terminal before it showed the last lines and the exit status.
+
 ## 0.350.11 (2026-12-27)
 
 ### Fixes
