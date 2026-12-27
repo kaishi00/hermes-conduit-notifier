@@ -1749,7 +1749,7 @@ def test_a_watch_start_that_times_out_as_it_opens_is_closed_once(watch_gpt, monk
     assert watch_gpt.released == ["olg_1"] and watch_gpt.unused == [True]
 
 
-@pytest.mark.parametrize("ends", ["closes", "hung up", "never"])
+@pytest.mark.parametrize("ends", ["closes", "closed just before", "hung up", "never", "out of time"])
 def test_a_second_try_refused_for_the_first_ones_place_waits_for_it(watch_gpt, monkeypatch, ends):
     from concurrent.futures import Future
 
@@ -1763,6 +1763,8 @@ def test_a_second_try_refused_for_the_first_ones_place_waits_for_it(watch_gpt, m
     def capped(offer, history, **kwargs):
         if closes and not closes[0].done():
             refusals.append(1)
+            if ends == "closed just before":  # the refusal was already on its way
+                closes[0].set_result("closed")
             raise api.core.TokenError(429, "no more today")
         return create(offer, history, **kwargs)
 
@@ -1778,13 +1780,18 @@ def test_a_second_try_refused_for_the_first_ones_place_waits_for_it(watch_gpt, m
     monkeypatch.setattr(api.watch_audio, "WATCH_AUDIO_SLOW_CLOSE_WAIT_S", 0.05 if ends == "never" else 5)
 
     async def call():
-        bridge = watch_gpt.bridge("nous")
+        clock = {"now": 0.0}
+        bridge = watch_gpt.bridge("nous", limit_s=60 if ends == "out of time" else 0)
+        bridge.clock = lambda: clock["now"]
+        if ends == "out of time":
+            bridge.limit_ends = 60.0  # a rejoin: its limit runs on
         session = api.watch_audio._GptLiveWatchSession(bridge, None, {})
         task = asyncio.ensure_future(session.run())
         while not refusals:
             await asyncio.sleep(0.001)
-        if ends == "closes":
-            closes[0].set_result("closed")
+        if ends.startswith("close"):
+            if ends == "closes":
+                closes[0].set_result("closed")
             while not bridge.controls and not task.done():
                 await asyncio.sleep(0.001)
             session.stop("ended")
@@ -1792,13 +1799,21 @@ def test_a_second_try_refused_for_the_first_ones_place_waits_for_it(watch_gpt, m
         else:
             if ends == "hung up":
                 session.stop("ended")
-            with pytest.raises(api.watch_audio.WatchAudioFailure) as raised:
-                await asyncio.wait_for(task, 2)
-            assert raised.value.code == "rate_limited" and bridge.controls == []
-            closes[0].set_result("closed")
+                await asyncio.wait_for(task, 2)  # a hang-up, never an error
+            else:
+                if ends == "out of time":
+                    clock["now"] = 61.0
+                    closes[0].set_result("closed")
+                with pytest.raises(api.watch_audio.WatchAudioFailure) as raised:
+                    await asyncio.wait_for(task, 2)
+                assert raised.value.code == ("time_limit" if ends == "out of time" else "rate_limited")
+            assert bridge.controls == []
+            if not closes[0].done():
+                closes[0].set_result("closed")
 
     _run(call())
-    assert len(refusals) == (2 if ends == "never" else 1) and len(watch_gpt.asked) == (2 if ends == "closes" else 1)
+    assert len(refusals) == (2 if ends == "never" else 1)
+    assert len(watch_gpt.asked) == (2 if ends.startswith("close") else 1)
 
 
 def test_a_second_try_waits_until_the_first_session_is_closed(watch_gpt, monkeypatch):

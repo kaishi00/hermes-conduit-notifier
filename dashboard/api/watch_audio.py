@@ -848,15 +848,15 @@ class _GptLiveWatchSession(_WatchAudioSession):
             # Trying again opens another session: this one's place has to be free
             # first, on an account that may hold only so many.
             await self._closed(WATCH_AUDIO_CLOSE_WAIT_S)
+            if self.stopping.is_set():
+                return
         raise self._unreachable()
 
-    async def _closed(self, timeout: float) -> bool:
-        """Waits for this call's earlier sessions to close; False when there were none left, or it's stopped."""
+    async def _closed(self, timeout: float) -> None:
+        """Waits for this call's earlier sessions to close, or for it to be stopped."""
+        if self.closing:
+            await _first_done(timeout, asyncio.wait(self.closing), self.stopping.wait())
         self.closing = [future for future in self.closing if not future.done()]
-        if not self.closing:
-            return False
-        await _first_done(timeout, asyncio.gather(*self.closing, return_exceptions=True), self.stopping.wait())
-        return not self.stopping.is_set()
 
     async def _say_goodbye(self, helper: _GptLiveHelper) -> None:
         await helper.write("E", json.dumps({"type": "session.commentary.append", "content": WATCH_AUDIO_LIMIT_GOODBYE,
@@ -899,13 +899,19 @@ class _GptLiveWatchSession(_WatchAudioSession):
                 briefing=request.get("briefing"), greeting=request.get("greeting"),
                 call_opening=request.get("call_opening"), billing=self.bridge.billing)
 
+        # The first try's place, in the day's count or on the account, comes back once it's closed.
+        held = bool(self.closing)
         try:
             try:
                 answer = await gpt_live.start_gpt_live_session(profile, start)
             except core.TokenError as exc:
-                # The first try's place, in the day's count or on the account, comes back once it's closed.
-                if exc.status != 429 or not await self._closed(WATCH_AUDIO_SLOW_CLOSE_WAIT_S):
+                if exc.status != 429 or not held:
                     raise
+                await self._closed(WATCH_AUDIO_SLOW_CLOSE_WAIT_S)
+                if self.stopping.is_set():
+                    return False
+                if self.bridge.limit_left() == 0:
+                    raise WatchAudioFailure("time_limit", WATCH_AUDIO_LIMIT_REACHED)
                 answer = await gpt_live.start_gpt_live_session(profile, start)
         except asyncio.TimeoutError:
             raise WatchAudioFailure("unreachable", "GPT-Live timed out starting the call")
