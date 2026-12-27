@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.351.0 (2026-12-27)
+
+### New and improved
+
+- A guest can use the bots you share with them from their Apple Watch, also away from their iPhone (a Conduit update is needed). They turn it on in Conduit on their iPhone, and it can do no more than their iPhone can.
+
 ## 0.350.24 (2026-12-27)
 
 ### Fixes

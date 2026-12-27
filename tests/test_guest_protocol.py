@@ -202,7 +202,8 @@ GOOD = {
     protocol.PUSH: {"req": "req-0015", "relay_url": "https://push.milim.dev", "code": "ABCDE",
                     "installation_id": "inst", "e2e": {"kid": "0" * 32, "secret": "A" * 43}},
     protocol.REMINDERS: {"req": "req-0016", "do": "pause", "id": "0" * 16, "zone": "Europe/Paris"},
-    protocol.RING: {"req": "req-0017", "id": "0" * 16 + ".1798322400", "did": "answer"},
+    protocol.RING: {"req": "req-0018", "id": "0" * 16 + ".1798322400", "did": "answer"},
+    protocol.WATCH: {"req": "req-0017", "do": "invite", "owner": "Eric"},
 }
 
 
@@ -421,7 +422,7 @@ def test_bot_avatar_is_an_offer_and_revision():
 
 def test_a_welcome_names_the_owners_features():
     body = protocol.welcome_body("req_00000110", "g_mei", "Eric", "tok", [])
-    assert body["features"] == ["files", "push", "reminders"]
+    assert body["features"] == ["files", "push", "reminders", "watch"]
 
 
 @pytest.mark.parametrize("kind, change", [

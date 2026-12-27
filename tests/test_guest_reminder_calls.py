@@ -253,30 +253,34 @@ def test_the_bot_says_how_it_really_rings(records, store, call):
     assert "Answer and Decline" in said["reaches_them"] and said["reminder"]["how"] == "call"
 
 
-def let_in_by(monkeypatch, parents):
-    """Whose device let each in, whether or not the records keep it yet."""
-    plain = records_module.Device.__getattribute__
-    monkeypatch.setattr(records_module.Device, "__getattribute__",
-                        lambda device, name: parents.get(plain(device, "id")) if name == "parent" else plain(device, name))
+def add_watch(records, store, guest, watch="dev-watch", phone="dev-a"):
+    """The guest's Watch, let in by their iPhone, saying it rings as a phone does."""
+    invite, secret = records.invite("Mei", "shared", ("laifu",), guest_id=guest.id, parent=phone)
+    records.join(invite.id, secret, records_module.Device(id=watch, name="Apple Watch", joined_at=0, last_seen=0))
+    store.note_device(guest.id, watch, NY, shows=True, can_ring=True)
+    guest = records.get(guest.id)
+    assert {d.id: d.parent for d in guest.devices}[watch] == phone
+    return guest
 
 
-def test_their_watch_never_rings_or_takes_the_answer(loop, lane, records, relay, store, clock, notes, two, monkeypatch):
-    """A device another one let in, however it asks: the iPhone still rings, and answers."""
-    let_in_by(monkeypatch, {"dev-b": "dev-a"})
-    assert store.rings_on(two) == {"dev-a"}
-    keep(store, two, how="call")
+def test_their_watch_never_rings_or_takes_the_answer(loop, lane, records, relay, store, clock, notes, two):
+    """However it asks: their iPhone still rings, and answers."""
+    guest = add_watch(records, store, two)
+    assert store.rings_on(guest) == {"dev-a", "dev-b"}
+    keep(store, guest, how="call")
     fire(loop, clock, FIVE)
     call_id = told(lane, "dev-a")[0]["id"]
-    assert ring(loop, lane, "dev-b", call_id)["code"] == "gone"
-    assert ring(loop, lane, "dev-b", call_id, "decline")["code"] == "gone"
+    assert ring(loop, lane, "dev-watch", call_id)["code"] == "gone"
+    assert ring(loop, lane, "dev-watch", call_id, "decline")["code"] == "gone"
     assert ring(loop, lane, "dev-a", call_id)["ok"]
-    assert all("ring" not in body for body in told(lane, "dev-b"))
+    assert told(lane, "dev-watch") == []
 
 
-def test_with_only_their_watch_it_is_a_reminder_not_a_call(loop, lane, records, store, clock, notes, monkeypatch):
+def test_with_only_their_watch_to_ring_it_is_a_reminder_not_a_call(loop, lane, records, store, clock, notes):
     guest = add_guest(records, "dev-a")
-    rings(records, store, guest, "dev-a", push=False)
-    let_in_by(monkeypatch, {"dev-a": "dev-phone"})
-    keep(store, records.get(guest.id), how="call")
+    store.note_device(guest.id, "dev-a", NY, shows=True)
+    guest = add_watch(records, store, guest)
+    keep(store, guest, how="call")
     fire(loop, clock, FIVE)
-    assert all("ring" not in body for body in told(lane, "dev-a"))
+    body, = told(lane, "dev-a")
+    assert "ring" not in body and told(lane, "dev-watch") == []

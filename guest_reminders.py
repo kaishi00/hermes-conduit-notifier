@@ -455,7 +455,7 @@ class Store:
     def rings_on(self, guest: guest_records.Guest) -> frozenset[str]:
         """Their devices whose app rings. Never one another device let in (their Watch): iOS shows it the
         iPhone's notification, and an answer there would speak on neither."""
-        own = {d.id for d in guest.devices if getattr(d, "parent", None) is None}
+        own = {d.id for d in guest.devices if d.parent is None}
         with self._read() as connection:
             return frozenset() if connection is None else frozenset(row[0] for row in connection.execute(
                 "SELECT device FROM devices WHERE guest=? AND rings=1", (guest.id,)) if row[0] in own)
@@ -713,6 +713,8 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
     ringing = store.rings_on(guest) if ring else frozenset()
     plain = {key: value for key, value in body.items() if key != "ring"}
     for device in guest.devices:
+        if device.parent is not None:
+            continue  # a Watch: its iPhone is told, and one opened later would show it a second time
         if f"lane:{device.id}" in sent:
             continue
         peer = loop.lane.peer(device.id)
