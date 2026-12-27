@@ -77,6 +77,16 @@ def _profile_home(root: Path, profile: str) -> Path:
     return root if profile == "default" else root / "profiles" / profile
 
 
+def bot_marked(root: Path, profile: str, identity: str) -> bool:
+    """Whether ``profile`` is the one marked ``identity``. Only reads: unlike
+    ``profile_identity`` it never marks a profile that has no marker yet."""
+    try:
+        home = _profile_home(root, profile)
+        return f"{home.stat().st_ino}:{(home / PROFILE_IDENTITY_FILE).read_text('ascii').strip()}" == identity
+    except (OSError, ValueError):
+        return False
+
+
 def profile_identity(root: Path, profile: str) -> Optional[str]:
     """Name reuse isn't continuity. Publish a nonsecret marker only in an existing
     profile directory. A failed read isn't evidence that the profile is gone.
@@ -634,6 +644,18 @@ class GuestRecords:
                 if current and any(d.id == device_id for d in current.devices):
                     return current
         return None
+
+    def bot_now(self, profile: str, identity: Optional[str]) -> str:
+        """The name a bot goes by now: a renamed profile keeps its marker. The
+        name it had when no profile carries it (a restored folder, an older
+        chat, a deleted bot)."""
+        if not identity or bot_marked(self.root, profile, identity):
+            return profile
+        try:
+            names = sorted(self._profile_names())
+        except GuestRecordError:
+            return profile
+        return next((name for name in names if name != profile and bot_marked(self.root, name, identity)), profile)
 
     def all(self) -> list[Guest]:
         state = self._read()

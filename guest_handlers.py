@@ -1115,10 +1115,23 @@ def guest_row(guest: guest_records.Guest, ledger: guest_ledger.Ledger) -> dict:
 
 
 def owner_view(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger) -> dict:
-    """The owner's guests, and the Private guest chats the owner's apps leave
-    out of their chat lists (``private_sessions``)."""
-    return {"guests": [guest_row(guest, ledger) for guest in records.all()],
-            "private_sessions": sorted(ledger.private_chat_ids())}
+    """The owner's guests, the Private guest chats the owner's apps leave out
+    of their chat lists (``private_sessions``), and who started each Shared
+    chat a guest did (``shared_sessions``: ``{id, bot, guest, name}``, for the
+    label in those lists). ``name`` is None once the guest's record is gone:
+    the chat is still a guest's, and nobody's name is kept for it. A chat in
+    neither list was started by the owner, or by nobody the ledger knows."""
+    guests = records.all()
+    names = {guest.id: guest.name for guest in guests}
+    bots: dict = {}
+    shared = []
+    for chat in ledger.shared_chats():
+        made = (chat.profile, chat.profile_identity)
+        if made not in bots:
+            bots[made] = records.bot_now(*made)
+        shared.append({"id": chat.id, "bot": bots[made], "guest": chat.started_by, "name": names.get(chat.started_by)})
+    return {"guests": [guest_row(guest, ledger) for guest in guests],
+            "private_sessions": sorted(ledger.private_chat_ids()), "shared_sessions": shared}
 
 
 def chat_authors(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger, chat_ids: list[str]) -> dict:
