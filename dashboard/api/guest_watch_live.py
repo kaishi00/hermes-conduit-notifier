@@ -129,9 +129,15 @@ class _GuestBridge(watch_audio._WatchAudioBridge):
         if self.session is not None:
             stream = self.session.stream
             await self.control(stream, watch_audio._gpt_live_started(ENGINE, {"events": "ga"}))
-            # What was heard and handed over while the Watch was away.
-            while self.carrier.held and self.session is not None and self.session.stream is stream:
-                await self.send(stream, watch_audio.WATCH_AUDIO_EVENT, self.carrier.held.popleft())
+            # What was heard and handed over while the Watch was away. Each stays held until it's sent, so a
+            # newer one waits behind it (Carrier.forward), and one that didn't go is there for the next link.
+            held = self.carrier.held
+            while held and self.session is not None and self.session.stream is stream:
+                event = held[0]
+                if not await self.send(stream, watch_audio.WATCH_AUDIO_EVENT, event):
+                    return
+                if held and held[0] is event:
+                    held.popleft()
 
     async def _end_session(self, reason: str) -> None:
         if self.session is not None:
@@ -190,7 +196,8 @@ class Carrier:
 
     def offer(self) -> str:
         """The helper's WebRTC offer, with the way to the Watch open."""
-        self._ready.wait(watch_audio.WATCH_AUDIO_OFFER_TIMEOUT_S + watch_tools.WATCH_RELAY_TIMEOUT_S + 5.0)
+        # As long as each of _main's steps may take, one after the other.
+        self._ready.wait(watch_audio.WATCH_AUDIO_OFFER_TIMEOUT_S + watch_tools.WATCH_RELAY_TIMEOUT_S + LINK_S + 5.0)
         if self._offered is None:
             raise CarryError(self._failure or "live_failed")
         return self._offered

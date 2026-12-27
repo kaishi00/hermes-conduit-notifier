@@ -158,6 +158,8 @@ def test_a_start_names_one_way_for_its_sound(bad):
 
 
 class Socket:
+    slow = 0.0
+
     def __init__(self):
         self.incoming, self.sent, self.close_code = asyncio.Queue(), [], None
         self.loop = asyncio.get_running_loop()
@@ -172,6 +174,7 @@ class Socket:
         return message
 
     async def send(self, message):
+        await asyncio.sleep(self.slow)
         self.sent.append(message)
 
     async def close(self):
@@ -431,6 +434,43 @@ def test_what_was_handed_over_while_the_watch_was_away_waits_for_it(way):
     assert until(lambda: len(back.heard(socket)) >= 5)
     kinds = [body["type"] if kind == 3 else json.loads(body).get("n", "later") for kind, body in back.heard(socket)]
     assert kinds == ["started", 0, 1, 2, "later"], "in order, once, and no old sound"
+
+
+def test_a_new_event_never_overtakes_the_last_one_that_waited(way):
+    carrier, _, socket = talking(way)
+    socket.put(bytes([0, audio.WATCH_AUDIO_NOTICE_GONE]))
+    assert until(lambda: carrier._away_since is not None)
+    helper = Helper.made[0]
+    helper.hears(2, b'{"n":0}')
+    assert until(lambda: len(carrier.held) == 1)
+    seen, forward = [], carrier.forward
+
+    async def watched(kind, plain):
+        seen.append(len(carrier.held))
+        await forward(kind, plain)
+
+    socket.slow = 0.3
+    back = TheWatch(carrier.audio)
+    socket.put(back.hello())
+    socket.put(back.start())
+    assert until(lambda: len(back.heard(socket)) >= 1)  # "started" is out, the one that waited is on its way
+    carrier.forward = watched
+    helper.hears(2, b'{"n":1}')
+    assert until(lambda: seen)
+    assert seen == [1], "the older one still counts as waiting while it's being sent"
+    assert until(lambda: len(back.heard(socket)) >= 3)
+    assert [json.loads(body)["n"] for kind, body in back.heard(socket) if kind != 3] == [0, 1]
+    assert until(lambda: not carrier.held)
+
+
+def test_an_offer_is_waited_for_as_long_as_its_steps_may_take(way, monkeypatch):
+    monkeypatch.setattr(audio, "WATCH_AUDIO_OFFER_TIMEOUT_S", 20.0)
+    carrier = way.carrier()
+    waits, wait = [], carrier._ready.wait
+    monkeypatch.setattr(carrier._ready, "wait", lambda timeout: waits.append(timeout) or wait(timeout))
+    monkeypatch.setattr(watch, "LINK_S", 10.0)
+    carrier.offer()
+    assert waits[0] > 20.0 + plugin_api.watch_tools.WATCH_RELAY_TIMEOUT_S + 10.0
 
 
 @pytest.mark.parametrize("slow", ["relay", "helper"])
