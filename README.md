@@ -6488,11 +6488,12 @@ keeps it.
   ...}`, capability `pulse_acted_chat`), and Pulse's check after Do it
   reads it there, in the bot's profile.
 - **Do it past a poor chat** (plugin 0.228+). A card from a messaging
-  platform's chat (iMessage, Telegram and the like) or a chat quiet for
-  three days carries `do_it_elsewhere` (`"gateway"` or `"idle"`) in the
-  feed, and Conduit's Do it opens a new chat, or Settings > Pulse's bot,
-  with a line naming the source chat; a long press still picks the card's
-  own chat. `POST /pulse/acted` takes `"new_chat": true` for a new chat,
+  platform's chat (iMessage, Telegram and the like), a chat quiet for
+  three days or a scheduled job's run carries `do_it_elsewhere`
+  (`"gateway"`, `"idle"` or `"cron"`) in the feed, and Conduit's Do it
+  opens a new chat, or Settings > Pulse's bot, with a line naming the
+  source chat; a long press still picks the card's own chat, except a
+  job's run, where Hermes refuses messages. `POST /pulse/acted` takes `"new_chat": true` for a new chat,
   and a named `chat` for a card from a chat too; Pulse's check reads that
   chat, and the source chat with the rest (capability
   `pulse_do_it_elsewhere`).
@@ -6500,9 +6501,10 @@ keeps it.
   it done (Pulse's check read it done), cards of the same kind carry
   `do_it_like` in the feed for 60 days: `{"route": "bot", "profile": ...}`
   for the bot whose Bot Chat Do it used, `"new"` for a new chat or `"own"`
-  for the card's own chat. Conduit's Do it goes there first, saying "like
+  for the card's own chat (never on a card from a scheduled job's run).
+  Conduit's Do it goes there first, saying "like
   last time"; Settings > Pulse's choice applies when there's none, and a
-  long press still lists every place.
+  long press still lists every place Do it can go.
 - **Cards as picks** (plugin 0.150+). Every report, look ahead and
   follow-up card is a checked pick: a headline, at most one more sentence,
   a shape with its facts (`date`, `due`, `runs`, `promise`, `status`,
@@ -7360,6 +7362,18 @@ If this computer was off at the time, a one-time reminder comes late with
 the time it was for, and a repeating one only within three hours. Each guest
 can keep 50. Revoking a guest, their leaving, or taking the bot away from them
 deletes them, and giving the bot back doesn't bring them back.
+
+A guest can also use the bots you share from their Apple Watch, away from
+their iPhone too (with the Conduit update). They turn it on in Conduit on
+their iPhone. The Watch joins as a device of its own, with keys it makes
+itself, through a one-time invite the iPhone asks for (`guest.watch`), good for
+ten minutes; the iPhone's keys never go to it. It has the same bots, limits and
+approvals as the guest's other devices, and can't let another device in. It
+shows in your guest's devices. It ends when they turn it off on the iPhone,
+when you remove it or the iPhone, and with a revoke; leaving on the Watch ends
+only the Watch. If you remove only the Watch, the guest can turn it on again
+while their iPhone still has access. Reminders come to the iPhone, never to the
+Watch alone.
 
 Revoking a guest ends them on every device at once: a reply they're waiting
 on stops, their reminders go, and nothing they send is answered after. Their Private chats stay

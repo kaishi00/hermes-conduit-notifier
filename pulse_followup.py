@@ -510,8 +510,10 @@ def worker_tasks(home: Path, cards: Iterable[dict]) -> dict[tuple[str, str], str
 # 2026-12-03) when that chat is a messaging platform's, where acting would
 # carry on in that thread, or hasn't moved in this long, so reopening it lands
 # out of context. Hermes' platforms that aren't a person's thread stay chats.
+# A scheduled job's run is never one to act in: Hermes refuses its messages
+# (cron_session_read_only, hermes-conduit issue 5522).
 DO_IT_IDLE_S = 3 * 86400.0
-GATEWAY, IDLE = "gateway", "idle"
+GATEWAY, IDLE, CRON = "gateway", "idle", "cron"
 _NOT_A_THREAD = frozenset({"api_server", "webhook", "msgraph_webhook", "relay", "homeassistant"})
 
 
@@ -519,7 +521,7 @@ def do_it_elsewhere(home: Path, cards: Iterable[dict], *, now: float,
                     skip: Iterable[tuple[str, str]] = ()) -> dict[tuple[str, str], str]:
     """The cards' chats Do it goes past by default, by (profile, chat_id):
     GATEWAY for a messaging platform's chat, IDLE for one that hasn't moved
-    in ``DO_IT_IDLE_S``. ``skip``: chats Do it never opens anyway (Pulse's
+    in ``DO_IT_IDLE_S``, CRON for a scheduled job's run. ``skip``: chats Do it never opens anyway (Pulse's
     own, a Kanban task's worker). A profile whose chats can't be read is
     left out, and its cards' Do it opens their chat as before."""
     skipped = set(skip)
@@ -538,7 +540,9 @@ def do_it_elsewhere(home: Path, cards: Iterable[dict], *, now: float,
         except hermes.HermesUnreadable:
             continue
         for chat, (source, moved) in places.items():
-            if source not in _NOT_A_THREAD and reply_sources.is_messaging(source):
+            if source == "cron":
+                found[(profile, chat)] = CRON
+            elif source not in _NOT_A_THREAD and reply_sources.is_messaging(source):
                 found[(profile, chat)] = GATEWAY
             elif moved and now - moved > DO_IT_IDLE_S:
                 found[(profile, chat)] = IDLE

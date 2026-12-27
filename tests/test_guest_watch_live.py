@@ -92,6 +92,22 @@ def test_revoke_ends_the_watchs_call_and_its_sound(loop, lane, records, root, op
     assert openai.sessions[0].closed and until(lambda: carried[0].closed)
 
 
+def test_taking_away_the_iphone_ends_the_call_on_the_watch_it_let_in(loop, lane, records, root, openai, carried):  # noqa: F811
+    guest = add_guest(records, "phone")
+    invite, secret = records.invite(guest.name, "shared", ("laifu",), guest_id=guest.id, parent="phone")
+    records.join(invite.id, secret, live_tests.base.records_module.Device("watch", "Apple Watch", 0, 0))
+    assert next(d.parent for d in records.get(guest.id).devices if d.id == "watch") == "phone"
+    device = peer("watch")
+    marker = marker_of(loop, lane, device, "roster-01")
+    deliver(loop, lane, device, protocol.LIVE,
+            {"req": "start-0001", "call": CALL, "bot": "laifu", "classic": marker, "audio": "host"})
+    assert answer(lane, device, "start-0001")["ok"]
+    lane.forget = lambda device_id: None
+    live.guest_handlers.remove_device(root, guest.id, "phone", loop=loop)
+    assert openai.sessions[0].closed and ended(root)["reason"] == "revoked", "before the removal returns"
+    assert until(lambda: carried[0].closed)
+
+
 def test_revoked_while_the_host_makes_its_offer_asks_openai_for_nothing(loop, lane, records, root, openai, carried):  # noqa: F811
     def prepare(carrier):
         carrier.before_offer = lambda: [records.revoke(guest.id) for guest in records.all()]

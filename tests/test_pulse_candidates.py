@@ -936,6 +936,27 @@ def test_a_card_brought_up_from_a_messaging_chat_says_do_it_goes_past_it_as_the_
     assert listed["do_it_elsewhere"] == "gateway"
 
 
+def test_a_card_brought_up_from_a_scheduled_job_never_sends_do_it_to_its_run(live):
+    """hermes-conduit issue 5522: Hermes refuses messages to a job's run, so
+    a kind last done in its own chat doesn't send this one back to it."""
+    now = time.time()
+    live.db.session(sid="job", title="Morning check", pinned=0, source="cron", started=now - 3600)
+    in_chat, from_job = journal(live, "r1", [
+        {"text": "Renew the passport by Friday", "kind": "watch", "decision": candidates.NOT_PICKED,
+         "chat_id": CHAT, "place": prefs.place("", CHAT), "band": prefs.UNDATED},
+        {"text": "Renew the domain", "kind": "watch", "decision": candidates.NOT_PICKED,
+         "chat_id": "job", "place": prefs.place("", "job"), "band": prefs.UNDATED}], now - 600)
+    done = control.bring_up(live.store, in_chat, live.home, now=now)
+    live.store.act_on_card(done["id"], now=now - 300, check_at=now)
+    live.store.decide_act(done["id"], acted_at=live.store.act(done["id"])["acted_at"], check_at=None, checks=1,
+                          outcome="done", why="")
+    [lesson] = live.store.routes_that_worked(["watch"], now - 3600).values()
+    assert (lesson["own_chat"], lesson["new_chat"]) == (CHAT, False)  # "own", for a card from a normal chat
+    card = control.bring_up(live.store, from_job, live.home, now=now)
+    assert (card["chat_id"], card["do_it_elsewhere"]) == ("job", "cron")
+    assert "do_it_like" not in card
+
+
 def test_a_card_brought_up_of_a_kind_do_it_got_done_says_where_as_the_feed_does(live):
     now = time.time()
     first, second = journal(live, "r1", [

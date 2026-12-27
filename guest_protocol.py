@@ -77,8 +77,12 @@ LIVE_OVER = "guest.live.over"
 # Stage 5: a guest's reminders, asked for and coming round.
 REMINDERS = "guest.reminders"
 REMINDER = "guest.reminder"
+# A guest's Apple Watch: a device of its own, let in by the guest's iPhone (``do``: invite, remove), which it
+# can also leave by itself (leave) without ending the guest's access on the iPhone, as LEAVE does.
+WATCH = "guest.watch"
+WATCH_ACTIONS = ("invite", "remove", "leave")
 KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, CLASSIC, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH,
-                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS})
+                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS, WATCH})
 
 TURN_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 # The chat id is the Hermes session id.
@@ -101,7 +105,7 @@ MAX_FILES_PER_SEND = 10
 FILE_WINDOW = 16
 # What this owner's lane takes past stage 2, on a welcome and a bots reply: the guest app offers + and the
 # mic, registers for notifications, and shows Reminders, only when its owner's plugin says so.
-FEATURES = ("files", "push", "reminders")
+FEATURES = ("files", "push", "reminders", "watch")
 # On a bots reply, when this host can carry a Live call's sound to a Watch.
 WATCH_LIVE = "watch-live"
 REMINDER_ACTIONS = ("list", "pause", "resume", "delete")
@@ -655,6 +659,12 @@ def parse_request(kind: str, body: Any) -> dict:
             if not isinstance(wanted, str) or not _REMINDER_ID.match(wanted):
                 raise _malformed("id is a reminder's")
             out["id"] = wanted
+    elif kind == WATCH:
+        out["do"] = body.get("do")
+        if out["do"] not in WATCH_ACTIONS:
+            raise _malformed("do is invite, remove or leave")
+        if body.get("owner") is not None:
+            out["owner"] = _string(body, "owner", 64)  # who the guest knows their host as, for the Watch to show
     elif kind == ATTACH:
         out["upload"] = upload_id(body.get("upload"))
     elif kind == FILE:
