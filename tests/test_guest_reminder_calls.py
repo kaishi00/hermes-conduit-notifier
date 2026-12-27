@@ -253,10 +253,16 @@ def test_the_bot_says_how_it_really_rings(records, store, call):
     assert "Answer and Decline" in said["reaches_them"] and said["reminder"]["how"] == "call"
 
 
+def let_in_by(monkeypatch, parents):
+    """Whose device let each in, whether or not the records keep it yet."""
+    plain = records_module.Device.__getattribute__
+    monkeypatch.setattr(records_module.Device, "__getattribute__",
+                        lambda device, name: parents.get(plain(device, "id")) if name == "parent" else plain(device, name))
+
+
 def test_their_watch_never_rings_or_takes_the_answer(loop, lane, records, relay, store, clock, notes, two, monkeypatch):
     """A device another one let in, however it asks: the iPhone still rings, and answers."""
-    monkeypatch.setattr(records_module.Device, "parent", property(lambda d: "dev-a" if d.id == "dev-b" else None),
-                        raising=False)
+    let_in_by(monkeypatch, {"dev-b": "dev-a"})
     assert store.rings_on(two) == {"dev-a"}
     keep(store, two, how="call")
     fire(loop, clock, FIVE)
@@ -270,7 +276,7 @@ def test_their_watch_never_rings_or_takes_the_answer(loop, lane, records, relay,
 def test_with_only_their_watch_it_is_a_reminder_not_a_call(loop, lane, records, store, clock, notes, monkeypatch):
     guest = add_guest(records, "dev-a")
     rings(records, store, guest, "dev-a", push=False)
-    monkeypatch.setattr(records_module.Device, "parent", property(lambda d: "dev-phone"), raising=False)
+    let_in_by(monkeypatch, {"dev-a": "dev-phone"})
     keep(store, records.get(guest.id), how="call")
     fire(loop, clock, FIVE)
     assert all("ring" not in body for body in told(lane, "dev-a"))
