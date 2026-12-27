@@ -27,8 +27,47 @@ import pytest
 # get_hermes_home would hand the tests ~/.hermes, where a test's files (the
 # workstreams registry, the calls store) would land among the user's and
 # change what later tests read. Set before anything imports Hermes.
-os.environ["HERMES_HOME"] = tempfile.mkdtemp(prefix="conduit-tests-hermes-")
-atexit.register(shutil.rmtree, os.environ["HERMES_HOME"], True)
+# HOME goes with it: a real Hermes takes any home under ~/.hermes for ~/.hermes
+# itself (get_default_hermes_root), and that's where the temporary folder is
+# when a bot runs this suite. Children get both.
+_area = os.path.realpath(tempfile.mkdtemp(prefix="conduit-tests-hermes-"))
+atexit.register(shutil.rmtree, _area, True)
+os.environ.update(HOME=os.path.join(_area, "home"), HERMES_HOME=os.path.join(_area, "hermes"))
+for _name in ("HOME", "HERMES_HOME"):
+    os.mkdir(os.environ[_name])
+for _name in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"):
+    os.environ.pop(_name, None)
+
+# And whatever a test gets wrong, the guest lane's files (its reminders, chats
+# and locks) are only ever touched in a temporary folder. Refused before the
+# file is opened, and said again as the test ends, since the plugin may take
+# the refusal for a busy file.
+GUEST_FILES = "conduit-guests"
+_private = [os.path.realpath(tempfile.gettempdir()), _area]
+_strays = []
+
+
+def _stray(path):
+    if isinstance(path, bytes):
+        path = os.fsdecode(path)
+    if not isinstance(path, (str, os.PathLike)) or GUEST_FILES not in str(path):
+        return False
+    path = str(path)
+    if path.startswith("file:"):
+        path = urllib.request.url2pathname(path[5:].split("?", 1)[0])
+        path = "/" + path.lstrip("/") if path.startswith("//") else path
+    path = os.path.realpath(path)
+    return GUEST_FILES in path.split(os.sep) and not any(
+        os.path.commonpath((path, root)) == root for root in _private)
+
+
+def _keep_out(event, args):
+    if event in ("open", "sqlite3.connect", "os.mkdir", "os.remove", "os.rename") and any(map(_stray, args[:2])):
+        _strays.append(event)
+        raise PermissionError("a test reached for guest files outside its own folder")
+
+
+sys.addaudithook(_keep_out)
 for _name in ("hermes_constants", "tools.clarify_tool", "hermes_cli.urllib_security"):
     if _name not in sys.modules:
         try:
@@ -43,6 +82,11 @@ if "hermes_constants" not in sys.modules:
     _constants.get_hermes_home = lambda: pathlib.Path(os.environ["HERMES_HOME"])
     sys.modules["hermes_constants"] = _constants
     del _constants
+# Asked before any test is collected: where would the guest lane's files go?
+_root_of = getattr(sys.modules["hermes_constants"], "get_default_hermes_root", None)
+if _root_of is not None and _stray(os.path.join(_root_of(), GUEST_FILES)):
+    pytest.exit("Hermes puts the guest lane's files outside this run's own folder: nothing was run", returncode=4)
+del _root_of
 # A home that can't be made, even by root: under a file. Tests of a Hermes
 # home that isn't there use it (a path at / would be made by a root run).
 _no_home_parent = os.path.join(os.environ["HERMES_HOME"], "not-a-folder")
@@ -57,6 +101,18 @@ del _no_home_parent
 os.environ["TZ"] = "UTC"
 if hasattr(time, "tzset"):
     time.tzset()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _this_runs_own_folder(tmp_path_factory):
+    _private.append(os.path.realpath(tmp_path_factory.getbasetemp()))
+
+
+@pytest.fixture(autouse=True)
+def _no_guest_files_but_its_own():
+    _strays.clear()
+    yield
+    assert not _strays, f"a test reached for guest files outside its own folder ({', '.join(_strays)})"
 
 
 @pytest.fixture(autouse=True)
