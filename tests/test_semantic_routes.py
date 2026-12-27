@@ -257,6 +257,23 @@ def test_with_nothing_picked_the_helper_hermes_chooses_reads_along(desk,monkeypa
     desk.on.set_meta('impact_route','');desk.on.set_coordination('ask');desk.report('Moved it again');assert len(reads)==n
 
 
+def test_a_model_hermes_answers_through_its_own_wrapper_tests_and_routes(desk,monkeypatch):
+    """A ChatGPT plan's client has create() alone and counts its tokens in a plain object (#2051); upstream/test_decision_model.py asks the real ones."""
+    desk.on.set_meta('impact_route','on');picked(desk.home,provider='openai-codex',model='gpt-6.2-sol');seen=[]
+    def create(**kw):
+        seen.append(kw);cases=json.loads(kw['messages'][-1]['content'])
+        said={k:'INFORM' if 'iOS' in v['peer_objective'] else 'IGNORE' for k,v in cases.items()}
+        return NS(choices=[NS(message=NS(content=json.dumps(said)))],usage=NS(prompt_tokens=70,completion_tokens=6,prompt_tokens_details=NS(cached_tokens=0)))
+    wrapper=NS(api_key='fixture',chat=NS(completions=NS(create=create)))
+    monkeypatch.setattr(sys.modules['agent.auxiliary_client'],'resolve_provider_client',lambda provider,model,**kw:(wrapper,model))
+    assert model.trial(desk.home)=={'works':True,'why':'','format':'chat','model':'gpt-6.2-sol'}
+    desk.report()
+    assert {k:v[0] for k,v in pairs(desk.on).items()}=={'W2':'INFORM','W3':'IGNORE'} and FACT in desk.context('W2')
+    assert len(seen)==2 and all(kw['timeout']==20 for kw in seen) and not desk.asked
+    call_,=[json.loads(e['detail']) for e in desk.on.events('',kinds=('meter',)) if e['text']=='call']
+    assert (call_['provider'],call_['input'],call_['output'])==('openai-codex',70,6)
+
+
 def test_trial_sends_only_the_made_up_question(desk,monkeypatch):
     picked(desk.home,provider='opencode-go',model='jev-1.16')
     said=dict(type='choice',choice='WAKE_WORKER',probabilities={'WAKE_WORKER':.9})

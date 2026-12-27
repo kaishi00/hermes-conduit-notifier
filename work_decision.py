@@ -191,6 +191,13 @@ def _typed(route, packet, cases):
     return {slot: said for slot, said in judged.items() if said}, tokens
 
 
+def _counted(usage):
+    """A chat answer's token counts. Hermes' wrappers give a plain object, not the SDK's."""
+    if hasattr(usage, 'model_dump'):
+        return usage.model_dump()
+    return {k: v for k, v in getattr(usage, '__dict__', {}).items() if type(v) is int}
+
+
 def _chat(home, route, packet, cases):
     from agent.auxiliary_client import resolve_provider_client
     from .work_watch import _profile_scope
@@ -207,12 +214,15 @@ def _chat(home, route, packet, cases):
         client, resolved = resolve_provider_client(provider=route.provider, model=route.model, **own)
         if not client or resolved != route.model:
             raise Unavailable('model-not-resolved')
-        answer = client.with_options(max_retries=0, timeout=20).chat.completions.create(
-            model=route.model, max_tokens=1024,
+        # A ChatGPT plan, Anthropic and Bedrock come as Hermes' own wrapper, which has create() alone (notifier#2051).
+        if hasattr(client, 'with_options'):
+            client = client.with_options(max_retries=0)
+        answer = client.chat.completions.create(
+            model=route.model, max_tokens=1024, timeout=20,
             messages=[{'role': 'system', 'content': RULES + ' Choose one route per case: ' + json.dumps(CRITERIA)
                        + ' Return only a JSON object mapping every case ID to its route.'},
                       {'role': 'user', 'content': packet}])
-    tokens = answer.usage.model_dump() if answer.usage else {}
+    tokens = _counted(answer.usage)
     try:
         text = re.sub(r'^\s*```(?:json)?\s*|\s*```\s*$', '', answer.choices[0].message.content)
         labels = json.loads(text, object_pairs_hook=unique)
