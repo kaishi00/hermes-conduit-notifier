@@ -452,10 +452,13 @@ class Store:
             return frozenset() if connection is None else frozenset(row[0] for row in connection.execute(
                 "SELECT device FROM devices WHERE guest=? AND shows=1", (guest_id,)))
 
-    def rings_on(self, guest_id: str) -> frozenset[str]:
+    def rings_on(self, guest: guest_records.Guest) -> frozenset[str]:
+        """Their devices whose app rings. Never one another device let in (their Watch): iOS shows it the
+        iPhone's notification, and an answer there would speak on neither."""
+        own = {d.id for d in guest.devices if getattr(d, "parent", None) is None}
         with self._read() as connection:
             return frozenset() if connection is None else frozenset(row[0] for row in connection.execute(
-                "SELECT device FROM devices WHERE guest=? AND rings=1", (guest_id,)))
+                "SELECT device FROM devices WHERE guest=? AND rings=1", (guest.id,)) if row[0] in own)
 
     # Firing ---------------------------------------------------------------------------
 
@@ -693,7 +696,7 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
     bot_name = session_titles._bot_name(guest_chats._profile_home(loop.home, delivery.profile))
     # Rings only on time, and only once: a try after a restart keeps the ring the first one set.
     if "ring" not in sent:
-        on_time = delivery.how == "call" and now - delivery.due <= SAY_LATE_S and bool(store.rings_on(guest.id))
+        on_time = delivery.how == "call" and now - delivery.due <= SAY_LATE_S and bool(store.rings_on(guest))
         sent["ring"] = int(now) + rings.RING_S if on_time else 0
     # A Hermes that can't take the message is no reason to wait, once a device was told.
     finished = "chat" in sent or not written or (reached and not can_post())
@@ -706,6 +709,9 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
         over = call.outcome  # settled on one device while another still waited to be told
     body = guest_protocol.reminder_body(delivery.id, delivery.profile, delivery.text, delivery.due, sent["told"] or None,
                                         ring=ring or None, over=over)
+    # One that doesn't ring gets the reminder as it always came.
+    ringing = store.rings_on(guest) if ring else frozenset()
+    plain = {key: value for key, value in body.items() if key != "ring"}
     for device in guest.devices:
         if f"lane:{device.id}" in sent:
             continue
@@ -713,7 +719,8 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
         if peer is None:
             continue
         try:
-            loop.lane.send(peer, guest_protocol.REMINDER, guest_protocol.reminder_id(delivery.id), body)
+            loop.lane.send(peer, guest_protocol.REMINDER, guest_protocol.reminder_id(delivery.id),
+                           body if device.id in ringing else plain)
             note(**{f"lane:{device.id}": 1})
         except Exception as exc:  # noqa: BLE001 - the others still hear; this one is tried again
             finished = False
@@ -723,17 +730,18 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
                                  bot=delivery.profile, bot_name=bot_name, title=bot_name, body=said,
                                  inbox=loop.lane.identity().inbox, level="time-sensitive",
                                  slot=f"guest-reminder:{delivery.reminder}")
+    ring_event = event
     if ring:
-        event = rings.push_event(delivery_id=delivery.id, reminder=delivery.reminder, profile=delivery.profile,
-                                 bot_name=bot_name, body=said, inbox=loop.lane.identity().inbox, until=ring,
-                                 chat=sent["told"], over=over)
+        ring_event = rings.push_event(delivery_id=delivery.id, reminder=delivery.reminder, profile=delivery.profile,
+                                      bot_name=bot_name, body=said, inbox=loop.lane.identity().inbox, until=ring,
+                                      chat=sent["told"], over=over)
     for device in pushes:
         if f"push:{device.id}" in sent:
             continue
         if over is not None and over != rings.MISSED:
             note(**{f"push:{device.id}": 1})  # answered, declined or taken back already: nothing left to say
             continue
-        if guest_push.send_one(loop, guest.id, device, event):
+        if guest_push.send_one(loop, guest.id, device, ring_event if device.id in ringing else event):
             note(**{f"push:{device.id}": 1})
         else:
             finished = False

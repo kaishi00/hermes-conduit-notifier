@@ -219,9 +219,9 @@ def test_the_other_ways_a_reminder_comes_never_ring(loop, lane, records, relay, 
 def test_a_device_says_it_rings_with_its_zone_and_an_older_app_takes_it_back(loop, lane, records, store):
     guest = add_guest(records, "dev-a")
     ask(loop, lane, "dev-a", zone=NY, rings=True)
-    assert store.rings_on(guest.id) == {"dev-a"}
+    assert store.rings_on(guest) == {"dev-a"}
     ask(loop, lane, "dev-a", zone=NY, rings="yes")
-    assert store.rings_on(guest.id) == frozenset()
+    assert store.rings_on(guest) == frozenset()
 
 
 def test_reminders_kept_by_the_plugin_before_stay(root, records, clock):
@@ -235,10 +235,10 @@ def test_reminders_kept_by_the_plugin_before_stay(root, records, clock):
         db.execute("ALTER TABLE devices DROP COLUMN rings")
         db.execute("PRAGMA user_version=1")
     again = reminders.Store(root, clock=clock)
-    assert again.rings_on(guest.id) == frozenset() and again.zone_of(guest.id) == NY
+    assert again.rings_on(guest) == frozenset() and again.zone_of(guest.id) == NY
     assert [r.id for r in again.of(records.get(guest.id))] == [kept.id]
     again.note_device(guest.id, "dev-a", NY, shows=True, can_ring=True)
-    assert again.rings_on(guest.id) == {"dev-a"}
+    assert again.rings_on(guest) == {"dev-a"}
 
 
 def test_the_bot_says_how_it_really_rings(records, store, call):
@@ -251,3 +251,26 @@ def test_the_bot_says_how_it_really_rings(records, store, call):
     _paired(records, guest, "dev-a")
     said = call(records.get(guest.id), **args)
     assert "Answer and Decline" in said["reaches_them"] and said["reminder"]["how"] == "call"
+
+
+def test_their_watch_never_rings_or_takes_the_answer(loop, lane, records, relay, store, clock, notes, two, monkeypatch):
+    """A device another one let in, however it asks: the iPhone still rings, and answers."""
+    monkeypatch.setattr(records_module.Device, "parent", property(lambda d: "dev-a" if d.id == "dev-b" else None),
+                        raising=False)
+    assert store.rings_on(two) == {"dev-a"}
+    keep(store, two, how="call")
+    fire(loop, clock, FIVE)
+    call_id = told(lane, "dev-a")[0]["id"]
+    assert ring(loop, lane, "dev-b", call_id)["code"] == "gone"
+    assert ring(loop, lane, "dev-b", call_id, "decline")["code"] == "gone"
+    assert ring(loop, lane, "dev-a", call_id)["ok"]
+    assert "ring" not in told(lane, "dev-b")[0]
+
+
+def test_with_only_their_watch_it_is_a_reminder_not_a_call(loop, lane, records, store, clock, notes, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    rings(records, store, guest, "dev-a", push=False)
+    monkeypatch.setattr(records_module.Device, "parent", property(lambda d: "dev-phone"), raising=False)
+    keep(store, records.get(guest.id), how="call")
+    fire(loop, clock, FIVE)
+    assert all("ring" not in body for body in told(lane, "dev-a"))

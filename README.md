@@ -7343,8 +7343,8 @@ their devices ends its notifications at the relay too.
 
 A guest can ask the bot to remind them ("remind me to pick up the kids at
 five", "every weekday at seven"). It comes to that guest's own phone or
-computer at that time where they are, as a notification or also as a message
-in their chat with the bot, and never to you. Conduit's plugin keeps guests'
+computer at that time where they are, as a notification, also as a message
+in their chat with the bot, or as a call that says it aloud (below), and never to you. Conduit's plugin keeps guests'
 reminders itself (`conduit-guests/reminders.db`), not as Hermes scheduled jobs:
 they run nothing on this computer, so they work with **Can run commands and
 schedule jobs** off, and they don't show in your Scheduled list. When one comes
@@ -7438,6 +7438,21 @@ bot's scheduled jobs by name and time. A reminder that comes round goes to each
 of their devices as `guest.reminder`. `guest.send`, `guest.classic`,
 `guest.live.turn` and `guest.reminders` may carry the device's time zone (`zone`), which is what "at five" means. The bot's
 tool is `conduit_reminders`; it works only in a guest's turn.
+
+A reminder that calls (`how` is `call`) rings for a minute on each device whose
+app can: one that says `rings` beside its `zone`. Its `guest.reminder` and its
+sealed push carry `ring` (until when), and the app shows Answer and Decline. It
+is not a phone call: nobody is on the other end, so it never goes as a VoIP push,
+which Apple keeps for real calls. `guest.ring` (`id`, and `did`: `answer` or
+`decline`) settles it. The first device wins, and only its ok lets it read the
+words, with a voice of its own; the others get `guest.ring_over` with `outcome`
+(`answered`, `declined`, `missed` or `withdrawn`), and a silent push takes the
+ringing one's place. `taken`, `over` and `gone` say why an answer came to
+nothing. It rings only within five minutes of its time and never twice, also
+after a restart; later, or with no app that rings, it comes as a notification.
+Pausing, deleting or moving it, or losing the bot, ends the ring. No turn,
+microphone, provider or chat is part of it. A guest's Apple Watch never rings
+or answers for itself: it shows the iPhone's notification.
 
 If you rename or delete a bot, open Multiplayer > Guests. Remove the missing
 bot from each affected guest. If it was their only bot, explicitly add a ready

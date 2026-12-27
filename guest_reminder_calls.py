@@ -110,7 +110,7 @@ class Calls:
         """The first device's answer or decline. ``ok`` with the call for that device, also when it asks again;
         else why not: ``taken`` by another, ``over``, or ``gone``."""
         now = self.store._now()
-        if self.get(call_id) is None:
+        if self.get(call_id) is None or device not in self.store.rings_on(guest):
             return "gone", None
         with self.store._write() as connection:
             row = connection.execute(f"SELECT {_COLUMNS} FROM calls WHERE id=? AND guest=?",
@@ -173,7 +173,7 @@ def tell(loop: Any, calls: Calls, call: Call, bot_name: str) -> None:
     if guest is None or not guest.active:
         calls.note_told(call.id, {**told, "all": 1})  # a guest who's gone has no devices to tell
         return
-    rings = calls.store.rings_on(guest.id)
+    rings = calls.store.rings_on(guest)
     body = guest_protocol.ring_over_body(call.id, call.outcome or MISSED)
     event = push_event(delivery_id=call.id, reminder=call.reminder, profile=call.profile, bot_name=bot_name,
                        body="This reminder was taken back." if call.outcome == WITHDRAWN else call.text,

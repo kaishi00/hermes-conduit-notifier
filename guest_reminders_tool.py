@@ -272,7 +272,7 @@ def _reach(guest: guest_records.Guest, r: guest_reminders.Reminder, store: guest
 
 def _rings(guest: guest_records.Guest, store: guest_reminders.Store, push: bool, ways: list[str], turn_on: str) -> str:
     """How a reminder that calls gets to them: never more than their apps can do now."""
-    can = store.rings_on(guest.id)
+    can = store.rings_on(guest)
     if not can:
         return (f"It can't ring yet: they need Conduit's newest version, opened once. Until then: {ways[0]}.")
     if any(d.id in can and isinstance(d.push, dict) and d.push.get("e2e") for d in guest.devices):
