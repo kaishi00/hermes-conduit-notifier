@@ -19,7 +19,12 @@ timeout, and the warning naming the helper on hold.
 from __future__ import annotations
 
 import importlib.util
+import inspect
+import os
+import socket
 import sys
+import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,6 +34,7 @@ from conftest import ROOT
 DEADLINE_ERR = ("Auxiliary streamed call timed out at the host compression deadline after 0s (the caller "
                 "already stopped waiting; streaming on would only pin its session lease)")
 PROVIDER = "stepfun"
+MODEL = "step-3.5-flash"
 
 
 @pytest.fixture
@@ -53,7 +59,73 @@ def test_hermes_leaves_a_fallback_the_deadline_stopped_off_hold(holds: Any, know
     known_failure(held is False, "spent deadline held", f"{PROVIDER} on hold after {DEADLINE_ERR!r}")
 
 
-def test_the_guards_are_on_hermes(holds: Any) -> None:
+@pytest.fixture
+def own_home(holds: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """A profile whose chats run on PROVIDER, with a made-up key and no other helper, and no network."""
+    for name in list(os.environ):
+        if name.endswith(("_API_KEY", "_TOKEN", "_BASE_URL")):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setenv("STEPFUN_API_KEY", "made-up")
+    (tmp_path / ".hermes").mkdir()
+    (tmp_path / ".hermes" / "config.yaml").write_text(f"model:\n  provider: {PROVIDER}\n  default: {MODEL}\n")
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+
+
+class _Completions:
+    """A provider that streams a few words, or times out by itself."""
+
+    def __init__(self, error: Any = None) -> None:
+        self.error = error
+        self.asked = 0
+
+    def create(self, **kwargs: Any) -> Any:
+        self.asked += 1
+        if self.error is not None:
+            raise self.error
+        delta = SimpleNamespace(content="x", tool_calls=None, role="assistant")
+        return iter([SimpleNamespace(choices=[SimpleNamespace(index=0, delta=delta, finish_reason=None)],
+                                     model=MODEL, usage=None, id="1")] * 5)
+
+
+def _fall_back(client: Any, completions: _Completions, seconds_left: float) -> Any:
+    """Hermes' own call of one fallback for a summary whose caller waits *seconds_left* more."""
+    provider = SimpleNamespace(chat=SimpleNamespace(completions=completions), api_key="made-up",
+                               base_url="https://api.stepfun.ai/v1")
+    with client.aux_stream_deadline(time.monotonic() + seconds_left), client.aux_progress_hook(lambda *_: None):
+        answer = client._call_fallback_candidate_sync(
+            provider, MODEL, PROVIDER, task="compression", messages=[{"role": "user", "content": "Summarise."}],
+            temperature=None, max_tokens=None, tools=None, effective_timeout=300.0, effective_extra_body={},
+            reasoning_config=None)
+    assert completions.asked, "Hermes never asked the fallback"
+    return answer
+
+
+def _warnings() -> list:
+    """What a chat on PROVIDER is told by Hermes' own check of its compaction helper, asked as a chat asks it."""
+    from run_agent import AIAgent
+
+    said: list = []
+    agent = AIAgent.__new__(AIAgent)
+    agent.provider, agent.model, agent.base_url, agent.api_key = PROVIDER, MODEL, "", ""
+    agent.api_mode = "chat_completions"
+    agent.compression_enabled = True
+    agent.context_compressor = SimpleNamespace(context_length=256_000, threshold_tokens=1)
+    agent._aux_compression_context_length_config = agent._custom_providers = None
+    agent._emit_warning = said.append
+    agent._check_compression_model_feasibility()
+    return said
+
+
+def test_the_guards_are_on_hermes(holds: Any, own_home: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both guards, through the calls a compaction makes. Neither function is called by the test itself: a guard
+    on a name Hermes no longer calls (the 2026-12-26 canary moved the check, notifier#2042) fails here."""
     from agent import conversation_compression
 
     spec = importlib.util.spec_from_file_location("conduit_helper_holds", ROOT / "helper_holds.py")
@@ -61,33 +133,40 @@ def test_the_guards_are_on_hermes(holds: Any) -> None:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     own_quarantine = holds._quarantine_fallback_candidate
-    own_notice = conversation_compression._emit_feasibility_notice
-    # The warning the guard rewords is this Hermes' own.
-    import inspect
-    assert module.NO_PROVIDER in inspect.getsource(conversation_compression)
+    calls_notice = inspect.unwrap(conversation_compression.check_compression_model_feasibility).__globals__
+    own_notice = calls_notice["_emit_feasibility_notice"]
     try:
         assert module.install()
-        _quarantine(holds, DEADLINE_ERR)
+        # The caller's deadline had passed: the fallback isn't held, and compaction finds it.
+        assert _fall_back(holds, _Completions(), -1) is None
         assert not holds._is_provider_unhealthy(PROVIDER)
-        # A fallback that timed out on its own is still held, as Hermes holds it.
-        _quarantine(holds, "Request timed out.")
+        assert _warnings() == []
+        # A fallback that timed out on its own is still held, as Hermes holds it, and the warning names it.
+        assert _fall_back(holds, _Completions(TimeoutError("Request timed out.")), 600) is None
         assert holds._is_provider_unhealthy(PROVIDER)
-
-        warned: list = []
-
-        class Agent:
-            def _emit_warning(self, msg: str) -> None:
-                warned.append(msg)
-
-        hermes_says = ("⚠ No auxiliary LLM provider configured: Hermes has no helper model for summarising "
-                       "long chats, so older messages will be cut without a summary. Run `hermes setup` to add one.")
-        conversation_compression._emit_feasibility_notice(Agent(), hermes_says)
-        assert warned and PROVIDER in warned[-1] and "paused" in warned[-1] and "hermes setup" not in warned[-1]
-        # Nothing on hold: Hermes' own words stand.
+        said = _warnings()
+        assert len(said) == 1 and PROVIDER in said[0] and "paused" in said[0] and "hermes setup" not in said[0], said
+        # A second load of the plugin words it once, and the first load's unload leaves the guard on.
+        again = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(again)
+        try:
+            assert again.install()
+            assert calls_notice["_emit_feasibility_notice"].__wrapped__ is own_notice
+            module.uninstall()
+            assert _warnings() == said
+        finally:
+            again.uninstall()
+        assert holds._quarantine_fallback_candidate is own_quarantine
+        assert calls_notice["_emit_feasibility_notice"] is own_notice
+        # Hermes' own warning for the same hold, which the guard rewords.
+        assert len(_warnings()) == 1 and _warnings()[0].startswith(module.NO_PROVIDER)
+        # No helper at all, nothing on hold: Hermes' own words stand.
+        assert module.install()
         holds._aux_unhealthy_until.clear()
-        conversation_compression._emit_feasibility_notice(Agent(), hermes_says)
-        assert warned[-1] == hermes_says
+        monkeypatch.delenv("STEPFUN_API_KEY")
+        said = _warnings()
+        assert len(said) == 1 and said[0].startswith(module.NO_PROVIDER) and "hermes setup" in said[0], said
     finally:
         module.uninstall()
     assert holds._quarantine_fallback_candidate is own_quarantine
-    assert conversation_compression._emit_feasibility_notice is own_notice
+    assert calls_notice["_emit_feasibility_notice"] is own_notice
