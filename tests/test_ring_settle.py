@@ -497,7 +497,7 @@ def test_two_threads_answering_one_ring_take_its_handle_once(tmp_path):
     assert len([result for result in results if result is not None]) == 1
 
 
-# --- Declined/missed outcomes settle the relay ring too (desktop#1237) --------
+# --- Declined outcomes settle the relay ring too (desktop#1237) --------
 
 
 def _post_outcome(http, body, query=""):
@@ -506,11 +506,21 @@ def _post_outcome(http, body, query=""):
     return response
 
 
-@pytest.mark.parametrize("outcome", ["declined", "missed"])
-def test_a_declined_or_missed_outcome_stops_the_ring_at_the_relay(home, relay, outcome):
+def test_a_missed_outcome_settles_nothing_at_the_relay(home, relay):
+    # hermes-conduit issue 5499: the iPhone that reports a miss has stopped
+    # ringing, and iOS kills Conduit over a stop push that finds no call.
+    _ring(home["default"])
+    response = _post_outcome(_http(), {"call_id": CALL, "session_ids": ["s-1"], "outcome": "missed"})
+    assert response.json() == {"ok": True, "status": "recorded"}
+    assert relay.seen == []
+    # Computers still ringing for it stop all the same.
+    assert CallStore(home["default"]).rings()["rings"][0]["state"] == "missed"
+
+
+def test_a_declined_outcome_stops_the_ring_at_the_relay(home, relay):
     _ring(home["default"])
     http = _http()
-    body = {"call_id": CALL, "session_ids": ["s-1"], "outcome": outcome, "kind": "done", "title": "Build"}
+    body = {"call_id": CALL, "session_ids": ["s-1"], "outcome": "declined", "kind": "done", "title": "Build"}
     response = _post_outcome(http, body)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -521,7 +531,7 @@ def test_a_declined_or_missed_outcome_stops_the_ring_at_the_relay(home, relay, o
          {"token": TOKEN, "by": "computer", "outcome": "declined"}, "", 5.0),
     ]
     store = CallStore(home["default"])
-    assert store.rings()["rings"][0]["state"] == outcome
+    assert store.rings()["rings"][0]["state"] == "declined"
     assert _raw(home["default"])["ring_handles"] == {}
     # A retried report records once and settles nothing more.
     assert _post_outcome(http, body).json() == {"ok": True, "status": "recorded"}
@@ -567,7 +577,7 @@ def test_outcome_settling_only_pops_a_still_ringing_handle_inside_the_window(tmp
     other.mkdir()
     store = CallStore(other, clock=Clock())
     store.add_ring({"id": CALL, "kind": "done", "session_ids": ["s-1"]}, handle=HANDLE)
-    result, handle = store.record_outcome_settling(CALL, ["s-1"], "missed")
+    result, handle = store.record_outcome_settling(CALL, ["s-1"], "declined")
     assert result == {"status": "recorded"} and handle == {**HANDLE, "at": 1_000_000.0}
     assert _raw(other)["ring_handles"] == {}
     assert store.record_outcome_settling(CALL, ["s-1"], "declined") == ({"status": "recorded"}, None)

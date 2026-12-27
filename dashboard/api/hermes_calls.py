@@ -279,7 +279,7 @@ def record_call_outcome(body: Any) -> Dict[str, Any]:
     except ValueError as exc:
         raise core.TokenError(400, str(exc))
     if handle is not None:
-        # A declined or missed call stops any phone/Watch still ringing for it.
+        # A declined call stops any phone or Watch still ringing for it.
         _settle_ring_later(handle, "declined")
     return result
 

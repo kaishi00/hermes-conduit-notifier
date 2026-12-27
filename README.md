@@ -496,7 +496,10 @@ APNs accepts logs `watch voip sent`.
 A settle carries `outcome: "answered"` or `"declined"`; a computer may send
 either (relay 0.35+). The first settle wins, and its outcome and `by` ride
 in the other device's stop push (`ring.settled`), so a ring declined on the
-computer stops the phone and Watch as declined, never as answered. A later
+computer stops the phone and Watch as declined, never as answered. A
+computer's settle 45 s or more into the ring is kept but pushes the phone no
+stop (relay 0.35.1+): it has rung out by then, and iOS closes Conduit over a
+call push with no call to show, then holds back its calls. A later
 settle answers 409 `already_settled` with how it settled.
 
 A stop push that doesn't land isn't sent again. Instead, while a call rings,
@@ -4221,7 +4224,7 @@ and the dashboard routes under one file lock, so they survive restarts:
 | PUT | `/api/plugins/conduit_push/calls/watches/{id}?profile=` | `{hold_s}` (0 releases) | `{ok, status: "watching"}`, `{ok, status: "ended", outcome}` or `{ok, status: "gone"}` |
 | DELETE | `/api/plugins/conduit_push/calls/watches/{id}?profile=` | | `{ok, removed}` |
 | PUT | `/api/plugins/conduit_push/calls/presence?profile=` (0.14+) | `{hold_s}` (0 releases) | `{ok, status: "present"}` or `{ok, status: "away"}` |
-| POST | `/api/plugins/conduit_push/calls/outcomes?profile=` (0.15+) | `{call_id, session_ids: [...], outcome: "declined" or "missed", kind?, title?, reason?, age_s?}` | `{ok, status: "recorded"}`; a declined or missed report for a still-ringing ring within the answer window also settles that relay ring `declined` off the request path (relay 0.35+, capability `ring-computer-settle`) |
+| POST | `/api/plugins/conduit_push/calls/outcomes?profile=` (0.15+) | `{call_id, session_ids: [...], outcome: "declined" or "missed", kind?, title?, reason?, age_s?}` | `{ok, status: "recorded"}`; a declined report for a still-ringing ring within the answer window also settles that relay ring off the request path (relay 0.35+, capability `ring-computer-settle`) |
 | GET | `/api/plugins/conduit_push/calls/rings?after=&profile=` (0.180+) | | `{ok, rings: [{id, kind, title, reason, session_ids, name, heading, body, at, state, changed}], now, paired}`: the calls the iPhone rang in the last two minutes, for Conduit on a computer to ring too (with no iPhone paired, 0.186+, the calls that ring the computer alone, while it keeps asking; `paired` false then tells it to report a miss itself), and those settled since `after` (the `now` of its last answer): `state` is `ringing`, `answered` (a call started on any device), `declined` or `missed`. Polled, so it has a bucket of its own |
 | GET | `/api/plugins/conduit_push/calls/waiting?session_id=&profile=` (0.70+) | | `{ok, waiting}`: null, `{kind: "question", questions: [{number, question, choices, multi_select, answered, may_leave_blank}]}` (`may_leave_blank` 0.82+) or `{kind: "approval", description, command, command_cut, answered}` |
 | POST | `/api/plugins/conduit_push/calls/waiting/answer?profile=` (0.70+) | `{session_id, answer?, question?, choice?, reason?}` | `{ok, status: "answered", ...}`, `{ok, status: "not_waiting"}`, `{ok, status: "refused", message}`, or for an approval Hermes didn't take (0.70.1+) `{ok, status: "too_late" or "failed" or "unconfirmed", message}` |
@@ -4326,10 +4329,11 @@ and the dashboard routes under one file lock, so they survive restarts:
   placed 12 minutes ago", and takes it, so Hermes hears it once, even if a
   late retry of the report arrives after. Nothing rings again. A retried
   report keeps the first; a profile keeps at most 20 waiting, each for a
-  day. When that call still rings at the relay, the report also settles the
+  day. When that call still rings at the relay, a decline also settles the
   ring declined (`by: "computer"`) within the answer window, stopping the
   iPhone and Watch with `settled: "declined"` while never counting it
-  answered (relay 0.35+). 409 when the profile isn't paired and no computer asked for rings in the last 30 days, 400 for anything malformed.
+  answered (relay 0.35+); a miss settles nothing, since the iPhone has
+  stopped ringing by then. 409 when the profile isn't paired and no computer asked for rings in the last 30 days, 400 for anything malformed.
 - **Call prewarm:** when this profile has a speech server set, a call starts
   warming it before it rings: a background dial opens the server's realtime
   socket, waking a sleeping host and starting its model, then closes once the
