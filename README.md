@@ -4129,7 +4129,8 @@ through Hermes' `/api/fs/*` routes.
 - `GET …/workspace/search?root=…&q=…`: names that match, and lines inside text
   files (up to 2 MB each) with where the match sits; it stops after 8 seconds
   or 200 results and says `truncated`. On an SSH machine there's no size limit
-  for a file, and names and contents get up to 13 seconds each.
+  for a file, and names and contents get up to 13 seconds each, less when the
+  machine is slow to find the folder.
 - `GET …/workspace/recent?root=…`: the 40 files changed most recently, of the
   first 20,000 found. Both look nearest the top of the folder first.
 - `POST …/workspace/{action}` with a JSON body holding `root` and `path`:

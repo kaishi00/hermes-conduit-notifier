@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -707,13 +708,6 @@ def test_ssh_recent_out_of_files_has_looked_near_the_root_first(crowded, monkeyp
     assert len(recent["entries"]) == 21 and recent["truncated"] is False
 
 
-def test_ssh_recent_cut_inside_a_name_lists_no_file_that_isnt_there(tmp_path, monkeypatch):
-    (tmp_path / "one\ntwo\nthree.txt").write_text("x")
-    monkeypatch.setattr(wf, "SEARCH_MAX_FILES", 1)
-    recent = ssh(tmp_path).recent(str(tmp_path.resolve()))
-    assert recent["entries"] == [] and recent["truncated"] is True
-
-
 def test_ssh_search_past_the_cap_keeps_the_names_nearest_the_root(crowded, monkeypatch):
     monkeypatch.setattr(wf, "SEARCH_MAX_RESULTS", 1)
     found = ssh(crowded).search(str(crowded.resolve()), ".txt", contents=False)
@@ -760,12 +754,127 @@ def test_ssh_name_search_and_recent_out_of_time_say_so(crowded, tools, monkeypat
 def test_ssh_search_and_recent_open_nothing_in_a_folder_that_holds_keys(tmp_path, tools):
     keys = tmp_path / ".ssh"
     keys.mkdir()
-    (keys / "config").write_text("needle\n")
+    (keys / "secrets").write_text("needle\n")
     shell = tools(tmp_path, find='echo find >> "$log"; exec "$real" "$@"')
     remote = wf.SshWorkspace(shell)
     found, recent = remote.search(str(keys.resolve()), "needle", contents=True), remote.recent(str(keys.resolve()))
     assert found["names"] == found["matches"] == recent["entries"] == [] and shell.log.read_text() == ""
     assert _names(remote.search(str(tmp_path.resolve()), "s", contents=False)["names"]) == [] and shell.log.read_text()
+
+
+def _rows(workspace, folder, needle="hit"):
+    """The paths of a search by name, one inside files and Recently Changed."""
+    root = str(folder)
+    found, recent = workspace.search(root, needle, contents=True), workspace.recent(root)
+    assert found["truncated"] is recent["truncated"] is False
+    return [{row["path"] for row in rows} for rows in (found["names"], found["matches"], recent["entries"])]
+
+
+@pytest.mark.parametrize("name, beside", [("a\x01b", "a\nb"), ("a\nb", "a\x01b"), ("a\x01", "a\n"), ("\x01\n", "\n\x01")])
+def test_ssh_searches_the_folder_opened_and_not_one_named_almost_the_same(tmp_path, name, beside):
+    for folder in (name, beside):
+        (tmp_path / folder / "deeper").mkdir(parents=True)
+        (tmp_path / folder / "deeper" / "hit.txt").write_text("hit\n")
+    # Opened itself, then from the folder above.
+    assert _rows(ssh(tmp_path), tmp_path.resolve() / name) == [{str(tmp_path.resolve() / name / "deeper" / "hit.txt")}] * 3
+    both = {str(tmp_path.resolve() / folder / "deeper" / "hit.txt") for folder in (name, beside)}
+    assert _rows(ssh(tmp_path), tmp_path.resolve()) == [both] * 3
+
+
+@pytest.mark.parametrize("codes", [range(1, 128), range(128, 256)], ids=["ascii", "two-bytes"])
+def test_ssh_searches_folders_with_any_character_in_their_name(tmp_path, codes):
+    files = {str(tmp_path.resolve() / f"a{chr(code)}b" / "hit.txt") for code in codes if chr(code) != "/"}
+    for path in files:
+        os.mkdir(os.path.dirname(path))
+        pathlib.Path(path).write_text("hit\n")
+    names, matches, recent = _rows(ssh(tmp_path), tmp_path.resolve())
+    assert names == matches == files and len(recent) == wf.RECENT_LIMIT and recent < files
+
+
+def test_ssh_search_says_it_is_cut_only_when_something_listed_is_left_out(tmp_path, monkeypatch):
+    # Secrets aren't listed, so they neither fill the list nor cut it: by name, and by where a link leads.
+    monkeypatch.setattr(wf, "SEARCH_MAX_RESULTS", 3)
+    (tmp_path / "deeper").mkdir()
+    for index in range(8):
+        (tmp_path / f".env.{index}").write_text("")
+    for index in range(3):
+        (tmp_path / f"env-link{index}").symlink_to(".env.1")
+        (tmp_path / "deeper" / f"env{index}.md").write_text("x")
+    root = str(tmp_path.resolve())
+    found = ssh(tmp_path).search(root, "env", contents=False)
+    assert _names(found["names"]) == ["env0.md", "env1.md", "env2.md"] and found["truncated"] is False
+    (tmp_path / "deeper" / "env3.md").write_text("x")
+    found = ssh(tmp_path).search(root, "env", contents=False)
+    assert len(found["names"]) == 3 and found["truncated"] is True
+
+
+def test_ssh_recent_counts_files_and_not_the_lines_of_their_names(tmp_path, monkeypatch):
+    for name in ("one\ntwo\nthree.txt", "four\n.txt", "five.txt"):
+        (tmp_path / name).write_text("x")
+    for cap, cut in ((2, True), (3, False), (4, False)):
+        monkeypatch.setattr(wf, "SEARCH_MAX_FILES", cap)
+        recent = ssh(tmp_path).recent(str(tmp_path.resolve()))
+        assert len(recent["entries"]) == min(cap, 3) and recent["truncated"] is cut, cap
+
+
+@pytest.mark.parametrize("folder_takes", [0, 14, 18, 24])
+def test_ssh_a_slow_machine_leaves_time_to_answer(tree, folder_takes):
+    """What finding the folder took comes off the walks, so a request is over
+    before the dashboard gives up on it (30 s), however much of it each uses."""
+    now, steps = [0.0], []
+
+    class Slow(_LocalShell):
+        def _execute(self, command, *, stdin_data=None, timeout=None):
+            done = super()._execute(command, stdin_data=stdin_data, timeout=timeout)
+            walk = re.search(r"end=\$\(\(\$\(date \+%s\) \+ (\d+)\)\)", command)
+            now[0] += int(walk[1]) if walk else folder_takes
+            if walk:
+                steps.append(int(walk[1]))
+                assert int(walk[1]) + wf.SSH_WALK_SLACK_S <= timeout and now[0] + wf.SSH_WALK_SLACK_S <= 30
+            return done
+
+    root = str(tree.resolve())
+    for call, walks in ((lambda remote: remote.search(root, "guide", contents=False), 1),
+                        (lambda remote: remote.search(root, "grouping", contents=True), 2),
+                        (lambda remote: remote.recent(root), 1)):
+        now[0], steps[:] = 0.0, []
+        call(wf.SshWorkspace(Slow(tree), clock=lambda: now[0]))
+        assert len(steps) == walks and min(steps) >= 1 and (folder_takes or steps == [wf.SSH_WALK_TIME_S] * walks)
+
+
+def test_ssh_with_no_time_left_says_that_it_did_not_look(tree):
+    ticks = iter([0.0])
+    remote = wf.SshWorkspace(_LocalShell(tree), clock=lambda: next(ticks, 27.0))
+    found = remote.search(str(tree.resolve()), "guide", contents=True)
+    assert found["names"] == found["matches"] == [] and found["truncated"] is True
+
+
+@pytest.mark.parametrize("hangs, cut", [("exec sleep 30", True), ("exit 0", False)])
+def test_ssh_recent_stopped_inside_a_line_lists_no_file_that_isnt_there(tmp_path, tools, monkeypatch, hangs, cut):
+    monkeypatch.setattr(wf, "SSH_WALK_TIME_S", SHORT_WALK_S)
+    (tmp_path / "deeper").mkdir()
+    (tmp_path / "near.txt").write_text("x")
+    (tmp_path / "deeper" / "slow.txt").write_text("x")
+    shell = tools(tmp_path, stat='case "$*" in */slow.txt*) printf "9 1 /half/of-a-na"; ' + hangs + ';; esac; exec "$real" "$@"')
+    recent = wf.SshWorkspace(shell).recent(str(tmp_path.resolve()))
+    assert _names(recent["entries"]) == ["near.txt"] and recent["truncated"] is cut
+
+
+def test_ssh_searches_a_machine_with_the_tools_of_macos(crowded, tools):
+    """Its stat takes -f and not -c, and an older one's base64 -D and not -d."""
+    shell = tools(
+        crowded,
+        stat='case $1 in -c) echo "stat: illegal option -- c" >&2; exit 1;; esac\n'
+             '[ "$1" = -f ] || exit 1; format=$(printf %s "$2" | sed "s/%m/%Y/; s/%z/%s/; s/%N/%n/"); shift 2; exec "$real" -c "$format" "$@"',
+        base64='case ${1:-} in -d) echo "base64: invalid option -- d" >&2; exit 64;; -D) exec "$real" -d;; esac; exec "$real" "$@"')
+    os.utime(crowded / "near" / "note.txt", (4_000_000_000, 4_000_000_000))
+    remote, root = wf.SshWorkspace(shell), str(crowded.resolve())
+    recent = remote.recent(root)
+    assert recent["entries"][0] == ws().recent(root)["entries"][0] and recent["entries"][0]["mtime"] == 4_000_000_000
+    assert len(recent["entries"]) == 21 and recent["truncated"] is False
+    found = remote.search(root, "note", contents=False)
+    assert found["names"][0]["size"] == 7 and found["names"][0]["mtime"] == 4_000_000_000
+    assert _names(remote.search(root, "needle", contents=True)["matches"]) == ["note.txt"]
 
 
 def test_ssh_whole_searches_find_what_this_host_finds(crowded):

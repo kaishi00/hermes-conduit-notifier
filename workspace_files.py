@@ -81,8 +81,9 @@ SEARCH_MAX_FILES = 20000
 SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024
 SEARCH_TIME_S = 8.0
 # On an SSH machine a walk ends itself after this long and sends what it has,
-# before Hermes gives up on the step and nothing would arrive. A search takes
-# two walks (names, then contents) inside the request's own 30 s.
+# before Hermes gives up on the step and nothing would arrive. All of a request,
+# finding the folder and a search's two walks (names, then contents) included,
+# has SSH_SEARCH_TIME_S and the slack: the dashboard answers after 30 s.
 SSH_WALK_TIME_S = 13
 SSH_SEARCH_TIME_S = 26
 SSH_WALK_SLACK_S = 2
@@ -990,11 +991,12 @@ within() {
   _w=$!; wait $_p; _r=$?; kill $_w; wait $_w; return $_r
 }
 '''
+_UNBASE64 = "{ base64 -d 2>/dev/null || base64 -D; }"
 # The date, size and path of many files at once: a command for each would take
 # minutes for thousands of them.
 _STAT_MANY = r'''
-if stat -c %Y / >/dev/null 2>&1; then stat -c '%Y %s %n//' -- "$@"
-elif stat -f %m / >/dev/null 2>&1; then stat -f '%m %z %N//' -- "$@"
+if stat -c %Y / >/dev/null 2>&1; then within stat -c '%Y %s %n//' -- "$@"
+elif stat -f %m / >/dev/null 2>&1; then within stat -f '%m %z %N//' -- "$@"
 else for f; do printf '0 0 %s//\n' "$f"; done; fi
 '''
 # BusyBox's grep can't end a path with a NUL (nor leave binary files out), so
@@ -1025,9 +1027,11 @@ class SshWorkspace:
     """An SSH profile's workspace, through Hermes' SSH adapter (``fs``): its
     path rules and its connection, with the operations it lacks in shell."""
 
-    def __init__(self, fs: Any, sensitive: Callable[[str], bool] = default_sensitive) -> None:
+    def __init__(self, fs: Any, sensitive: Callable[[str], bool] = default_sensitive,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._fs = fs
         self._sensitive = _trimmed_too(sensitive)
+        self._clock = clock
 
     def _norm(self, raw: Any) -> str:
         text = _path_text(raw)
@@ -1228,46 +1232,65 @@ class SshWorkspace:
         entries.sort(key=lambda item: (not item["isDirectory"], item["name"].lower(), item["name"]))
         return {"path": folder, "root": root, "entries": entries, "truncated": truncated}
 
-    def _walk(self, root: str, seconds: int, tests: str, action: str, each: bool = False, skip: str = "",
+    def _walk(self, root: str, tests: str, action: str, each: bool = False,
               rounds: Sequence[str] = ("",)) -> str:
         """Shell that gives what passes find's ``tests`` under ``root`` to
         ``action`` (as ``$@``; one at a time with ``each``), whose output is the
-        script's. Hidden folders and the ``skip`` ones are left out. It walks
-        once for each of ``rounds``, a test of its own, in the time it has.
+        script's, until ``$end``. Hidden folders are left out, and what holds
+        keys or passwords, by the names known here: the rest of those is for
+        the caller to drop. It walks once for each of ``rounds``, a test of its
+        own, in the time it has.
 
         Level by level, as ``LocalWorkspace._walk`` does, so what a cap or the
         time leaves out is what lies deepest. A round reads each folder once. The
-        level's folders wait in a variable, one a line, a line break in a name
-        kept as \\001."""
-        hidden = " -o ".join(f"-name {shlex.quote(name)}" for name in sorted(HIDDEN_DIRS))
+        level's folders wait in a variable, NUL after each, as base64: a shell
+        can't keep a NUL, and any other byte can be part of a name."""
+        skip = " -o ".join([*(f"-name {shlex.quote(name)}" for name in sorted(HIDDEN_DIRS)),
+                            *(f"-iname {shlex.quote(name)}" for name in sorted(_SENSITIVE_DIRS))])
+        secret = [*sorted(_SENSITIVE_FILES), ".env.*",
+                  *(f"{name}{suffix}" for name in sorted(_SENSITIVE_FILES) for suffix in ("-wal", "-shm", "-journal"))]
+        tests += "".join(f" ! -iname {shlex.quote(name)}" for name in secret)
         ends = "\\;" if each else "+"
         # Nobody reading any more ends find too, not only this action.
         act = _WITHIN + "( " + action.strip() + '\n) >&3\n[ $? -le 128 ] || kill "$PPID"\n'
-        script = f"end=$(($(date +%s) + {seconds})); export end\n{{\n"
+        script = "{\n"
         for test in rounds:
-            look = (_WITHIN + f'within find "$@" -mindepth 1 -maxdepth 1 -type d \\( {hidden}{skip} \\) -prune -o'
+            look = (_WITHIN + f'within find "$@" -mindepth 1 -maxdepth 1 -type d \\( {skip} \\) -prune -o'
                     f" \\( ! -type d -o -print0 \\) {tests} {test} -exec sh -c {shlex.quote(act)} sh {{}} {ends}\n"
                     # 255 ends xargs, whatever else it still had to start.
                     f"[ $? -le 128 ] || {{ printf '\\n%s\\n' {_CUT} >&3; exit 255; }}\n")
-            script += (f"level=$(printf '%s\\0' {shlex.quote(root)} | tr '\\n\\0' '\\001\\n')\n"
+            script += (f"level=$(printf '%s\\0' {shlex.quote(root)} | base64 | tr -d '\\r\\n')\n"
                        'while [ -n "$level" ]; do\n'
-                       "level=$(printf '%s\\n' \"$level\" | tr '\\001\\n' '\\n\\0'"
-                       f" | xargs -0 sh -c {shlex.quote(look)} sh | tr '\\n\\0' '\\001\\n')\n"
+                       f"level=$(printf '%s' \"$level\" | {_UNBASE64}"
+                       f" | xargs -0 sh -c {shlex.quote(look)} sh | base64 | tr -d '\\r\\n')\n"
                        "done\n")
         return script + "} 3>&1 >/dev/null 2>&1"
 
-    def _raw(self, script: str, seconds: int) -> bytes:
-        """What ``script`` prints, whole: a shell can't carry every byte, so it
-        comes base64."""
+    def _timed(self, script: str, started: float, walks: int = 1) -> Optional[List[str]]:
+        """What ``script`` prints, with ``$end`` set to when its walk stops: its
+        share, with ``walks`` still to come, itself included, of what is left of
+        a request that began at ``started``. None when that is nothing."""
+        used = self._clock() - started
+        seconds = int(min(SSH_WALK_TIME_S, (SSH_SEARCH_TIME_S - used) / walks))
+        if seconds < 1:
+            return None
         # In a subshell: what it exports stays out of Hermes' own session.
-        lines = self._run(f"( {script} | base64 | tr -d '\\r\\n'; echo )", timeout=seconds + SSH_WALK_SLACK_S)
+        return self._run(f"( end=$(($(date +%s) + {seconds})); export end\n{script}\n)",
+                         timeout=int(SSH_SEARCH_TIME_S + SSH_WALK_SLACK_S - used))
+
+    def _raw(self, script: str, started: float) -> Optional[bytes]:
+        """What ``script`` prints, whole: a shell can't carry every byte, so it
+        comes base64. Timed as ``_timed``."""
+        lines = self._timed(f"{script} | base64 | tr -d '\\r\\n'; echo", started)
+        if lines is None:
+            return None
         try:
             return base64.b64decode("".join(lines).strip(), validate=True)
         except (ValueError, binascii.Error):
             raise WorkspaceError(502, "The SSH workspace request failed")
 
     def search(self, root_raw: Any, query: Any, contents: bool) -> Dict[str, Any]:
-        started = time.monotonic()
+        started = self._clock()
         root = self.root(root_raw)
         needle = str(query or "").strip()
         if not needle or self._sensitive(root):  # a folder that holds keys isn't read
@@ -1276,35 +1299,32 @@ class SshWorkspace:
             raise WorkspaceError(400, "That search is too long")
         # find's -iname treats *, ? and [ as patterns: escape them.
         pattern = "*" + "".join("\\" + ch if ch in "*?[]\\" else ch for ch in needle) + "*"
-        walk = self._walk(root, SSH_WALK_TIME_S, f"-iname {shlex.quote(pattern)}", "printf '%s//\\n' \"$1\"", each=True)
-        name_lines = self._run(
+        walk = self._walk(root, f"-iname {shlex.quote(pattern)}", "printf '%s//\\n' \"$1\"", each=True)
+        name_lines = self._timed(
             _STAT + self._guard(root) + f"( {walk} ) | {{ n=0; f=; while IFS= read -r l; do f=$f$l;"
             " case $f in *//) f=${f%//};; *) f=\"$f\n\"; continue;; esac;"
             f" case $f in *//cut) echo {_CUT}; break;; esac;"
-            f" n=$((n+1)); [ $n -le {SEARCH_MAX_RESULTS} ] || {{ echo {_CUT}; break; }};"
+            # More than are listed: some can lead to a secret, and the ones that
+            # do are dropped below, before the others are counted.
+            f" n=$((n+1)); [ $n -le {2 * SEARCH_MAX_RESULTS} ] && [ $(date +%s) -lt $end ] || {{ echo {_CUT}; break; }};"
             # A link goes with where it leads, so one to a secret stays out.
             ' if [ ! -L "$f" ]; then rec "$f"; elif follows "$f"; then rec "$f" "" "$r"; else rec "$f" l; fi; f=; done; }',
-            timeout=SSH_WALK_TIME_S + SSH_WALK_SLACK_S)
-        names = self._records(name_lines)
-        truncated = _CUT in name_lines
+            started, walks=2 if contents else 1)
+        names = self._records(name_lines or [])
+        truncated = name_lines is None or _CUT in name_lines or len(names) > SEARCH_MAX_RESULTS
+        names = names[:SEARCH_MAX_RESULTS]
         matches: List[Dict[str, Any]] = []
         if contents:
-            # Files that hold keys or passwords are never read, in any case.
-            secret = [*sorted(_SENSITIVE_FILES), ".env.*",
-                      *(f"{name}{suffix}" for name in sorted(_SENSITIVE_FILES) for suffix in ("-wal", "-shm", "-journal"))]
-            seconds = max(1, min(SSH_WALK_TIME_S, int(SSH_SEARCH_TIME_S - (time.monotonic() - started))))
-            walk = self._walk(root, seconds, "-type f " + " ".join(f"! -iname {shlex.quote(name)}" for name in secret),
-                              f"needle={shlex.quote(needle)} most={SEARCH_MAX_MATCHES_PER_FILE}\n" + _GREP_MANY,
-                              skip="".join(f" -o -iname {shlex.quote(name)}" for name in sorted(_SENSITIVE_DIRS)),
+            walk = self._walk(root, "-type f", f"needle={shlex.quote(needle)} most={SEARCH_MAX_MATCHES_PER_FILE}\n" + _GREP_MANY,
                               # Larger files (in blocks of 512) last: one huge log
                               # would use up the time before the files beside it.
                               rounds=(f"-size -{SEARCH_MAX_FILE_BYTES // 512 + 1}", f"-size +{SEARCH_MAX_FILE_BYTES // 512}"))
-            raw = self._raw(f"{{ {walk}; }} | head -c {SEARCH_MAX_OUTPUT_BYTES}", seconds)
-            truncated = truncated or len(raw) >= SEARCH_MAX_OUTPUT_BYTES
+            raw = self._raw(f"{walk} | head -c {SEARCH_MAX_OUTPUT_BYTES + 1}", started)
+            truncated = truncated or raw is None or len(raw) > SEARCH_MAX_OUTPUT_BYTES
             by_path: Dict[str, Dict[str, Any]] = {}
             lowered = needle.lower()
             begun = ""
-            for line in raw.decode("utf-8", errors="replace").split("\n"):
+            for line in (raw or b"").decode("utf-8", errors="replace").split("\n"):
                 if line == _CUT:
                     truncated = True
                     break
@@ -1334,16 +1354,20 @@ class SshWorkspace:
         return {"root": root, "names": names, "matches": matches, "truncated": truncated}
 
     def recent(self, root_raw: Any, limit: int = RECENT_LIMIT) -> Dict[str, Any]:
+        started = self._clock()
         root = self.root(root_raw)
         if self._sensitive(root):
             return {"root": root, "entries": [], "truncated": False}
-        # One past the cap, so the answer can say it was cut.
-        raw = self._raw(f"{{ {self._walk(root, SSH_WALK_TIME_S, '-type f', _STAT_MANY)}; }}"
-                        f" | head -n {SEARCH_MAX_FILES + 1}", SSH_WALK_TIME_S)
+        # One file past the cap, so the answer can say it was cut. Files are
+        # counted, not lines: a name can hold a line break.
+        raw = self._raw(f"{self._walk(root, '-type f', _STAT_MANY)}"
+                        f" | LC_ALL=C awk '{{ print }} /\\/\\/$/ && ++n > {SEARCH_MAX_FILES} {{ exit }}'", started)
+        # A walk that was stopped can end inside a line: only what // ends is a
+        # file, and what follows the last one isn't.
+        listed, cut, _ = (raw or b"").partition(f"\n{_CUT}\n".encode())
+        records = listed.split(b"//\n")[:-1]
         files: List[Dict[str, Any]] = []
-        # What follows the last // was cut inside a name. One past the cap only
-        # says that there is more.
-        for record in raw.split(b"//\n")[:-1][:SEARCH_MAX_FILES]:
+        for record in records[:SEARCH_MAX_FILES]:
             found = re.fullmatch(rb"(-?\d+) (\d+) (/.*)", record, re.DOTALL)
             if found is None:
                 continue
@@ -1354,7 +1378,7 @@ class SshWorkspace:
                               "size": int(found[2]), "mtime": float(found[1])})
         files.sort(key=lambda item: item["mtime"], reverse=True)
         return {"root": root, "entries": files[:max(1, min(limit, RECENT_LIMIT))],
-                "truncated": _CUT.encode() in raw or raw.count(b"\n") > SEARCH_MAX_FILES}
+                "truncated": raw is None or bool(cut) or len(records) > SEARCH_MAX_FILES}
 
     def _target(self, root: str, folder: Any, name: Any, own: str = "") -> str:
         parent = self._check(root, folder)
