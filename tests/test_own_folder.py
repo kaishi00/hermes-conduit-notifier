@@ -42,6 +42,16 @@ def test_guest_files_elsewhere_are_refused_before_they_are_opened(tmp_path, monk
     sqlite3.connect(mine / "reminders.db").close()
 
 
+def test_the_hermes_it_was_started_in_is_refused_even_under_the_temporary_folder(tmp_path, monkeypatch):
+    theirs, mine = tmp_path / ".hermes" / "conduit-guests", tmp_path / ".hermes" / "scratch" / "conduit-guests"
+    mine.mkdir(parents=True)
+    monkeypatch.setattr(conftest, "_theirs", [os.path.realpath(theirs)])
+    with pytest.raises(PermissionError, match="outside its own folder"):
+        theirs.mkdir()
+    conftest._strays.clear()
+    sqlite3.connect(mine / "reminders.db").close()
+
+
 def test_an_old_runs_folder_can_be_cleared_away(tmp_path):
     """pytest keeps three runs and deletes the rest; what it can't delete stays on the disk for good."""
     old = tmp_path / "old" / "conduit-guests"
