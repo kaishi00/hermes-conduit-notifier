@@ -2528,16 +2528,20 @@ def _approval_chat(kwargs: dict[str, Any]) -> str:
     the chat's route and no session it can resume (notifier issue 2076). A
     delegate agent's approval shows in the chat that started the agent."""
     session = _approval_turn(kwargs)
-    seen: set[str] = set()
-    while session and session not in seen:
-        seen.add(session)
-        parent = _spawned_by(_child_root(session))
-        if not parent:
-            return session
-        session = parent
+    parent = _spawned_by(_child_root(session)) if session else ""
+    if session and not parent:
+        return session
+    # An agent's: the route names the chat itself, whichever agents between
+    # them have ended since.
     key = _text(kwargs.get("session_key"))
     route = _LOCAL_ROUTE.fullmatch(key)
-    return route.group(1) if route else key
+    if route:
+        return route.group(1)
+    seen = {session}
+    while parent and parent not in seen:
+        seen.add(parent)
+        session, parent = parent, _spawned_by(_child_root(parent))
+    return session or key
 
 
 def _owner_approval(kwargs: dict[str, Any]) -> None:

@@ -339,6 +339,8 @@ ROUTE = "agent:main:local:dm:local-1"
     ({"session_key": ROUTE, "session_id": "local-1b"}, "local-1b"),  # the chat, once compacted
     ({"session_key": ROUTE}, "local-1"),  # a Hermes that names no turn session
     ({"session_key": ROUTE, "session_id": "agent-2"}, "local-1"),  # an agent's agent: the chat they work for
+    ({"session_key": ROUTE, "session_id": "agent-4"}, "local-1"),  # agent-3, which started it, has ended
+    ({"session_key": "agent:main:telegram:dm:7", "session_id": "agent-2"}, "local-1"),
     ({"session_key": "agent:main:telegram:dm:7", "session_id": "tg-1"}, "tg-1"),
     ({"session_key": "agent:main:telegram:dm:7"}, None),  # no session to name
     ({"session_key": "s1", "session_id": "s1"}, None),  # the key is the session: nothing to add
@@ -347,7 +349,7 @@ def test_an_approvals_push_and_needs_you_row_name_the_chat_to_open(sent, monkeyp
     # Issue 2076: Hermes asks under its routing key, which session.resume refuses.
     waits = []
     monkeypatch.setattr(plugin.calls.CallStore, "note_waiting", lambda self, ids, kind, **detail: waits.append(ids))
-    monkeypatch.setattr(plugin, "_child_parents", {"agent-1": "local-1", "agent-2": "agent-1"})
+    monkeypatch.setattr(plugin, "_child_parents", {"agent-1": "local-1", "agent-2": "agent-1", "agent-4": "agent-3"})
     plugin._pre_approval_request(**asked, description="Delete the build folder", turn_id="t1",
                                  pattern_key="rm", command="rm -rf build")
     push, = [event for event in sent if event["type"] == "approval.needed"]
