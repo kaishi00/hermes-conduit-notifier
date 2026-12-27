@@ -7397,7 +7397,8 @@ running it again, or the dashboard's next start, finishes it.
 Guests reach your Hermes through the rooms mailbox (above), with keys of their
 own: they never learn the inbox your Links use, and the mailbox only ever
 sees sealed envelopes. Conduit manages guests with these routes:
-`POST /guests/invites`, `GET /guests`, `PATCH /guests/{id}`,
+`POST /guests/invites`, `GET /guests` (its `shared_sessions` say which guest
+started each Shared chat, for the owner's chat lists), `PATCH /guests/{id}`,
 `DELETE /guests/{id}` (`?delete_chats=1` deletes their Private chats),
 `DELETE /guests/{id}/devices/{device}`, `DELETE /guests/{id}/allowed`
 (`?bot=&pattern=`) and `GET /guests/chat-authors?ids=`. Each refusal names

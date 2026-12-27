@@ -181,6 +181,15 @@ def test_a_shared_guest_sees_the_owners_chats_and_shared_guests_but_not_private_
         chats.page_for(guest(), "by_bo_private", None, ledger, home)
 
 
+def test_a_removed_guests_shared_chat_stays_with_the_other_shared_guests(api, ledger, home):
+    add(ledger, "c-mei", "g-mei")
+    add(ledger, "c-mei-private", "g-mei", mode="private")
+    ledger.forget_guest("g-mei", chats=True)
+    assert chats.can_see(guest(), ledger.chat("c-mei"), None, ledger, home=home)
+    assert not chats.can_see(guest("g-ben", mode="private"), ledger.chat("c-mei"), None, ledger, home=home)
+    assert ledger.chat("c-mei-private") is None
+
+
 def test_an_unknown_guest_id_is_named_guest(api, ledger, home):
     add(ledger, "by_bo", "g-bo")
     api.routes["/api/sessions"] = {"data": [list_row("by_bo")], "has_more": False}
