@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import pathlib
+import threading
 import types
 
 import pytest
@@ -21,7 +22,7 @@ def fired(monkeypatch):
     calls = []
     monkeypatch.setattr(api.core, "_profile_scope", lambda profile: contextlib.nullcontext())
     monkeypatch.setattr(api.voice_calls, "_fire_voice_hook", lambda name, **kwargs: calls.append((name, kwargs)))
-    api.new_chat._limiter.__init__(60, 60.0)
+    monkeypatch.setattr(api.new_chat, "_limiter", api.core._MintLimiter(60, 60.0))
     return calls
 
 
@@ -84,17 +85,35 @@ def test_a_body_that_doesnt_name_two_chats_is_refused(client, fired, body):
     assert fired == []
 
 
-def test_a_slow_plugin_doesnt_hold_the_answer(monkeypatch, client, fired):
-    import threading
-    done = threading.Event()
+def test_plugins_that_never_return_hold_neither_the_answer_nor_a_restart(monkeypatch, client, fired):
+    done, threads = threading.Event(), []
     _tui(monkeypatch, {"a": {}, "b": {}})
     monkeypatch.setattr(api.new_chat, "HOOK_WAIT_S", 0.05)
-    monkeypatch.setattr(api.voice_calls, "_fire_voice_hook", lambda name, **kwargs: done.wait(5))
+    monkeypatch.setattr(api.new_chat, "_hook_slots", threading.BoundedSemaphore(2))
+
+    def hang(name, **kwargs):
+        threads.append(threading.current_thread())
+        done.wait(5)
+    monkeypatch.setattr(api.voice_calls, "_fire_voice_hook", hang)
+    body = {"old_session_id": "a", "new_session_id": "b"}
     try:
-        assert client.post(PATH, json={"old_session_id": "a", "new_session_id": "b"}).json()["told"] is True
-        assert not done.is_set()
+        assert [client.post(PATH, json=body).json()["told"] for _ in range(3)] == [True, True, False]
+        assert [thread.daemon for thread in threads] == [True, True]
     finally:
         done.set()
+    for thread in threads:
+        thread.join(5)
+    assert client.post(PATH, json=body).json()["told"] is True  # their places are free again
+
+
+def test_a_stored_id_that_cant_be_read_falls_back_to_the_one_sent(monkeypatch, client, fired):
+    def fail(session_id):
+        raise RuntimeError("the gateway keeps its agents another way")
+    bot = object()
+    _authority(monkeypatch, {"old": bot, "new": bot})
+    monkeypatch.setattr(api.core, "_authority_agent", fail)
+    assert client.post(PATH, json={"old_session_id": "old", "new_session_id": "new"}).json()["told"] is True
+    assert fired == _expected("old", "new", "local")
 
 
 def test_a_failing_hook_doesnt_fail_the_new_chat(monkeypatch, client, fired):
@@ -104,3 +123,14 @@ def test_a_failing_hook_doesnt_fail_the_new_chat(monkeypatch, client, fired):
     monkeypatch.setattr(api.voice_calls, "_fire_voice_hook", fail)
     answer = client.post(PATH, json={"old_session_id": "a", "new_session_id": "b"})
     assert (answer.status_code, answer.json()) == (200, {"ok": True, "told": False})
+
+
+def test_chats_that_cant_be_looked_up_dont_fail_the_new_chat(monkeypatch, client, fired):
+    def fail(authority):
+        raise RuntimeError("no profile scope")
+    bot = object()
+    _authority(monkeypatch, {"old": bot, "new": bot})
+    monkeypatch.setattr(api.core, "_authority_scope", fail)
+    answer = client.post(PATH, json={"old_session_id": "old", "new_session_id": "new"})
+    assert (answer.status_code, answer.json()) == (200, {"ok": True, "told": False})
+    assert fired == []
