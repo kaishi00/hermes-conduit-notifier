@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.353.0 (2026-12-27)
+
+### New and improved
+
+- A guest's Apple Watch can take a Live call with a bot shared with them, once Conduit's Watch app offers it: your Hermes carries the sound through the push relay. It uses the same switch, checks and OpenAI key as guests' Live calls on their phone, needs the Watch sound helper you already set up for your own Watch calls, and carries one guest's Watch call at a time so yours still has room.
+
 ## 0.352.0 (2026-12-27)
 
 ### Fixes
