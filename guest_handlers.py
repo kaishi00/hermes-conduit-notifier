@@ -996,9 +996,8 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     reminders are deleted, their turns are stopped and closed, each device is told, each device's sender
     is deleted with what it left, the ledger forgets them (turns, replies,
     Always allows; with ``delete_chats`` their Private chats too, each
-    deleted in Hermes first, and the ledger rows of the Shared chats they
-    started, which stay in Hermes as ordinary chats of the bot), and the
-    record goes. A Private chat Hermes didn't delete (or whose delete
+    deleted in Hermes first; a Shared chat they started stays in Hermes, and
+    its row stays with it), and the record goes. A Private chat Hermes didn't delete (or whose delete
     raised) keeps its row, so it stays Private. A device whose sender
     couldn't be deleted raises after the rest were tried, the record kept
     revoked, so revoking again finishes it.

@@ -433,6 +433,9 @@ def test_the_owner_hears_who_started_each_shared_chat_and_no_private_one(host):
                            ("chat_gone", "g_gone", "shared"), ("chat_own", "owner", "shared")):
         host.ledger.add_chat(ledger_module.Chat(chat, "laifu", by, mode, 1))
 
+    # Its bot is gone and another has the name now: it would label the new bot's chat.
+    host.ledger.add_chat(ledger_module.Chat("chat_old_bot", "laifu", mei.id, "shared", 1, "1:" + "0" * 32))
+
     # A guest made Shared later keeps the chats they started as Private ones Private.
     host.records.update(ben.id, mode="shared")
     host.records.update(mei.id, name="Mei Lin")
