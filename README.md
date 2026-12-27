@@ -7285,6 +7285,9 @@ job, it's held to the limits of the guest who last wrote there. If Conduit can't
 tell whose message is running, or the guest has been revoked, no tool runs.
 These limits hold while Hermes reloads its plugins too: a guest's tool call
 waits for the reload, and is refused if Conduit's plugin doesn't come back.
+With the plugin turned off, guests can still write until Hermes restarts, but
+no tool runs for them, their approvals stay theirs alone, and a search that was
+already running fails rather than show what isn't for them.
 A few chats can't be held to this and don't take a guest's message: ones that
 run without plugins (safe mode, or a separate worker) and ones on a messaging
 app. In your chats an `@file:` or `@url:` a guest types stays plain words.
