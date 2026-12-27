@@ -590,16 +590,17 @@ def _drop_later(session_id: str | None = None, home: Any = None) -> None:
 
 
 def alert(session_id: str, kind: str, reason: str, *, profile: str, turn_session_id: str = "",
-          age_s: float = 0.0, still_asked: Callable[[], bool] | None = None) -> None:
+          opens: str = "", age_s: float = 0.0, still_asked: Callable[[], bool] | None = None) -> None:
     """Hermes waits on the user's approval or answer: call if it stays
     unanswered (alert calls on). ``turn_session_id``: the id the turn hooks
     know the session by when ``session_id`` is the gateway's key, so the
     turn's end drops the alert and its outcome reaches the next turn.
+    ``opens``: the chat the call opens, when that key is none (issue 2076).
     ``age_s``: how long ago Hermes raised it, for one listed again.
     ``still_asked``: whether the chat still waits on an approval, asked when a call held
     until shortly before it expires comes due. Never
     raises: a hook calls this."""
-    ids = list(dict.fromkeys(value for value in (session_id, turn_session_id) if value))
+    ids = list(dict.fromkeys(value for value in (opens, session_id, turn_session_id) if value))
     if not ids:
         return
     try:
@@ -656,12 +657,13 @@ def forget_waiting_card(request_id: str) -> None:
         logger.warning("Conduit could not take a question's card off the waiting list", exc_info=True)
 
 
-def note_waiting(session_id: str, kind: str, *, turn_session_id: str = "", **detail: Any) -> bool:
+def note_waiting(session_id: str, kind: str, *, turn_session_id: str = "", opens: str = "", **detail: Any) -> bool:
     """Keeps what Hermes waits on (``CallStore.note_waiting``) for Conduit's
     "Needs you" list, and for a call to read and answer: True when a call
     may (alert calls on), or an approval's notification may (``pushed``,
-    hermes-conduit issue 3548). Never raises: a hook calls this."""
-    ids = list(dict.fromkeys(value for value in (session_id, turn_session_id) if value))
+    hermes-conduit issue 3548). ``opens``: the chat its row opens, as for
+    ``alert``. Never raises: a hook calls this."""
+    ids = list(dict.fromkeys(value for value in (opens, session_id, turn_session_id) if value))
     if not ids:
         return False
     try:

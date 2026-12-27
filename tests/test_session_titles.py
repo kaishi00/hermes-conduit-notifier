@@ -329,3 +329,30 @@ def test_a_workstreams_title_leaves_out_the_code_hermes_adds(monkeypatch, kept, 
     monkeypatch.setattr(titles, "_read", lambda home, key: kept)
     assert titles.title("work-1") == shown and titles.titled("Approval needed", "work-1") == f"Approval needed · {shown}"
     titles._cache.clear()
+
+
+ROUTE = "agent:main:local:dm:local-1"
+
+
+@pytest.mark.parametrize("asked,opens", [
+    ({"session_key": ROUTE, "session_id": "local-1"}, "local-1"),
+    ({"session_key": ROUTE, "session_id": "local-1b"}, "local-1b"),  # the chat, once compacted
+    ({"session_key": ROUTE}, "local-1"),  # a Hermes that names no turn session
+    ({"session_key": ROUTE, "session_id": "agent-2"}, "local-1"),  # an agent's agent: the chat they work for
+    ({"session_key": "agent:main:telegram:dm:7", "session_id": "tg-1"}, "tg-1"),
+    ({"session_key": "agent:main:telegram:dm:7"}, None),  # no session to name
+    ({"session_key": "s1", "session_id": "s1"}, None),  # the key is the session: nothing to add
+])
+def test_an_approvals_push_and_needs_you_row_name_the_chat_to_open(sent, monkeypatch, asked, opens):
+    # Issue 2076: Hermes asks under its routing key, which session.resume refuses.
+    waits = []
+    monkeypatch.setattr(plugin.calls.CallStore, "note_waiting", lambda self, ids, kind, **detail: waits.append(ids))
+    monkeypatch.setattr(plugin, "_child_parents", {"agent-1": "local-1", "agent-2": "agent-1"})
+    plugin._pre_approval_request(**asked, description="Delete the build folder", turn_id="t1",
+                                 pattern_key="rm", command="rm -rf build")
+    push, = [event for event in sent if event["type"] == "approval.needed"]
+    assert push.get("stored_session_id") == opens
+    # Approve, Deny and the clear go by Hermes' key, as before.
+    assert push["session_id"] == push["decision"]["session_key"] == asked["session_key"]
+    assert waits[0][0] == (opens or asked["session_key"]) and asked["session_key"] in waits[0]
+    assert sys.modules["conduit_push.events"].redact_event(push).get("stored_session_id") == opens

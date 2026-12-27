@@ -112,6 +112,7 @@ def push_event(
     *,
     identifier: str,
     session_id: str = "",
+    stored_session_id: str = "",
     profile: str = "default",
     profile_name: str = "",
     title: str = "",
@@ -147,6 +148,10 @@ def push_event(
         root = chat_root(session_id)
         if root and root != session_id and session_key(root):
             event["chat"] = root
+        # The session its tap opens, when `session_id` is a key Hermes routes
+        # by and no session it can resume (an approval's; notifier issue 2076).
+        if stored_session_id != session_id and session_key(stored_session_id):
+            event["stored_session_id"] = stored_session_id
     if profile:
         event["profile"] = profile[:80]
     # The bot's name as the Bots list shows it (session_titles.bot_name), so
@@ -552,8 +557,8 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
 
 # The gateway's approval vocabulary (the relay whitelists the same set).
 _APPROVAL_CHOICES = ("once", "session", "always", "deny")
-_REDACTED_EVENT_KEYS = ("event_id", "type", "plugin_version", "plugin_capabilities", "session_id", "profile", "gateway",
-                        "slot", "chat")
+_REDACTED_EVENT_KEYS = ("event_id", "type", "plugin_version", "plugin_capabilities", "session_id", "stored_session_id", "profile",
+                        "gateway", "slot", "chat")
 
 
 def approval_decision(*, session_key: str, description: str, command: str = "") -> dict[str, Any]:
