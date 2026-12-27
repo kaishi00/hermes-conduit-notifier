@@ -335,3 +335,17 @@ def test_the_owners_phone_stays_out_of_a_guests_reach():
         assert tool.TOOL_NAME in rules.tool_block(name, turn)
     assert tool.TOOL_NAME not in rules.tool_block("conduit_health", turn)
     assert rules.tool_block(tool.TOOL_NAME, turn) is None
+
+
+def test_removing_a_phone_ends_what_its_watch_was_asked_too(rig, monkeypatch):
+    monkeypatch.setattr(rig.lane, "forget", lambda device: None, raising=False)
+    invite, secret = rig.records.invite("Ayaka", "private", ("laifu", "kumo"), guest_id=rig.guest.id, parent="dev-a")
+    rig.records.add_device(rig.records.take_invite(invite.id, secret),
+                           records_module.Device(id="dev-w", name="Watch", joined_at=0, last_seen=0, parent="dev-a"))
+    guest = rig.records.get(rig.guest.id)
+    rig.begin("turn-0002", "dev-w", ["calendar"], guest=guest)
+    rig.begin("turn-0003", "dev-a2", ["calendar"], guest=guest)
+    for turn in ("turn-0001", "turn-0002", "turn-0003"):
+        rig.loop.ledger.end(turn, state="done", last_n=0)
+    handlers.remove_device(rig.root, rig.guest.id, "dev-a", loop=rig.loop)
+    assert [rig.loop.phone.sender(turn) is None for turn in ("turn-0001", "turn-0002", "turn-0003")] == [True, True, False]

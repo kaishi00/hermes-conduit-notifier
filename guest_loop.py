@@ -155,7 +155,7 @@ INVITE_SWEEP_S = 3600.0
 _GUEST_ID = guest_records.ID
 # Answered with how things stand now, never from the reply cache: asking twice changes nothing more.
 _CURRENT = frozenset({guest_protocol.BOTS, guest_protocol.REMINDERS, guest_protocol.LIVE, guest_protocol.LIVE_ON,
-                      guest_protocol.LIVE_END})
+                      guest_protocol.LIVE_END, guest_protocol.WATCH})
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
 # Failures of this side's stream (guest_turns), not the run's: the run is stopped so nothing more of it runs.
@@ -330,6 +330,9 @@ class GuestLoop:
         # Work a guest's request starts that may wait on their turns (a Leave), off the reading thread.
         self._chores = _TurnPool(MAX_CHORES, "Guest chore")
         # File windows and push claims wait on the mailbox/relay; keep them off the Leave/revoke pool.
+        # guest_handlers.on_watch: each iPhone's last Watch request, and the invite the last one got. Never saved.
+        self.watch_asked: dict[str, str] = {}
+        self.watch_invites: dict[str, tuple[str, dict]] = {}
         self._io = _TurnPool(MAX_CHORES, "Guest file/push job")
         # A due reminder can wait on a busy chat and the relay: never in the way of files and pairing.
         self._reminders = _TurnPool(MAX_CHORES, "Guest reminder")

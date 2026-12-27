@@ -85,8 +85,12 @@ REMINDER = "guest.reminder"
 # Stage 6: the guest's own calendar, reminders or location, asked of the device that sent the turn.
 PHONE = "guest.phone"
 PHONE_ANSWER = "guest.phone.answer"
+# A guest's Apple Watch: a device of its own, let in by the guest's iPhone (``do``: invite, remove), which it
+# can also leave by itself (leave) without ending the guest's access on the iPhone, as LEAVE does.
+WATCH = "guest.watch"
+WATCH_ACTIONS = ("invite", "remove", "leave")
 KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, CLASSIC, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH,
-                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS, PHONE_ANSWER})
+                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS, PHONE_ANSWER, WATCH})
 
 TURN_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 # The chat id is the Hermes session id.
@@ -109,7 +113,7 @@ MAX_FILES_PER_SEND = 10
 FILE_WINDOW = 16
 # What this owner's lane takes past stage 2, on a welcome and a bots reply: the guest app offers + and the
 # mic, registers for notifications, and shows Reminders and what bots can see, only when its owner's plugin says so.
-FEATURES = ("files", "push", "reminders", "phone")
+FEATURES = ("files", "push", "reminders", "watch", "phone")
 PHONE_KINDS = ("calendar", "reminders", "location")
 PHONE_CODES = frozenset({"off", "denied", "not_allowed", "open_app", "failed", "over"})
 PHONE_MAX_DAYS = 31
@@ -756,6 +760,12 @@ def parse_request(kind: str, body: Any) -> dict:
             out["id"] = wanted
     elif kind == PHONE_ANSWER:
         out.update(_phone_answer(body))
+    elif kind == WATCH:
+        out["do"] = body.get("do")
+        if out["do"] not in WATCH_ACTIONS:
+            raise _malformed("do is invite, remove or leave")
+        if body.get("owner") is not None:
+            out["owner"] = _string(body, "owner", 64)  # who the guest knows their host as, for the Watch to show
     elif kind == ATTACH:
         out["upload"] = upload_id(body.get("upload"))
     elif kind == FILE:

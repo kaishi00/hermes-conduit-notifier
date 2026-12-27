@@ -46,6 +46,10 @@ MAX_GUESTS = 50
 MODES = ("shared", "private")
 SEEN_EVERY_S = 60
 MAX_NAME = 64
+# A guest's Apple Watch joins from an invite its iPhone asked for (``Device.parent``): good for this
+# long, one waiting per iPhone, and this many Watches each, the one heard from longest ago going first.
+WATCH_INVITE_TTL_S = 600
+WATCHES_PER_DEVICE = 3
 # Hermes profile create --clone-all excludes sessions for every profile
 # (_CLONE_ALL_HISTORY_EXCLUDE_ROOT), even if the old directory's inode is reused.
 PROFILE_IDENTITY_FILE = "sessions/.conduit-profile-identity"
@@ -123,6 +127,8 @@ class Device:
     # The device's push pairing with the owner's relay (guest_push.claim): installation id, gateway
     # id, credential, relay URL and the device's end-to-end key. None until the device asks for pushes.
     push: Optional[dict] = field(default=None, hash=False, repr=False)
+    # The guest's device that let this one in (a Watch's iPhone). It goes when that one does.
+    parent: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -190,6 +196,8 @@ class Invite:
     # The grant's profile markers when the invite was made (for a held new-guest
     # invite); empty for an invite written before markers existed.
     identities: tuple[tuple[str, Optional[str]], ...] = field(default=(), repr=False)
+    # The guest's device that asked for this invite, for its Watch.
+    parent: Optional[str] = None
 
 
 def _hash(secret: str) -> str:
@@ -243,7 +251,8 @@ def _encode_guest(guest: Guest) -> dict[str, Any]:
             "tombstones": list(guest.tombstones), "removed_identities": dict(guest.removed_identities),
             "grant_epochs": dict(guest.grant_epochs),
             "devices": [{"id": d.id, "name": d.name, "joined": d.joined_at, "seen": d.last_seen,
-                         **({"push": d.push} if d.push else {})} for d in guest.devices]}
+                         **({"push": d.push} if d.push else {}),
+                         **({"parent": d.parent} if d.parent else {})} for d in guest.devices]}
 
 
 def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
@@ -268,7 +277,8 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
     return Guest(id=guest_id, name=row["name"], mode=row["mode"], bots=bots, cap_per_day=row["cap"],
                  created_at=row["created"], revoked_at=row["revoked"],
                  devices=tuple(Device(id=d["id"], name=d["name"], joined_at=d["joined"], last_seen=d["seen"],
-                                      push=d["push"] if isinstance(d.get("push"), dict) else None)
+                                      push=d["push"] if isinstance(d.get("push"), dict) else None,
+                                      parent=d["parent"] if isinstance(d.get("parent"), str) else None)
                                for d in row["devices"]),
                  commands=row.get("commands") is True,
                  identities=_decode_identities(row.get("identities"), bots),
@@ -281,14 +291,15 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
 def _encode_invite(invite: Invite, used: bool) -> dict[str, Any]:
     return {"guest": invite.guest_id, "name": invite.name, "mode": invite.mode, "bots": list(invite.bots),
             "hash": invite.secret_hash, "expires": invite.expires_at, "used": used, "owner": invite.owner,
-            "identities": _encode_identities(invite.identities)}
+            "identities": _encode_identities(invite.identities),
+            **({"parent": invite.parent} if invite.parent else {})}
 
 
 def _decode_invite(invite_id: str, row: dict[str, Any]) -> tuple[Invite, bool]:
     bots = tuple(row["bots"])
     return (Invite(id=invite_id, guest_id=row["guest"], name=row["name"], mode=row["mode"], bots=bots,
                    secret_hash=row["hash"], expires_at=row["expires"], owner=row.get("owner") or "",
-                   identities=_decode_identities(row.get("identities"), bots)),
+                   identities=_decode_identities(row.get("identities"), bots), parent=row.get("parent")),
             bool(row["used"]))
 
 
@@ -487,7 +498,9 @@ class GuestRecords:
 
     def invite(self, name: str, mode: str, bots: tuple[str, ...], *, guest_id: Optional[str] = None,
                owner: str = "", vet_bots: Optional[Callable[[tuple[str, ...]], None]] = None,
-               grant_revision: Optional[str] = None) -> tuple[Invite, str]:
+               grant_revision: Optional[str] = None, parent: Optional[str] = None) -> tuple[Invite, str]:
+        """``parent`` is the guest's device asking for its Watch's invite: it takes the place of
+        one still waiting for that device, and never one of the owner's MAX_INVITES."""
         name = self._check_name(name)
         mode = self._check_mode(mode)
         if guest_id is None:
@@ -499,6 +512,8 @@ class GuestRecords:
             if guest_id is not None:
                 guest = self._existing(state, guest_id, grant_revision, device=True)
                 name, mode, bots, identities = guest.name, guest.mode, guest.bots, guest.identities
+                if parent is not None and not any(d.id == parent and d.parent is None for d in guest.devices):
+                    raise GuestRecordError("unknown_device", "That device isn't this guest's")
             else:
                 identities, unavailable = self._observe(bots)
                 self._require_live(identities, unavailable)
@@ -506,16 +521,24 @@ class GuestRecords:
                 vet_bots(bots)
             now = int(self._clock())
             state.invites = {iid: pair for iid, pair in state.invites.items() if pair[0].expires_at > now}
-            if sum(1 for _, used in state.invites.values() if not used) >= MAX_INVITES:
+            if parent is not None:
+                self._drop_watch_invites(state, {parent})
+            elif sum(1 for i, used in state.invites.values() if not used and i.parent is None) >= MAX_INVITES:
                 raise GuestRecordError("too_many_invites", f"At most {MAX_INVITES} invites can wait at once")
             invite_id = _new_id()
             while invite_id in state.invites:
                 invite_id = _new_id()
             invite = Invite(id=invite_id, guest_id=guest_id, name=name, mode=mode, bots=bots,
-                            secret_hash=_hash(secret), expires_at=now + room_links.INVITE_TTL_S,
-                            owner=owner if isinstance(owner, str) else "", identities=identities)
+                            secret_hash=_hash(secret),
+                            expires_at=now + (room_links.INVITE_TTL_S if parent is None else WATCH_INVITE_TTL_S),
+                            owner=owner if isinstance(owner, str) else "", identities=identities, parent=parent)
             state.invites[invite_id] = (invite, False)
         return invite, secret
+
+    @staticmethod
+    def _drop_watch_invites(state: _State, parents: set[str]) -> None:
+        state.invites = {iid: (invite, used) for iid, (invite, used) in state.invites.items()
+                         if used or invite.parent not in parents}
 
     def _checked(self, state: _State, invite_id: Any, secret: Any) -> Invite:
         """The invite ``secret`` opens, unused and in time; GuestRecordError otherwise."""
@@ -586,7 +609,9 @@ class GuestRecords:
         device = replace(device, joined_at=device.joined_at or now, last_seen=device.last_seen or now)
         if invite.guest_id is not None:
             guest = self._existing(state, invite.guest_id, None, device=True)
-            guest = replace(guest, devices=guest.devices + (device,))
+            if invite.parent is not None and all(d.id != invite.parent for d in guest.devices):
+                raise GuestRecordError("invite_unknown", "The device that asked for that invite is gone")
+            guest = replace(guest, devices=guest.devices + (replace(device, parent=invite.parent),))
         else:
             identities, unavailable = self._observe(invite.bots, invite.identities)
             if identities != invite.identities and invite.id in state.invites:
@@ -772,11 +797,18 @@ class GuestRecords:
             return observed
 
     def remove_device(self, guest_id: str, device_id: str) -> Guest:
+        """The device, the Watches it let in, and an invite waiting for one."""
         with self._update() as state:
             observed = self._observe_in_state(state, guest_id)
-            guest = replace(observed, devices=tuple(d for d in observed.devices if d.id != device_id))
+            self._drop_watch_invites(state, {device_id})
+            guest = replace(observed, devices=tuple(d for d in observed.devices if device_id not in (d.id, d.parent)))
             state.guests[guest_id] = guest
             return guest
+
+    def cancel_watch_invite(self, device_id: str) -> None:
+        """The device's Watch switch went off: an invite still waiting lets nothing in."""
+        with self._update() as state:
+            self._drop_watch_invites(state, {device_id})
 
     def forget(self, guest_id: str) -> None:
         with self._update() as state:

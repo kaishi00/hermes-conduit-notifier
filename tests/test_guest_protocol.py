@@ -203,6 +203,7 @@ GOOD = {
                     "installation_id": "inst", "e2e": {"kid": "0" * 32, "secret": "A" * 43}},
     protocol.PHONE_ANSWER: {"req": "req-0017", "ask": "a" * 32, "code": "denied"},
     protocol.REMINDERS: {"req": "req-0016", "do": "pause", "id": "0" * 16, "zone": "Europe/Paris"},
+    protocol.WATCH: {"req": "req-0017", "do": "invite", "owner": "Eric"},
 }
 
 
@@ -421,7 +422,7 @@ def test_bot_avatar_is_an_offer_and_revision():
 
 def test_a_welcome_names_the_owners_features():
     body = protocol.welcome_body("req_00000110", "g_mei", "Eric", "tok", [])
-    assert body["features"] == ["files", "push", "reminders", "phone"]
+    assert body["features"] == ["files", "push", "reminders", "watch", "phone"]
 
 
 @pytest.mark.parametrize("kind, change", [
