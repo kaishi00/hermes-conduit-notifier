@@ -961,7 +961,8 @@ def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         extra["classic"] = _classic_marker(guest, peer.id, bot)
     body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.live_bots, guest=guest, files=loop.files,
                                                                                           live=loop.calls.ready),
-                                                      "features": list(guest_protocol.FEATURES), **extra})
+                                                      "features": [*guest_protocol.FEATURES, *([guest_protocol.WATCH_LIVE] if any(
+                                                          map(loop.calls.carries, guest.live_bots)) else [])], **extra})
     if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
         return refused(request, "too_large")
     return body

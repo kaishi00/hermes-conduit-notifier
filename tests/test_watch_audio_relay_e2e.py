@@ -556,6 +556,64 @@ def test_gpt_live_runs_through_the_webrtc_helper(paired, monkeypatch):
         peer.close()
 
 
+def test_a_guests_watch_call_crosses_the_real_relay_and_outlives_a_drop(paired, monkeypatch):
+    pytest.importorskip("aiortc")
+    carrying = api.guest_watch_live
+    peer = FakeGptLive()
+    lost = threading.Event()
+    pairing = json.loads(paired.read_text())
+    monkeypatch.setattr(carrying, "_pairing", lambda bot: (pairing["relay_url"], pairing["credential"]))
+    monkeypatch.setattr(api.watch_audio, "WATCH_AUDIO_STUN", ())
+    carrier = carrying.Carrier("default", lost.set,
+                               runtime=api.watch_audio._WatchAudioRuntime(env_dir=lambda: "/nonexistent/env"))
+
+    def told():
+        return {"grant_id": carrier.audio["grant"], "key": carrier.audio["key"], "watch_key": carrier.audio["watch_key"],
+                "audio": {"url": carrier.audio["url"]}}
+
+    async def loud(watch):
+        audio = bytearray()
+        while len(audio) < 24_000:
+            kind, data = await watch.receive()
+            if kind == 1:
+                audio += data
+        return max(abs(s) for s in struct.unpack(f"<{len(audio) // 2}h", audio[: len(audio) // 2 * 2])) > 2000
+
+    async def call():
+        watch = Watch(told())
+        await watch.connect()
+        await watch.control({"type": "start", "engine": "gpt_live"})
+        answer = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(peer._answer(offer), peer.loop))
+        await asyncio.to_thread(carrier.join, answer)
+        await watch.until(lambda m: m[0] == 3 and m[1]["type"] == "started", 15)
+        assert await loud(watch)
+        # A guest's device tells the voice nothing: only its sound goes in.
+        await watch.send(2, b'{"type":"input_text","text":"ping"}')
+        await watch.socket.close()
+        again = Watch(told())
+        await again.connect()
+        await again.control({"type": "start", "engine": "gpt_live"})
+        await again.until(lambda m: m[0] == 3 and m[1]["type"] == "started", 15)
+        assert await loud(again), "the same call goes on"
+        assert len(peer.peers) == 1 and peer.received == []
+        await asyncio.to_thread(carrier.close)
+        with pytest.raises(Exception):
+            while True:
+                await again.receive(5)
+        assert again.socket.close_code in (4010, 4503)
+
+    try:
+        offer = carrier.offer()
+        grant = told()
+        asyncio.run(call())
+        status, _ = _request(pairing["relay_url"], f"/v1/watch-tools/grants/{grant['grant_id']}/calls", method="POST",
+                             body={}, credential=grant["watch_key"])
+        assert status == 401 and not lost.is_set() and carrying._busy == {}
+    finally:
+        carrier.close()
+        peer.close()
+
+
 def _load_probe():
     spec = importlib.util.spec_from_file_location("conduit_watch_audio_client_probe", ROOT / "probes" / "watch_audio_client.py")
     module = importlib.util.module_from_spec(spec)
