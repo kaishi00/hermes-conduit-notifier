@@ -824,7 +824,10 @@ notes:
     copy stays, since a message's place in the chat is its first shown copy's id (display_order, kept by messages'
     triggers). Hermes compares each with the stored row inside the commit
     (persistence.sqlite.conversation._store.coverage._resolve_carried_row_ids), so a changed row still goes to the
-    archive. upstream/test_carried_rows.py runs Hermes' commit on a real store both ways.
+    archive. A /compress from a chat commits through persistence.sqlite.workers._compression.archive_on_connection
+    (persistence.sqlite.authority._mutation_publish.compress_in_transaction imports it at the commit) and names
+    nothing either, so carried_rows wraps that too and asks the archive on the same transaction.
+    upstream/test_carried_rows.py runs Hermes' commit on a real store both ways.
   a silent engine's compaction, shown: >-
     Hermes announces an automatic compaction as a status its clients get as kind "compacting", and both apps then
     show Compressing…. It asks the context engine for the line first, and LCM-X answers none, so a reply that waited
