@@ -107,6 +107,8 @@ def _existing_execution(**kwargs: Any) -> Any:
     browser's page has its picture handed to Hermes' vision and an upload into it the app's note
     (browser_look), and a clarify gets a card a backgrounded device can answer (clarify_loop)."""
     tool, args = kwargs.get("tool_name"), kwargs.get("args")
+    if tool == call_watches.SETUP_TOOL:
+        return call_watches.setup_execution(**kwargs)
     if browser_look.is_look(tool, args) or browser_look.is_upload(tool, args):
         return browser_look.middleware(**kwargs)
     return clarify_loop.middleware(is_child_session=_is_child, **kwargs)

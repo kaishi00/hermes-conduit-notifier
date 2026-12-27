@@ -359,6 +359,69 @@ def test_no_watch_is_set_up_while_calls_the_user_asks_for_are_off(home, hermes, 
     assert _setup({"action": "remove", "id": key})["ok"] is True and hermes.jobs == {}
 
 
+def test_watch_setup_keeps_only_its_own_execution_turn(home, monkeypatch):
+    # Hermes supplies the turn to tool_execution, but the plugin handler
+    # receives only session/task. Model-written arguments are never context.
+    from test_turn_end_pushes import plugin
+
+    tools = {}
+    watches.register(types.SimpleNamespace(register_tool=lambda **tool: tools.update({tool["name"]: tool})))
+    handler = tools[watches.SETUP_TOOL]["handler"]
+    args = {"action": "set", "watch": HOMELAB}
+    ids = {"session_id": "chat", "task_id": "task"}
+    fake, seen = FakeHermes(), []
+
+    def guarded(name, payload, **context):
+        assert name == watches.CRON_TOOL and watches.tool_dispatch.inner()
+        seen.append((payload["action"], context.get("turn_id")))
+        if not context.get("turn_id"):
+            return json.dumps({"error": "no_turn"})
+        return fake(**payload)
+
+    package = sys.modules.get("tools") or types.ModuleType("tools")
+    monkeypatch.setitem(sys.modules, "tools", package)
+    monkeypatch.setitem(sys.modules, "tools.cronjob_tools", types.ModuleType("tools.cronjob_tools"))
+    monkeypatch.setattr(package, "cronjob_tools", sys.modules["tools.cronjob_tools"], raising=False)
+    monkeypatch.setattr(watches.tool_dispatch, "dispatcher", lambda: guarded)
+
+    def run(next_call, turn="turn-1"):
+        return plugin._tool_execution(tool_name=watches.SETUP_TOOL, args=args, next_call=next_call, turn_id=turn, **ids)
+
+    def refused(request, **context):
+        assert "no_turn" in handler(request, **context)
+
+    def once(request):
+        answer = json.loads(handler(dict(request), **ids))  # Hermes can rebuild the args
+        assert answer.get("result") == "created", answer
+        refused(request, **ids)  # a second handler cannot reuse the turn
+
+    run(once)
+    assert seen[:2] == [("list", "turn-1"), ("create", "turn-1")]
+    refused({**args, "turn_id": "turn-1"}, **ids)
+    run(lambda request: refused(request, **ids), turn="")
+    run(lambda request: refused(request, **ids), turn="   ")
+    run(lambda request: refused({**request, "action": "list"}, **ids))
+    run(lambda request: run(lambda inner: refused(inner, **ids), turn=""))
+    run(lambda request: refused(request, session_id="other", task_id="task"))
+    run(lambda request: refused(request, session_id="chat", task_id="other"))
+
+    def changed_profile(request):
+        with monkeypatch.context() as other:
+            other.setattr(watches, "get_hermes_home", lambda: home / "other")
+            refused(request, **ids)
+
+    run(changed_profile)
+
+    def interrupted(request):
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        run(interrupted)
+    refused(args, **ids)
+    assert all(turn is None for _, turn in seen[2:])
+    assert len(fake.jobs) == 1
+
+
 def test_cron_changes_go_through_hermes_dispatch(home, monkeypatch):
     """notifier#1389: each cron change is a cronjob_manage tool call, so
     another plugin's pre_tool_call guard can refuse it; the plugin's own

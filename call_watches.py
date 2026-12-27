@@ -198,6 +198,44 @@ REPORT_SCHEMA: dict[str, Any] = {
 # --- Registration --------------------------------------------------------------
 
 
+# Hermes gives tool_execution the turn ID even for a deferred tool_call,
+# but its registry only passes that ID to execute_code. Hand it to the
+# synchronous setup handler once, never via model arguments or chat history.
+_setup_call = threading.local()
+
+
+def _setup_payload(args: Any) -> str | None:
+    # Hermes can rebuild the argument dict during schema coercion between
+    # middleware and handler. Check the JSON value, including scalar types.
+    try:
+        return json.dumps(args, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def setup_execution(*, args: dict, next_call: Callable, turn_id: str = "", session_id: str = "",
+                    task_id: str = "", **_: Any) -> Any:
+    previous = getattr(_setup_call, "pending", None)
+    try:
+        _setup_call.pending = (_setup_payload(args), session_id, task_id, get_hermes_home(), turn_id)
+        return next_call(args)
+    finally:
+        _setup_call.pending = previous
+
+
+def _take_setup_turn(args: Any, session_id: Any, task_id: Any) -> str | None:
+    pending = getattr(_setup_call, "pending", None)
+    if pending is None:
+        return None
+    _setup_call.pending = None
+    request, chat, task, home, turn = pending
+    if (request is not None and chat and chat == session_id and task == (task_id or "")
+            and home == get_hermes_home()
+            and isinstance(turn, str) and turn.strip() and request == _setup_payload(args)):
+        return turn
+    return None
+
+
 def register(ctx: Any, *, is_child: Callable[[Any], bool] = lambda _: False) -> None:
     """Registers both tools, if this Hermes supports plugin tools. A Hermes
     that refuses them keeps everything else working."""
@@ -205,7 +243,8 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool] = lambda _: False) -> 
         return
 
     def _setup_handler(args: Any, session_id: Any = None, task_id: Any = None, **_: Any) -> str:
-        return setup(args, session_id=session_id, task_id=task_id, is_child=is_child)
+        return setup(args, session_id=session_id, task_id=task_id, is_child=is_child,
+                     turn_id=_take_setup_turn(args, session_id, task_id))
 
     for name, schema, handler, check, emoji in (
         (SETUP_TOOL, SETUP_SCHEMA, _setup_handler, setup_available, "⏰"),
@@ -249,7 +288,7 @@ def report_available() -> bool:
 CRON_TOOL = "cronjob_manage"
 
 
-def _cronjob(session_id: Any = None, task_id: Any = None) -> Callable[..., str] | None:
+def _cronjob(session_id: Any = None, task_id: Any = None, turn_id: str | None = None) -> Callable[..., str] | None:
     """Hermes's cron tool, run as a tool call through its dispatch
     (tool_dispatch): each change goes past every plugin's pre_tool_call
     guard, as the model's own cron calls do (notifier#1389). None on a
@@ -263,7 +302,8 @@ def _cronjob(session_id: Any = None, task_id: Any = None) -> Callable[..., str] 
         return None
 
     def cronjob(**kwargs: Any) -> str:
-        return tool_dispatch.run(CRON_TOOL, kwargs, session_id=session_id, task_id=task_id, own_rules=False)
+        return tool_dispatch.run(CRON_TOOL, kwargs, session_id=session_id, task_id=task_id,
+                                 turn_id=turn_id, own_rules=False)
 
     return cronjob
 
@@ -292,10 +332,11 @@ class JobsUnavailable(Exception):
     """Hermes couldn't list its scheduled jobs."""
 
 
-def setup(args: Any, *, session_id: Any = None, task_id: Any = None,
+def setup(args: Any, *, session_id: Any = None, task_id: Any = None, turn_id: str | None = None,
           is_child: Callable[[Any], bool] = lambda _: False) -> str:
     try:
-        return _answer(**_setup(args if isinstance(args, dict) else {}, session_id, is_child, task_id=task_id))
+        return _answer(**_setup(args if isinstance(args, dict) else {}, session_id, is_child,
+                                task_id=task_id, turn_id=turn_id))
     except JobsUnavailable as error:
         return _answer(ok=False, error="unavailable",
                        note=f"The scheduled jobs couldn't be read ({error}), so nothing was changed. Tell the user.")
@@ -306,7 +347,7 @@ def setup(args: Any, *, session_id: Any = None, task_id: Any = None,
 
 
 def _setup(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], bool] = lambda _: False,
-           task_id: Any = None) -> dict[str, Any]:
+           task_id: Any = None, turn_id: str | None = None) -> dict[str, Any]:
     if _cron_job_of(session_id, task_id) is not None:
         return {"ok": False, "error": "in_a_run",
                 "note": f"A scheduled run can't set up call watches. In a call watch's run, report with {REPORT_TOOL}."}
@@ -327,7 +368,7 @@ def _setup(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], bool
         return {"ok": False, "error": "calls_off",
                 "note": ("Calls the user asks for are off in Conduit, so a call watch couldn't ring. Say so in your "
                          f"reply: they turn on Call when I ask in {SETTINGS_LINK}, then ask you again.")}
-    cronjob = _cronjob(session_id, task_id)
+    cronjob = _cronjob(session_id, task_id, turn_id)
     if cronjob is None:
         return {"ok": False, "error": "unavailable",
                 "note": "This Hermes can't schedule jobs, so it can't keep a call watch. Say so in your reply."}
