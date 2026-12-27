@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.19 (2026-12-27)
+
+### Fixes
+
+- A model picked under Edit Bot > Work to decide who hears about a finding now works on a ChatGPT plan, Anthropic or
+  Bedrock. Before, Test said it couldn't reach the model and nothing was passed between workstreams; only Automatic
+  and other providers worked.
+
 ## 0.350.18 (2026-12-27)
 
 ### Fixes
