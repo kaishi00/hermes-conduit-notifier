@@ -393,9 +393,12 @@ def test_a_private_chat_that_wasnt_deleted_stays_private(root, monkeypatch):
     try:
         guest = add_guest(loop.records, "dev-a", mode="private")
         loop.ledger.add_chat(ledger_module.Chat("chat_ann", "laifu", guest.id, "private", 1))
+        shared = ledger_module.Chat("chat_all", "laifu", guest.id, "shared", 1)
+        loop.ledger.add_chat(shared)
 
         handlers.revoke(root, guest.id, delete_chats=True, loop=loop)
 
+        assert loop.ledger.chat("chat_all") == shared  # who started it stays known, one failed deletion or not
         assert loop.ledger.chat("chat_ann").mode == "private"
         assert "chat_ann" in loop.ledger.private_chat_ids()
     finally:

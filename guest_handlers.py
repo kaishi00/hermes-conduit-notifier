@@ -1055,7 +1055,7 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     loop.ledger.forget_guest(guest_id, chats=delete_chats and not kept)
     if delete_chats and kept:
         for chat in loop.ledger.chats_of(guest_id):
-            if chat.id not in kept:
+            if chat.mode == "private" and chat.id not in kept:
                 loop.ledger.forget_chat(chat.id)
     # Again now their turns are over (one may have set another), and it must work before the record goes.
     loop.reminders.store.forget_guest(guest_id)
@@ -1119,8 +1119,10 @@ def owner_view(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger)
     of their chat lists (``private_sessions``), and who started each Shared
     chat a guest did (``shared_sessions``: ``{id, bot, guest, name}``, for the
     label in those lists). ``name`` is None once the guest's record is gone:
-    the chat is still a guest's, and nobody's name is kept for it. A chat in
-    neither list was started by the owner, or by nobody the ledger knows."""
+    the chat is still a guest's, and nobody's name is kept for it. One whose
+    bot is gone and its name another's now is left out, so it never labels the
+    new bot's chat. A chat in neither list was started by the owner, or by
+    nobody the ledger knows."""
     guests = records.all()
     names = {guest.id: guest.name for guest in guests}
     bots: dict = {}
@@ -1129,7 +1131,9 @@ def owner_view(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger)
         made = (chat.profile, chat.profile_identity)
         if made not in bots:
             bots[made] = records.bot_now(*made)
-        shared.append({"id": chat.id, "bot": bots[made], "guest": chat.started_by, "name": names.get(chat.started_by)})
+        if bots[made] is not None:
+            shared.append({"id": chat.id, "bot": bots[made], "guest": chat.started_by,
+                           "name": names.get(chat.started_by)})
     return {"guests": [guest_row(guest, ledger) for guest in guests],
             "private_sessions": sorted(ledger.private_chat_ids()), "shared_sessions": shared}
 

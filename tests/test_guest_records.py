@@ -414,6 +414,13 @@ def test_a_renamed_bot_goes_by_its_new_name_and_a_reused_name_is_not_it(tmp_path
     # Looking never marks a profile, and a chat from before markers keeps the name it had.
     assert not (root / "profiles" / "rei" / records_module.PROFILE_IDENTITY_FILE).exists()
     assert records.bot_now("rei", None) == "rei"
+    # Gone, its name another's now: no name is right. Put back from a backup, it's the same bot in a new folder.
+    marker = (root / "profiles" / "asuka" / records_module.PROFILE_IDENTITY_FILE).read_bytes()
+    (root / "profiles" / "asuka").rename(tmp_path / "gone")
+    assert records.bot_now("rei", made) is None
+    (root / "profiles" / "rei" / "sessions").mkdir()
+    (root / "profiles" / "rei" / records_module.PROFILE_IDENTITY_FILE).write_bytes(marker)
+    assert records.bot_now("rei", made) == "rei"
 
 
 def test_profile_identity_default_profile_and_corrupt_marker(tmp_path):

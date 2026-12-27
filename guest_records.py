@@ -77,14 +77,17 @@ def _profile_home(root: Path, profile: str) -> Path:
     return root if profile == "default" else root / "profiles" / profile
 
 
-def bot_marked(root: Path, profile: str, identity: str) -> bool:
+def bot_marked(root: Path, profile: str, identity: str, *, restored: bool = False) -> bool:
     """Whether ``profile`` is the one marked ``identity``. Only reads: unlike
-    ``profile_identity`` it never marks a profile that has no marker yet."""
+    ``profile_identity`` it never marks a profile that has no marker yet.
+    ``restored`` takes the marker alone: a folder put back from a backup has it,
+    with another inode."""
     try:
         home = _profile_home(root, profile)
-        return f"{home.stat().st_ino}:{(home / PROFILE_IDENTITY_FILE).read_text('ascii').strip()}" == identity
+        inode, marker = home.stat().st_ino, (home / PROFILE_IDENTITY_FILE).read_text("ascii").strip()
     except (OSError, ValueError):
         return False
+    return identity == f"{inode}:{marker}" or (restored and identity.partition(":")[2] == marker)
 
 
 def profile_identity(root: Path, profile: str) -> Optional[str]:
@@ -645,17 +648,18 @@ class GuestRecords:
                     return current
         return None
 
-    def bot_now(self, profile: str, identity: Optional[str]) -> str:
+    def bot_now(self, profile: str, identity: Optional[str]) -> Optional[str]:
         """The name a bot goes by now: a renamed profile keeps its marker. The
-        name it had when no profile carries it (a restored folder, an older
-        chat, a deleted bot)."""
+        name it had for a chat from before markers and for a restored folder.
+        None when it's gone: another profile may have its name."""
         if not identity or bot_marked(self.root, profile, identity):
             return profile
         try:
             names = sorted(self._profile_names())
         except GuestRecordError:
-            return profile
-        return next((name for name in names if name != profile and bot_marked(self.root, name, identity)), profile)
+            names = []
+        renamed = next((name for name in names if name != profile and bot_marked(self.root, name, identity)), None)
+        return renamed or (profile if bot_marked(self.root, profile, identity, restored=True) else None)
 
     def all(self) -> list[Guest]:
         state = self._read()
