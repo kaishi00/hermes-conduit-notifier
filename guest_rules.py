@@ -48,8 +48,11 @@ from typing import Any, Callable, Optional
 from . import chat_done_tool, guest_chats, guest_ledger, guest_records, room_rules, show_tool
 
 REMINDERS_TOOL = "conduit_reminders"
+PHONE_TOOL = "conduit_guest_phone"
 # Stage 2: cards in the reply and the reply's own marks. Stage 5: the guest's own reminders, which reach only them.
-GUEST_CONDUIT_TOOLS: frozenset[str] = frozenset({show_tool.TOOL_NAME, chat_done_tool.TOOL_NAME, REMINDERS_TOOL})
+# Stage 6: their own phone's calendar, reminders and location, which that phone answers for.
+GUEST_CONDUIT_TOOLS: frozenset[str] = frozenset({show_tool.TOOL_NAME, chat_done_tool.TOOL_NAME, REMINDERS_TOOL,
+                                                  PHONE_TOOL})
 # Hermes' tools that run things on the host: a guest's turn has them only with the owner's ``commands`` switch on.
 # A scheduled job runs later as the owner, with none of the guest's rules.
 # ``process`` and ``cronjob`` are an older Hermes' names for ``process_manage`` and ``cronjob_manage``.
@@ -66,6 +69,9 @@ COMMANDS_BLOCK = ("{tool} isn't available in this chat: running commands, code a
 REMINDERS_HINT = f" To remind them of something, use {REMINDERS_TOOL}."
 FILES_BLOCK = ("{tool} can't reach that folder in this chat: it holds the host's own settings and chats. "
                "Other files can be read and written as usual.")
+# The owner's, refused to a guest: the guest has their own.
+OWNERS_PHONE_TOOLS: frozenset[str] = frozenset({"conduit_calendar", "conduit_location"})
+PHONE_HINT = f" For the guest's own calendar, reminders or location, use {PHONE_TOOL}."
 # Every Conduit tool's name starts so; a name register didn't see is still taken for one.
 CONDUIT_PREFIX = "conduit_"
 
@@ -398,7 +404,7 @@ def tool_block(tool_name: Any, turn: Any, args: Any = None) -> Optional[str]:
         return message.format(tool=str(tool_name))  # a tool_call whose tools can't be read
     for name in names:
         if is_conduit_tool(name) and name not in GUEST_CONDUIT_TOOLS:
-            return message.format(tool=name)
+            return message.format(tool=name) + (PHONE_HINT if message is TOOL_BLOCK and name in OWNERS_PHONE_TOOLS else "")
     return None
 
 
