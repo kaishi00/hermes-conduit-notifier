@@ -645,6 +645,8 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
     delivery = replace(delivery, text=words)
     body = guest_protocol.reminder_body(delivery.id, delivery.profile, delivery.text, delivery.due, sent["told"] or None)
     for device in guest.devices:
+        if device.parent is not None:
+            continue  # a Watch: its iPhone is told, and one opened later would show it a second time
         if f"lane:{device.id}" in sent:
             continue
         peer = loop.lane.peer(device.id)

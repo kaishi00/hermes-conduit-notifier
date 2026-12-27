@@ -15,6 +15,28 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.351.0 (2026-12-27)
+
+### New and improved
+
+- A guest can use the bots you share with them from their Apple Watch, also away from their iPhone (a Conduit update is needed). They turn it on in Conduit on their iPhone, and it can do no more than their iPhone can.
+
+## 0.350.24 (2026-12-27)
+
+### Fixes
+
+- Do it on a Pulse card that a scheduled job added opens a new chat (or the
+  Bot Chat picked in Settings > Pulse). Before, it went to the job's own chat,
+  where Hermes refuses messages.
+
+## 0.350.23 (2026-12-27)
+
+### Fixes
+
+- A bot whose name is its profile's with capitals ("Homie" for homie) now
+  pairs under that name, not the computer's. Pair it again to rename one
+  that's already paired.
+
 ## 0.350.22 (2026-12-27)
 
 ### Fixes
