@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.350.15 (2026-12-27)
+
+### Fixes
+
+- Undo works after removing many artifacts with very long paths at once. Before, Hermes could refuse the Undo as too large.
+- When a file can't be edited because its name ends in a tab or a line break, the message says so. It named only a space.
+
 ## 0.350.14 (2026-12-27)
 
 ### Security
