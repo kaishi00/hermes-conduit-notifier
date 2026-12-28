@@ -46,12 +46,31 @@ def delivery_unconfirmed(store,w):
     # A busy Bot Chat leaves the line pending. A terminal 'refused' can also mean a submit timed out, and one
     # Hermes was stopped too long to send 'expired': say only that delivery wasn't confirmed. Never replay on
     # the strength of this presentation hint.
-    rows=store._read("SELECT outcome,created_at FROM outbox WHERE id GLOB ? AND ref=? AND kind='line' AND target=? LIMIT 2",
-                     (report_key(w)+'*',w.ref,w.coordinator))
-    if len(rows)!=1 or rows[0]['outcome'] not in ('refused','expired'):return False
-    # Its wait ran out since, and the bot was told so, or is about to be: it does have something to check.
-    return not store._read("SELECT 1 FROM outbox WHERE ref=? AND kind='line' AND target=? AND created_at>? "
-                           "AND outcome NOT IN ('refused','expired') LIMIT 1",(w.ref,w.coordinator,rows[0]['created_at']))
+    with store._db(write=False) as con:
+        _, last = report_delivery(con, w, hint=True)
+        return bool(last and last['outcome'] in _UNCONFIRMED)
+
+
+_UNCONFIRMED = ('refused', 'expired', 'unknown', 'permission_denied', 'owner_busy', 'not_sent')
+
+
+def report_delivery(con, w, *, hint=False):
+    """One exact report and its last owner attempt. A later failed notice keeps
+    the presentation hint, but ANY later notice retires the owner action."""
+    rows = con.execute("SELECT rowid,id,outcome,created_at FROM outbox WHERE id GLOB ? AND ref=? "
+                       "AND kind='line' AND target=? LIMIT 2", (report_key(w)+'*', w.ref, w.coordinator)).fetchall()
+    if len(rows) != 1:
+        return None, None
+    line = rows[0]
+    later = con.execute("SELECT outcome FROM outbox WHERE ref=? AND kind='line' AND target=? "
+                        "AND (created_at>? OR rowid>?)", (w.ref, w.coordinator, line['created_at'], line['rowid']))
+    if any(not hint or row['outcome'] not in _UNCONFIRMED for row in later):
+        return None, None
+    if line['outcome'] != 'permission_denied':
+        return line, line
+    attempt = con.execute("SELECT id,outcome FROM outbox WHERE id GLOB ? AND ref=? AND kind='wake' AND target=? "
+                          "ORDER BY rowid DESC LIMIT 1", (line['id']+'-*', w.ref, w.coordinator)).fetchone()
+    return line, attempt or line
 
 
 def close(store,w):

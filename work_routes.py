@@ -109,6 +109,7 @@ def digest(store,sid,history,told):
         phase=rt.state(store,w.ref) or w.status
         if w.status in ('needs_you','ready','failed','interrupted') or w.pinned_at or w.left_alone_at or w.active:
             row=f'{w.ref} {phase}: {w.title}' + (' · pinned' if w.pinned_at else '')+(' · leave alone' if w.left_alone_at else '')
+            row += t._review_hint(store, w)
             if w.kind=='workstream':row+=''.join(f' · asked the user in its chat, who answers there: {t._cut(text,160)}' for text in work_questions.asked(store,w))
             if row not in recent:parts.append(row)
     for p in store.proposals_open():

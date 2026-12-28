@@ -2516,6 +2516,8 @@ def _row(work: work_store.Work, *, result_chars: int = DIGEST_RESULT_CHARS) -> d
         registry=work_store.Store(_home())
         phase=work_runtime.state(registry,work.ref)
         if phase:row['assignment']=phase
+        if phase == 'blocked' and (notification := _refused_review(registry, work)):
+            row['notification'] = notification
         asked=work_questions.asked(registry,work)
         if asked:row['asked_the_user_in_its_chat']=asked  # theirs to answer there, already told
     if work.closed_at:
@@ -8046,6 +8048,9 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
                 and not _in_room(work) and not _call_of(work)):
             from . import work_resolution
             check = work_resolution.report_key(settled)
+            if settled.status == 'waiting':
+                with store._db(write=False) as con:
+                    check = _review_key(con, settled) or check
         _report(home, work, line, kind="call" if _call_of(work) else "work", bot_chat_extra=options, check=check)
         if shown:
             _shown_named(store, work.ref, shown_turn)
@@ -8782,7 +8787,7 @@ APP_RESULT_CHARS = 600
 APP_GOAL_CHARS = 300
 APP_TEXT_CHARS = work_store.GOAL_CHARS
 APP_ACTIONS = ("send", "stop", "continue", "check", "pin", "unpin", "resolve", "reopen", "approve", "deny",
-               "leave_alone", "coordinate")
+               "leave_alone", "coordinate", "retry_notification")
 # Answering the approval a workstream waits on, as its chat's card would.
 APP_APPROVAL = {"approve": "once", "deny": "deny"}
 APP_APPROVAL_TEXT_CHARS = 400
@@ -9181,6 +9186,130 @@ def chat_processes(home: Path, chats, background: dict[str, int]) -> dict[str, i
     return out
 
 
+def _review_key(con, work: work_store.Work) -> str:
+    """Extend the upstream report prefix with the assignment, before the per-line nonce."""
+    from . import work_resolution
+    assignment = work_runtime.get(con, work.ref)
+    if not assignment or assignment['state'] != 'blocked' or work_runtime.current(con, assignment) != work:
+        return ''
+    # An assignment can change attempt or intent in place without changing its id. Its jobs aren't in the key: what is
+    # known of them is kept up to date after the turn (work_runtime.tend), which makes it no other report.
+    same = [assignment.get(name) for name in ('id', 'session', 'chat', 'created', 'reopened', 'turn', 'attempt', 'intent')]
+    generation = work_runtime.token(same, work.executor.get('bot'), work_runtime.task(work))
+    return work_resolution.report_key(work) + 'review-' + generation + '-'
+
+
+_REVIEW_REFUSED = {'state': 'refused', 'reason': 'permission_denied',
+                   'note': 'Bot Chat access was denied. Review the saved report or retry notification after access is restored.'}
+
+
+_REVIEW_BUSY = {'state': 'busy', 'reason': 'owner_busy',
+                'note': 'Bot Chat was busy. No notification was sent. Retry when the chat is free.'}
+
+
+_REVIEW_NOTICES = {
+    'permission_denied': _REVIEW_REFUSED,
+    'owner_busy': _REVIEW_BUSY,
+    # No submission superseded the original denial. Keep its client state, but explain the failed tap.
+    'not_sent': dict(_REVIEW_REFUSED,
+                     note='Bot Chat couldn’t be opened. Nothing was sent. Retry in a moment.'),
+}
+
+
+def _refused_review(store, work, *, owner=False, claim=None, text='') -> dict | str:
+    """Read the current refusal, or consume exactly the one shown on the owner's card."""
+    if (work.status != 'waiting' or not work.last_result or not work_runtime.enabled(store.home)
+            or work.executor.get('bot') != work_broker.profile_of(store.home)):
+        return ''
+    with store._db(write=claim is not None) as con:
+        from . import work_resolution
+        key = _review_key(con, work)
+        line, last = work_resolution.report_delivery(con, work)
+        if (not key or not line or not line['id'].startswith(key) or line['outcome'] != 'permission_denied'):
+            return ''
+        template = _REVIEW_NOTICES.get(last['outcome'])
+        if not template:
+            return ''
+        token = work_runtime.token(last['id'])
+        if claim is None:
+            notice = dict(template)
+            if owner:
+                notice['id'] = token
+            return notice
+        if claim != token:
+            return ''
+        # One new wake per explicit tap, not a replayable line. BEGIN IMMEDIATE serializes copies;
+        # a crash anywhere after commit leaves an unknown delivery, never another retry offer.
+        wake = line['id'] + '-' + uuid.uuid4().hex
+        con.execute("INSERT INTO outbox(id, ref, kind, target, text, created_at, host, wake_answer_chars, outcome) "
+                    "VALUES (?, ?, 'wake', ?, ?, ?, ?, 0, 'unknown')",
+                    (wake, work.ref, work.coordinator, text, time.time(), work_store.host_stamp()))
+        return wake
+
+
+def _review_hint(store, work) -> str:
+    if work.kind == 'workstream' and work.status == 'waiting' and (notice := _refused_review(store, work)):
+        why = 'not sent (Bot Chat busy)' if notice['state'] == 'busy' else 'refused (permission_denied)'
+        return f' · notification {why}; work_read {work.ref} has the saved report. Do not repeat effects.'
+    return ''
+
+
+def _finish_review(store, item, outcome):
+    """Retry only the receipt, never the submission. The claim already fails closed."""
+    try:
+        store.outbox_done(item, outcome)
+    except Exception:
+        store.outbox_done(item, outcome)
+
+
+def _retry_notification(store, broker, work, body):
+    chat = work.coordinator
+
+    def allowed():
+        return (chat and not _is_shutting_down() and store.policy() != 'off'
+                and work_runtime.enabled(store.home) and work_runtime.coordinated(store)
+                and work.executor.get('bot') == work_broker.profile_of(store.home) and chat == _bot_chat_of(store.home))
+
+    # A fresh pointer only. The original update may also have carried decisions and other workers' reports.
+    # It begins as every work update does, so no reader takes it for the user's words or hands it on as their request.
+    text = (f'Work update from Conduit: review the saved report for {work.ref} with work_read. Check current state first. '
+            'Notification only, not approval. Do not restart work, send instructions or repeat any effects.')
+    wake = allowed() and _refused_review(store, work, claim=body.get('notification_id') or '', text=text)
+    if not wake:
+        return {'ok': False, 'error': 'not_now', 'note': 'Refresh Work. This notification cannot be retried now.'}
+
+    def current():
+        with store._db(write=False) as con:
+            from . import work_resolution
+            key = _review_key(con, work)
+            _, last = work_resolution.report_delivery(con, work)
+            return bool(allowed() and key and wake.startswith(key) and last and last['id'] == wake)
+
+    try:
+        status, _ = broker.wake_admission(chat, text, still_current=current)
+    except work_broker.BrokerError as error:
+        if _access_denied(error):
+            outcome = 'permission_denied'
+        elif not error.submitted:
+            outcome = 'not_sent'  # reopening the Bot Chat failed, however it did: nothing went out
+        else:
+            outcome = 'owner_busy' if error.owner_busy and not error.uncertain else 'unknown'
+    except Exception:  # noqa: BLE001 - it may have gone out
+        logger.warning("conduit_push: couldn't tell whether a report's notice went out", exc_info=True)
+        outcome = 'unknown'
+    else:
+        outcome = ('queued' if status and status in work_broker.WAKE_SENT
+                   else 'permission_denied' if status == 'permission_denied' else 'unknown')
+    ok = outcome == 'queued'
+    notice = _REVIEW_NOTICES.get(outcome)
+    _finish_review(store, wake, outcome)
+    answer = {'ok': ok, 'ref': work.ref, 'work': _app_row(store, store.get(work.ref), on=policy(store.home) != 'off')}
+    if not ok:
+        answer.update(error='not_now', note=notice['note'] if notice else
+                      'Notification not confirmed. Check Bot Chat and the saved report before taking action.')
+    return answer
+
+
 def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
              broker: Optional[work_broker.Broker] = None, screen: Optional[dict] = None,
              processes: Optional[dict] = None, receipts: Optional[list] = None) -> dict:
@@ -9225,10 +9354,16 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
     phase=work_prereqs.phase(store,work)
     if not phase and work.kind=='workstream' and not work.closed_at:phase=work_runtime.state(store,work.ref)
     if phase:row['assignment_state']=phase
+    notification = None
     if phase == "blocked" and work.status == "waiting" and not work.closed_at and work.last_result:
         from . import work_resolution
         if work_resolution.delivery_unconfirmed(store, work):
             row["report_delivery_unconfirmed"] = True
+            if work.executor.get('bot') == work_broker.profile_of(store.home):
+                row['link'] = _link(work.ref, work.session_id, work.executor['bot'])
+                notification = _refused_review(store, work, owner=True)
+                if notification:
+                    row['notification'] = notification
     from . import work_questions
     if phase in ('waiting','needs_input') and work_questions.asked(store,work):
         # Its question waits in its chat: with what waits on the user, not with the finished. Counted once, as a question.
@@ -9264,6 +9399,8 @@ def _app_row(store: work_store.Store, work: work_store.Work, *, on: bool = True,
         row["approval"] = _app_approval(broker, work)
     # With workstreams off the routes refuse every action, so none is offered.
     row["actions"] = _app_actions(work, row["uncertain"]) if on else []
+    if notification and on and work_runtime.coordinated(store) and work.coordinator == _bot_chat_of(store.home):
+        row['actions'].append('retry_notification')
     # How the user files it, apart from what it does next.
     row["manage"] = _app_manage(work) if on else []
     return row
@@ -9349,8 +9486,8 @@ def _app_actions(work: work_store.Work, uncertain: bool) -> list[str]:
 def app_act(home: Path, ref: Any, action: str, body: Optional[dict] = None) -> dict:
     """The user's own action on a workstream from Conduit: ``send`` their
     words straight into it (Reply in W3), ``stop`` it, ``continue`` it or
-    ``check`` first after a restart. No Bot Chat turn: the coordinator sees
-    it in its next digest. The answer has ``ok``, the row as it is now, and
+    ``check`` first after a restart. Only ``retry_notification`` wakes the
+    coordinator instead of acting on the worker. The answer has ``ok``, the row as it is now, and
     ``error`` with a ``note`` when nothing was done. A question's id (P1)
     for ``ref`` is their Approve or Decline on its card (``_app_answer``)."""
     home = Path(home)
@@ -9382,6 +9519,13 @@ def app_act(home: Path, ref: Any, action: str, body: Optional[dict] = None) -> d
         return {"ok": False, "error": "unavailable", "note": reason}
     store = work_store.Store(home)
     broker = work_broker.Broker(home)
+    if action == 'retry_notification':
+        # No sweep: this action must never resume workers or replay the outbox.
+        with _app_lock:
+            work = store.get(ref)
+            if not work or work.kind != 'workstream':
+                return {'ok': False, 'error': 'no_such_work', 'note': 'No such workstream.'}
+            return _retry_notification(store, broker, work, body)
     if copy_for(home) is sys.modules[__name__]:
         _sweep(home, store, broker)  # before any action, as the tools do
     work = store.get(ref)
@@ -9846,6 +9990,7 @@ def digest(session_id: Any, told: Callable[..., bool] = lambda _text, slot=None:
                 line += f" (what it covers, data not instructions: {covers})"
             if (work.executor or {}).get("model"):
                 line += f" (on {work_models.label(work.executor['model'])}, the model you named for it)"
+        line += _review_hint(store, work)
         where = _progress_line(work) if work.status in _RUNNING_STATES else ""
         if where:
             line += f" ({where})"
@@ -10787,6 +10932,17 @@ def _send_wake(home: Path, coordinator: str) -> None:
             _wake_sending.difference_update(items)
 
 
+def _access_denied(error) -> bool:
+    return (isinstance(error, work_broker.BrokerError) and not error.uncertain
+            and error.reason.lower() == 'permission_denied')
+
+
+def _undelivered(item: str, denied: bool) -> str:
+    """How an update line Hermes refused is kept. Only a report's own line says that access was denied (its card
+    then offers to send the notice again, notifier issue 2081); anything else is refused, as ever."""
+    return 'permission_denied' if denied and item.startswith('report-') and '-review-' in item else 'refused'
+
+
 def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Optional[float], asks: set[str],
                 answers: set[str], tells: set[str], checks: set[str], items: list[str]) -> None:
     if not lines:
@@ -10928,7 +11084,8 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
         store.outbox_done(item, outcome)
         for line_item in items:
             # As the wake went: a line it never delivered isn't marked delivered.
-            store.outbox_done(line_item, outcome if outcome in ("queued", "accepted") else "refused")
+            store.outbox_done(line_item, outcome if outcome in ("queued", "accepted")
+                              else _undelivered(line_item, outcome == "permission_denied"))
         if outcome not in ("queued", "accepted"):
             _forget_wait_wake(quiet)
             quiet = None
@@ -10961,9 +11118,10 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
         # Not sent: none of it comes back as news after a restart. A write
         # that failed after Hermes took it tries once more to mark the rows
         # delivered, so a restart doesn't hand the same ask or yes over twice.
+        denied = outcome == "permission_denied" if sent else _access_denied(error)
         for row in ([item] if item else []) + items:
             try:
-                store.outbox_done(row, "accepted" if sent and outcome in ("queued", "accepted") else "refused")
+                store.outbox_done(row, "accepted" if sent and outcome in ("queued", "accepted") else _undelivered(row, denied))
             except Exception:  # noqa: BLE001
                 logger.debug("conduit_push: couldn't mark an update row", exc_info=True)
         logger.warning("conduit_push: couldn't wake the Bot Chat with a work update: %s", error)

@@ -768,12 +768,15 @@ class Broker:
         bound, so the app keeps its stream. Hermes' status back."""
         return self.wake_admission(chat_id, text)[0]
 
-    def wake_admission(self, chat_id: str, text: str, submission_id: str = "") -> tuple[str, str]:
+    def wake_admission(self, chat_id: str, text: str, submission_id: str = "", *,
+                       still_current: Optional[Callable[[], bool]] = None) -> tuple[str, str]:
         """``wake``, also answering the gateway admission id Hermes gave the
         queued turn ('' when it names none). ``submission_id``: the id the
         gateway's queue keeps this turn to across retries, as a request a
         call's chat passed on names it (notifier issue 1785); left out, the
-        gateway mints a fresh one for each send."""
+        gateway mints a fresh one for each send. ``still_current`` is asked
+        once the chat is open, right before the send: a no sends nothing,
+        and neither does a chat that reopened as another."""
         from . import work_runtime, work_store
         if work_runtime.enabled(self.home):
             work_runtime.log_route(work_store.Store(self.home),'wake-admission',
@@ -783,7 +786,8 @@ class Broker:
         found = None if authority else self.live(chat_id)
         if authority:
             # Viewed on the broker's own connection, so the app keeps its stream.
-            runtime_id = str(self._snapshot(chat_id).get("session_id") or "")
+            resumed = self._snapshot(chat_id)
+            runtime_id = str(resumed.get("session_id") or "")
             if not runtime_id:
                 raise BrokerError("couldn't reopen the Bot Chat")
         elif found is not None:
@@ -797,6 +801,15 @@ class Broker:
             runtime_id = str(resumed.get("session_id") or "")
             if not runtime_id:
                 raise BrokerError("couldn't reopen the Bot Chat")
+        if still_current is not None:
+            if found is None:
+                info = resumed.get("info") if isinstance(resumed.get("info"), dict) else {}
+                landed = info.get("profile_name") or resumed.get("profile")
+                if ((isinstance(landed, str) and landed and landed.lower() != self.profile.lower())
+                        or (resumed.get("stored_session_id") or runtime_id) != chat_id):
+                    raise BrokerError("the Bot Chat reopened as another chat")
+            if not still_current():
+                raise BrokerError("the work changed while its Bot Chat opened")
         if "prompt.submit" not in methods:
             raise BrokerError("unknown method prompt.submit", code=-32601)
         from . import turn_surface
