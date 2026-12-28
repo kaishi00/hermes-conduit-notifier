@@ -362,7 +362,8 @@ def test_the_file_route_answers_the_row_or_null(tmp_path, monkeypatch):
         raise TimeoutError
 
     monkeypatch.setattr(index, "find_file", slow)
-    assert ask(str(plan)).status_code == 504
+    late = ask(str(plan))
+    assert late.status_code == 504 and late.json()["detail"].startswith("Finding that file")
 
 
 def test_a_profile_without_a_store_has_no_artifacts(tmp_path, monkeypatch):

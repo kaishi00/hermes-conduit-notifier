@@ -230,8 +230,9 @@ def find_artifact_file(path: str, profile: Optional[str] = None) -> Optional[Dic
         conn.close()
 
 
-async def _read_artifacts(limiter: Any, profile: Optional[str], read: Callable[[], Any]) -> Any:
-    """``read`` in the profile's scope on the artifacts readers, its failures as HTTP statuses."""
+async def _read_artifacts(limiter: Any, profile: Optional[str], read: Callable[[], Any],
+                          route: str = "list", doing: str = "Listing artifacts") -> Any:
+    """``read`` in the profile's scope on the artifacts readers, its failures as HTTP statuses that name it."""
     # The slot is freed exactly once: by the read when it ran, else by this
     # request (a read it gave up on before it started never runs).
     state = {"started": False, "abandoned": False}
@@ -265,7 +266,7 @@ async def _read_artifacts(limiter: Any, profile: Optional[str], read: Callable[[
         raise
     except (asyncio.TimeoutError, TimeoutError):
         logger.warning("Conduit artifacts read timed out")
-        raise HTTPException(status_code=504, detail="Listing artifacts took too long; try again",
+        raise HTTPException(status_code=504, detail=f"{doing} took too long; try again",
                             headers={"Cache-Control": "no-store"})
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
@@ -274,7 +275,7 @@ async def _read_artifacts(limiter: Any, profile: Optional[str], read: Callable[[
         raise HTTPException(status_code=503, detail="Hermes' session store is busy; try again shortly",
                             headers={"Cache-Control": "no-store"})
     except Exception as exc:
-        raise core._unexpected("list", exc, feature="Artifacts")
+        raise core._unexpected(route, exc, feature="Artifacts")
 
 
 @router.get("/artifacts")
@@ -291,8 +292,9 @@ async def get_artifacts(response: Response, profile: Optional[str] = None, befor
 @router.get("/artifacts/file")
 async def get_artifact_file(response: Response, path: str, profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
-    return {"ok": True, "file": await _read_artifacts(_artifact_file_limiter, profile,
-                                                      lambda: find_artifact_file(path, profile))}
+    return {"ok": True, "file": await _read_artifacts(
+        _artifact_file_limiter, profile, lambda: find_artifact_file(path, profile),
+        "file lookup", "Finding that file")}
 
 
 # /artifacts/pins: the artifacts the user saved (artifact_pins.py in the
