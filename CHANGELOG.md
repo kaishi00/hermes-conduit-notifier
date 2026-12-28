@@ -15,6 +15,174 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.357.4 (2026-12-28)
+
+### Fixes
+
+- When Hermes stayed off for more than six hours just after one bot closed another bot's request, the bot that asked was
+  never told. It's now told when Hermes is back.
+
+## 0.357.3 (2026-12-28)
+
+### Fixes
+
+- When Hermes stopped just as one bot answered another, the request could show as done while the work waiting on it never
+  got the answer. The answer now arrives after the restart, once. The same goes for a request that was closed or refused.
+
+## 0.357.2 (2026-12-28)
+
+### Fixes
+
+- A voice message sent just as a reply finishes is no longer lost: it goes into the reply if that
+  still can take it, and starts the next turn if not. What bots pass on to running work and what you
+  add to a job from the Watch no longer stop there either.
+
+## 0.357.1 (2026-12-28)
+
+### Fixes
+
+- A bot that asked another for work never heard it had gone quiet while the
+  other bot's work couldn't be read. It's now woken after four hours.
+
+## 0.357.0 (2026-12-28)
+
+### New and improved
+
+- A Live Page can open a file: tap a document it lists and Conduit opens it, ready to save. Only files already in that profile's Artifacts open, and the page never sees what's in them.
+
+## 0.356.2 (2026-12-28)
+
+### Fixes
+
+- Work a bot asked another bot for could stop there, and the bot that asked
+  waited for good, until you asked about it. Now, after half an hour with nothing working on it (four hours when that can't be
+  told, as for a bot on your other Hermes), it's woken to find out where the
+  work stands, without sending the work again. If that changes nothing, you
+  get one notification.
+- An answer from another bot was lost when Hermes stopped just before it
+  reached the bot that asked. It's now brought over.
+
+## 0.356.1 (2026-12-28)
+
+### Fixes
+
+- Asking again for a call at a time that just rang could ring your phone twice.
+- Turning a paused call watch into a call at a time could start it again without
+  saying so, if Hermes couldn't pause it.
+- A call at a time given with seconds is set to the minute, the time it's said
+  back as.
+- A call in a few hours, asked for just before the clocks change, is said at the
+  time your clock will show.
+
+## 0.356.0 (2026-12-28)
+
+### New and improved
+
+- Conduit's app icon badge can count only what's urgent: chats waiting on
+  you, and what Pulse brought up that's urgent, due today or overdue. Pick
+  Urgent and due only under the Badge setting, once your Conduit app has it.
+
+## 0.355.0 (2026-12-28)
+
+### New and improved
+
+- Ask your bot to call you at a time ("call me at 16:54", "call me in 20
+  minutes") and it rings usually within two minutes of it, on your phone's
+  clock. Before, it rang at the watch's next check, up to 10 minutes late.
+
+## 0.354.1 (2026-12-28)
+
+### Fixes
+
+- In a Local Live call on a speech server that reads replies aloud (or with
+  Hermes answers on), a cough or background noise no longer ends the reply. It
+  pauses, and goes on from the sentence you were hearing unless you said
+  something.
+
+## 0.354.0 (2026-12-28)
+
+### New and improved
+
+- A guest can let a bot you share read their own iPhone or iPad calendar, Apple
+  Reminders and location, to answer what they ask it. Everything is off until the
+  guest turns it on for that bot, it only reads, and it needs a Conduit update on
+  their device.
+
+## 0.353.3 (2026-12-28)
+
+### Fixes
+
+- A call watch's allowed hours follow your phone's time zone instead of your
+  Hermes host's, so a watch still calls at the right hours when you travel.
+  Watches that wait for a time are told your phone's time too.
+- New call watches and place rules on Hermes 1.x get the tools their runs need.
+  Before, a run could have no way to check or to call, so it stayed quiet. If a
+  watch or rule never called, ask your bot to set it again.
+- Setting up a call watch or place rule no longer fails on a host whose guard
+  plugin refuses tool calls that belong to no turn.
+- Removing a guest's Apple Watch, or setting up a new one, no longer stops a reply that's running on their iPhone.
+- A guest's Apple Watch switch request that arrived twice could end the Watch they had just let in.
+- Starting the same task twice in Chinese, Japanese, Russian or another script that isn't Latin made two workstreams. The bot is now pointed to the first one, as in English.
+
+## 0.353.2 (2026-12-28)
+
+### Fixes
+
+- A Pulse reminder with a time of its own ("@pulse remind me in 2 minutes")
+  comes at that time. It could come up to five minutes late, or later while
+  Pulse was still reading chats.
+
+## 0.353.1 (2026-12-27)
+
+### Fixes
+
+- A bot that handed out the same task twice at the same moment no longer runs it in two workstreams: the second
+  start is told which workstream already has it.
+
+## 0.353.0 (2026-12-27)
+
+### New and improved
+
+- A guest's Apple Watch can take a Live call with a bot shared with them, once Conduit's Watch app offers it: your Hermes carries the sound through the push relay. It uses the same switch, checks and OpenAI key as guests' Live calls on their phone, needs the Watch sound helper you already set up for your own Watch calls, and carries one guest's Watch call at a time so yours still has room.
+
+## 0.352.0 (2026-12-27)
+
+### Fixes
+
+- Removing a guest along with their Private chats no longer forgets that a guest
+  started their Shared ones, which stay in Hermes.
+
+### New and improved
+
+- Your own chat lists can say which guest started a Shared chat, once the
+  Conduit app is updated too. Private chats are never named.
+
+## 0.351.3 (2026-12-27)
+
+### Fixes
+
+- Folder search on an SSH machine no longer loses what it found when one
+  file there doesn't answer: that name is left out, and the search says it is
+  cut.
+- Recently Changed on an SSH machine keeps the files it had read when one of
+  them doesn't answer.
+- Hundreds of links to keys or passwords no longer end a search by name on an
+  SSH machine early.
+
+## 0.351.2 (2026-12-27)
+
+### Fixes
+
+- Tapping an approval's notification opens the chat that asked, on its approval, instead of an empty chat that
+  says it couldn't be restored. A call about an approval and its row in Needs you open that chat too.
+
+## 0.351.1 (2026-12-27)
+
+### Fixes
+
+- A message sent to a workstream while it runs a command no longer leaves its finished work marked blocked with no result
+  card.
+
 ## 0.351.0 (2026-12-27)
 
 ### New and improved

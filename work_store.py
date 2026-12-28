@@ -166,7 +166,11 @@ def _model_kept(value: Any) -> bool:
     """A kept Workstream Model: a model, or a reasoning level on the Bot Chat's."""
     return isinstance(value, dict) and (_filled(value.get("model")) or _filled(value.get("reasoning_effort")))
 
+# When the bot an ask went to last said where it stands, by the ask's id.
+HEARD = "ask-heard:"
 KINDS = ("workstream", "ask_out", "ask_in")
+# An outbox row's kind: the ask ``ref`` was answered, and its answer (the row's last_result) isn't on its way yet.
+ANSWER_DUE = "answer_due"
 # "needs_you": waiting on an approval or a question from the user;
 # "waiting": an ask_out whose answer hasn't come; "ready": finished with
 # something for the user to look at (a draft, a diff); "interrupted": a
@@ -401,6 +405,14 @@ def _room(con: sqlite3.Connection, limit: int, ref: str = "", *, back: bool = Fa
     if con.execute(f"SELECT COUNT(*) FROM work WHERE {held} AND ref != ?", (ref,)).fetchone()[0] < limit:
         return True
     return bool(ref and not nudge and con.execute(f"SELECT 1 FROM work WHERE ref = ? AND {_HOLDS}", (ref,)).fetchone())
+
+
+class StartedMeanwhile(Exception):
+    """Another workstream was started since the caller looked for work like its own. ``upto``: ``started_upto`` now."""
+
+    def __init__(self, upto: int) -> None:
+        super().__init__(f"workstreams were started up to {upto}")
+        self.upto = upto
 
 
 @dataclass
@@ -957,17 +969,24 @@ class Store:
 
     # Work
 
+    def started_upto(self) -> int:
+        """The number the next workstream gets. Read before looking for work like a new one, for ``add``'s ``looked_upto``."""
+        return int(self.get_meta("next_W", "1"))
+
     def add(self, kind: str, *, title: str, goal: str = "", coordinator: str = "", requested_by: Optional[dict] = None,
             executor: Optional[dict] = None, reply_to: Optional[dict] = None, ask_id: str = "", cwd: str = "",
             repo: str = "", status: str = "starting", running_limit: Optional[int] = None,
-            session_id: str = "", ask_guard: Optional[tuple] = None) -> Optional[Work]:
+            session_id: str = "", ask_guard: Optional[tuple] = None, looked_upto: Optional[int] = None) -> Optional[Work]:
         """A new row under the next ref of its kind, with a fresh idempotency
         key for the session it will start (Hermes answers a repeated create
         under it with the same session; a new start is a new row and key).
         With ``running_limit``, None instead when that many
         workstreams are running already, counted in the same transaction.
         With ``session_id``, the row has it from the start, and a row that
-        already has it answers instead (one row per session)."""
+        already has it answers instead (one row per session).
+        With ``looked_upto``, StartedMeanwhile instead when another
+        workstream was started since: the caller looks again, so the same
+        task handed out twice at once can't start twice (issue 1879)."""
         if kind not in KINDS:
             raise ValueError(f"unknown kind {kind}")
         if status not in STATUSES:
@@ -1002,12 +1021,15 @@ class Store:
                                    (session_id,)).fetchone()
                 if kept is not None:
                     return _work(kept)
-            if running_limit is not None:
-                if not _room(con, running_limit):
-                    return None
             counter = f"next_{letter}"
             row = con.execute("SELECT value FROM meta WHERE key = ?", (counter,)).fetchone()
             number = int(row["value"]) if row else 1
+            # Ahead of the limit: a second copy hears of the first, not that the bot is full.
+            if looked_upto is not None and number != looked_upto:
+                raise StartedMeanwhile(number)
+            if running_limit is not None:
+                if not _room(con, running_limit):
+                    return None
             con.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
                         (counter, str(number + 1), str(number + 1)))
             work = Work(ref=f"{letter}{number}", kind=kind, status=status, title=_clip(title, TITLE_CHARS),
@@ -1161,7 +1183,12 @@ class Store:
                 return False
             con.execute("INSERT OR REPLACE INTO routine_heartbeats (ask_id, peer, receipt, received_at) "
                         "VALUES (?, ?, ?, ?)", (ask_id, peer, uuid.uuid4().hex[:16], time.time()))
+            con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (HEARD + ask_id, str(time.time())))
         return True
+
+    def ask_heard(self, ask_id: str) -> None:
+        """The bot asked said where the ask stands. Kept apart from the heartbeat, which goes once it's read."""
+        self.set_meta(HEARD + ask_id, str(time.time()))
 
     def routine_pending(self) -> list[dict]:
         return self._read("SELECT p.*, w.ref FROM routine_heartbeats p JOIN work w ON w.ask_id = p.ask_id "
@@ -1240,10 +1267,14 @@ class Store:
                                   (time.time(), ref)).rowcount
         return bool(changed)
 
-    def update(self, ref: str, *, only_if: Optional[tuple[str, ...]] = None, **fields: Any) -> Optional[Work]:
+    def update(self, ref: str, *, only_if: Optional[tuple[str, ...]] = None,
+               outbox: Optional[tuple[str, str, str, str]] = None, **fields: Any) -> Optional[Work]:
         """Sets fields on a row and stamps it changed (unless only ``seen_at``
         or ``progress`` moves). Unknown fields raise. With ``only_if``, only while the row's
         status is one of those (a turn's end may have settled it meanwhile).
+        ``outbox`` (id, kind, target, text) is what someone has to hear of
+        the change: kept in the same write, so no restart falls between the
+        two (notifier issue 2107). A bot's line names no row, as its others do.
         The row as written, or None when nothing was (no row, or not in
         those states)."""
         allowed = {"session_id", "status", "last_result", "error", "title", "goal", "cwd", "repo", "seen_at",
@@ -1272,6 +1303,10 @@ class Store:
                 args.extend(only_if)
             changed = con.execute(f"UPDATE work SET {', '.join(f'{key} = ?' for key in values)} WHERE {where}",
                                   (*values.values(), *args)).rowcount
+            if changed and outbox is not None:
+                item, kind, target, text = outbox
+                con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, host) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (item, ref if kind == ANSWER_DUE else "", kind, target, text, time.time(), host_stamp()))
             row = con.execute("SELECT * FROM work WHERE ref = ?", (ref,)).fetchone() if changed else None
         return _work(row) if row else None
 
@@ -1380,13 +1415,18 @@ class Store:
     # The outbox
 
     def outbox_add(self, ref: str, kind: str, target: str, text: str, own: bool = False, *, item: str = "",
-                   wake_answer_chars: Optional[int] = None) -> str:
+                   wake_answer_chars: Optional[int] = None, due: str = "") -> str:
         """Written before Hermes is asked, so a send a restart cut off can be
         found and checked against the target's transcript. ``own``: sent
         from a turn the Bot Chat started itself. Its ``host`` is the process
-        writing it, which settles it while it runs (notifier#744)."""
+        writing it, which settles it while it runs (notifier#744). ``due``:
+        the ANSWER_DUE row this delivers, settled in the same write; "" (and
+        nothing written) when someone else delivered it."""
         item = item or f"out-{uuid.uuid4().hex[:16]}"
         with self._db() as con:
+            if due and not con.execute("UPDATE outbox SET outcome = 'handed' WHERE id = ? AND kind = ? AND outcome = ''",
+                                       (due, ANSWER_DUE)).rowcount:
+                return ""
             con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, own, host, wake_answer_chars) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (item, ref, kind, target, text, time.time(), 1 if own else 0, host_stamp(), wake_answer_chars))
@@ -2017,6 +2057,16 @@ class Store:
         with self._db() as con:
             con.execute("UPDATE outbox SET accepted_at = ?, outcome = ? WHERE id = ?",
                         (time.time() if outcome in ("accepted", "queued") else 0.0, outcome, item))
+
+    def answer_refused(self, item: str, ask_ref: str) -> str:
+        """An answer its workstream couldn't take, due again in the same write, for the Bot Chat now (its target).
+        The new ANSWER_DUE row."""
+        due = f"due-{uuid.uuid4().hex[:16]}"
+        with self._db() as con:
+            con.execute("UPDATE outbox SET accepted_at = 0, outcome = 'refused' WHERE id = ?", (item,))
+            con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, host) VALUES (?, ?, ?, 'chat', '', ?, ?)",
+                        (due, ask_ref, ANSWER_DUE, time.time(), host_stamp()))
+        return due
 
     def outbox_drop(self, item: str) -> None:
         """Forgets a row that never went out and is tried again as a new one

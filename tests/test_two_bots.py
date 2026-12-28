@@ -683,3 +683,261 @@ def test_a_look_called_off_while_it_runs_arms_no_other(home,monkeypatch):
     monkeypatch.setattr(stall,'check',lambda home:looks.pop(0)())
     stall.watch(home,1);armed[-1].run();assert len(armed)==2  # it looks again
     armed[-1].run();assert len(armed)==2 and not stall._timers  # called off meanwhile
+
+
+def asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida):
+    """Furina's request, given to Nahida's workstream, which stops without a report anyone passes on."""
+    given(runtime,on,hermes,bots,monkeypatch,nahida)
+    with monkeypatch.context() as m:
+        as_bot(m,bots,'nahida');send(hermes,'A1');work.turn_started(LANE);finish(runtime,'Hm.')
+
+
+def mine(wakes):return [t for s,t in wakes if s==BOT_CHAT and "hasn't answered your ask" in t]
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    start=time.time();at=[0];monkeypatch.setattr(stall.time,'time',lambda:start+at[0]);return at
+
+
+def test_the_bot_that_asked_hears_its_request_went_quiet(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    """Notifier issue 2104: delegated work stayed open for hours and the bot that asked never looked."""
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida);wakes.clear()
+    assert 0<stall.check(home)<=stall.QUIET_S;work.flush_wakes();assert not mine(wakes)
+    clock[0]=stall.QUIET_S+60
+    stall.check(home);stall.check(home);work.flush_wakes()
+    text,=mine(wakes);assert 'A1: Nahida' in text and "don't send the work again" in text and 'work_tell' in text and "it's A1 there" in text and not told
+    clock[0]+=stall.STUCK_S+60
+    stall.check(home);stall.check(home);work.flush_wakes()
+    assert len(mine(wakes))==1 and [t[1:] for t in told]==[("Nahida hasn't answered a request",'A1 is still open, and nothing has come of it.',True)]
+
+
+def stands(m,bots,text):
+    as_bot(m,bots,'nahida');r=call('work_reply',{'ref':'A1','text':text,'open':True},NAHIDA_CHAT);assert r['ok'],r
+
+
+def test_a_new_sign_of_life_starts_the_wait_again_and_longer(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida)
+    look=lambda:(stall.check(home),work.flush_wakes(),len(mine(wakes)))[2]
+    clock[0]=stall.QUIET_S-60
+    with monkeypatch.context() as m:stands(m,bots,'Waiting on the disk.')
+    clock[0]+=120;assert look()==0
+    clock[0]+=stall.QUIET_S;assert look()==1
+    clock[0]+=60
+    with monkeypatch.context() as m:stands(m,bots,'Disk is back.')
+    clock[0]+=stall.QUIET_S+60;assert look()==1  # two bots that only talk about it don't keep each other up
+    clock[0]+=stall.QUIET_S*3;assert look()==2 and not told
+
+
+def test_still_working_counts_after_it_was_read(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida);clock[0]=stall.QUIET_S+60;stall.check(home);work.flush_wakes();assert len(mine(wakes))==1
+    clock[0]+=60;monkeypatch.setattr(store_mod.time,'time',stall.time.time);assert on.routine_progress(on.get('A1').ask_id,'nahida')
+    on.routine_seen(on.routine_pending());assert not on.routine_pending()
+    clock[0]+=stall.STUCK_S;stall.check(home);work.flush_wakes();assert not told and len(mine(wakes))==1
+
+
+def test_a_notification_that_wasnt_taken_goes_at_the_next_look(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida);clock[0]=stall.QUIET_S+60;stall.check(home);work.flush_wakes()
+    kept=[];routes=__import__('conduit_push.work_routes',fromlist=['x'])
+    monkeypatch.setattr(routes,'alert',lambda *a,**k:kept.append(a) or ('not-queued' if len(kept)==1 else 'accepted'))
+    clock[0]+=stall.STUCK_S+60
+    for _ in range(3):stall.check(home)
+    assert len(kept)==2
+
+
+def test_word_on_another_request_is_no_sign_of_life(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida);ask('And the free space?')
+    clock[0]=stall.QUIET_S-60
+    with monkeypatch.context() as m:
+        as_bot(m,bots,'nahida');assert call('work_reply',{'ref':'A2','text':'Soon.','open':True},NAHIDA_CHAT)['ok']
+    clock[0]+=120;stall.check(home);work.flush_wakes();text,=mine(wakes);assert '- A1: ' in text and '- A2: ' not in text
+
+
+@pytest.mark.parametrize('case',['running','needs_you','talking','answered','closed','left_alone','told','off'])
+def test_a_sent_request_that_needs_no_look(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock,case):
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida)
+    with monkeypatch.context() as m:
+        as_bot(m,bots,'nahida')
+        if case in ('running','needs_you'):nahida.update('W1',status=case)
+        if case=='answered':assert call('work_reply',{'ref':'A1','text':'Done.'},NAHIDA_CHAT)['ok']
+    if case=='closed':assert call('work_close',{'ref':'A1'})['ok']
+    if case=='left_alone':on.update('A1',reply_to={'to':'work','ref':'W1'});on.update('W1',left_alone_at=time.time())
+    if case=='off':(home/'conduit'/'assignment-v1').write_text('off')
+    if case=='talking':monkeypatch.setattr(work,'_coordinator_busy',lambda h,chat:chat==NAHIDA_CHAT)
+    if case=='told':nahida.set_meta(stall.TOLD+'A1','1')
+    work.flush_wakes();wakes.clear();clock[0]=stall.QUIET_S+60
+    looks=stall.check(home);work.flush_wakes()
+    assert len(mine(wakes))==(case=='told') and (looks is None)==(case in ('answered','closed','off'))
+    clock[0]+=stall.STUCK_S+60;stall.check(home);assert not told  # told: the user heard it from Nahida's side
+
+
+@pytest.mark.parametrize('case',['far','unsure','unread','moved_on','unreadable junk','unreadable [null, 1]','unreadable [1, "x"]'])
+def test_where_it_cant_be_told_it_gets_hours(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock,case):
+    case,_,junk=case.partition(' ')
+    if case=='unsure':
+        assign(on,hermes)
+        with monkeypatch.context() as m:as_bot(m,bots,'nahida');lane(nahida,runtime);nahida.update('W1',status='running')  # work of its own
+        ask()
+    else:(asked_and_dropped if case=='moved_on' else given)(runtime,on,hermes,bots,monkeypatch,nahida)
+    if case=='far':monkeypatch.setattr(work.work_links,'parse_far',lambda bot:('link',bot))
+    if case=='moved_on':nahida.update('W1',status='running',requested_by={'by':'coordinator','ask':'A9'})
+    if case=='unreadable':
+        monkeypatch.setattr(stall,'idle_since',lambda *a:1/0);on.set_meta(stall.QUIET+'A1',junk)
+    if case=='unread':nahida.outbox_add('A1','line_ask',NAHIDA_CHAT,'- A1: ...')
+    wakes.clear();clock[0]=stall.QUIET_S*2;assert stall.check(home)>0;work.flush_wakes();assert not mine(wakes)
+    clock[0]=stall.VAGUE_S+60;stall.check(home);work.flush_wakes()
+    text,=mine(wakes);assert {'far':"can't be seen from here",'unsure':"hasn't said which",'unread':"hasn't read it yet",'moved_on':'gone on to other work','unreadable':"can't be read from here"}[case] in text and not told
+    clock[0]+=stall.STUCK_S+60;stall.check(home);assert not told
+    clock[0]+=stall.VAGUE_S;stall.check(home);assert len(told)==1
+
+
+def test_an_unreadable_side_keeps_what_was_heard_of_it(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    given(runtime,on,hermes,bots,monkeypatch,nahida);monkeypatch.setattr(stall,'idle_since',lambda *a:1/0);wakes.clear()
+    clock[0]=stall.VAGUE_S-60;on.ask_heard(on.get('A1').ask_id)
+    clock[0]=stall.VAGUE_S+60;stall.check(home);work.flush_wakes();assert not mine(wakes)  # it said where it stands just before
+    clock[0]=stall.VAGUE_S*2;stall.check(home);work.flush_wakes();assert len(mine(wakes))==1
+    nahida.set_meta(stall.TOLD+'A1','1')
+    clock[0]+=stall.VAGUE_S+60;stall.check(home);assert not told  # the user heard it from Nahida's side
+
+
+def test_an_answer_that_cant_be_brought_over_is_not_silence(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    given(runtime,on,hermes,bots,monkeypatch,nahida);nahida.update('A1',status='done',last_result='Done');wakes.clear()
+    monkeypatch.setattr(stall,'settle',lambda *a:1/0)
+    for clock[0] in (stall.VAGUE_S+60,stall.VAGUE_S*3):
+        assert stall.check(home)==stall.QUIET_S;work.flush_wakes();assert not mine(wakes) and not told
+
+
+@pytest.mark.parametrize('how',['done','failed','stopped'])
+def test_an_answer_that_never_got_here_is_brought_over_once(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock,how):
+    """Her side was written, then Hermes stopped: the request waited here for good though the work was done."""
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida);wakes.clear()
+    nahida.update('A1',status=how,**({'last_result':'11 seconds.'} if how=='done' else {'error':'The Mac is off'}))
+    stall.check(home);work.flush_wakes();assert on.get('A1').status=='waiting'  # may still be on its way
+    clock[0]=stall.AGAIN_S+30
+    for _ in range(2):stall.check(home);work.flush_wakes()
+    assert on.get('A1').status==how and not mine(wakes) and not told and stall.check(home) is None
+    if how=='done':answer,=to_furina(on);assert '11 seconds.' in answer  # into the workstream that asked, as any answer
+    else:text,=[t for s,t in wakes if s==BOT_CHAT];assert 'check before you ask again' in text
+
+
+def test_several_left_open_are_one_notification(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    assign(on,hermes);ask();ask('And the free space?')
+    with nahida._db() as con:con.execute("DELETE FROM work WHERE kind='ask_in'")
+    wakes.clear();clock[0]=stall.QUIET_S+60;stall.check(home);work.flush_wakes()
+    text,=mine(wakes);assert text.count('has no record of it')==2
+    clock[0]+=stall.STUCK_S+60;stall.check(home);stall.check(home)
+    (_,title,body,_),=told;assert title=='2 requests to other bots have no answer' and 'A1' in body and 'A2' in body
+
+
+def test_sending_a_request_arms_a_look_for_the_answer(runtime,on,home,hermes,bots,monkeypatch,wakes,nahida):
+    assign(on,hermes);armed=[];monkeypatch.setattr(stall,'watch',lambda h,*a:armed.append(h));ask()
+    assert home in armed and bots['nahida'] in armed
+
+
+def test_turning_coordination_back_on_arms_a_look(on,home,monkeypatch):
+    armed=[];monkeypatch.setattr(stall,'watch',lambda h,*a:armed.append(h))
+    work.app_set_settings(home,{'coordination':'ask'});assert armed==[home]
+
+
+class Cut(BaseException):
+    """Hermes stops here."""
+
+
+def cut(*a,**k):raise Cut
+
+
+def restart(m,home,on):
+    m.setattr(work,'_PROCESS_STARTED',time.time()+1);work._replay(home,on);stall.bring_over(home,on);work.flush_wakes()
+
+
+@pytest.fixture(params=['managed','plain'])
+def cut_answer(request,runtime,on,home,hermes,bots,monkeypatch,wakes,nahida):
+    """Nahida's answer is saved on both sides, and Hermes stops before it's on its way (notifier issue 2107)."""
+    given(runtime,on,hermes,bots,monkeypatch,nahida)
+    if request.param=='plain':
+        for h in (home,bots['nahida']):(h/'conduit'/'passive-v1').write_text('off')
+    with monkeypatch.context() as m:
+        as_bot(m,bots,'nahida');m.setattr(work,'_deliver_answer',cut)
+        with pytest.raises(Cut):call('work_reply',{'ref':'A1','text':'11 seconds.'},NAHIDA_CHAT)
+    assert on.get('A1').status=='done' and nahida.get('A1').status=='done' and not to_furina(on);wakes.clear()
+
+
+def got(on,wakes):return [t for t in to_furina(on)+[t for s,t in wakes if s==BOT_CHAT] if '11 seconds.' in t]
+
+
+def test_an_answer_a_restart_cut_off_arrives_once(cut_answer,on,home,monkeypatch,wakes):
+    for _ in range(2):restart(monkeypatch,home,on)
+    assert len(to_furina(on))==1 and len(got(on,wakes))==1  # into the workstream that asked
+
+
+@pytest.mark.parametrize('status',['interrupted','stopped'])
+def test_a_stopped_workstream_isnt_started_for_it(cut_answer,on,home,monkeypatch,wakes,status):
+    on.update('W1',status=status);restart(monkeypatch,home,on)
+    assert not to_furina(on) and len(got(on,wakes))==1
+
+
+def test_an_answer_nobody_wants_any_more_isnt_sent(cut_answer,on,home,monkeypatch,wakes):
+    on.update('A1',closed_at=time.time());restart(monkeypatch,home,on)
+    assert not got(on,wakes) and not on.outbox_pending()
+
+
+def test_an_answer_cut_off_in_the_other_bots_process_arrives_without_a_restart_here(runtime,on,home,hermes,bots,monkeypatch,wakes,nahida,clock):
+    given(runtime,on,hermes,bots,monkeypatch,nahida)
+    work._ask_answered(on,on.get('A1'),'11 seconds.');wakes.clear()
+    assert stall.check(home)==stall.AGAIN_S and not got(on,wakes)  # may still be on its way
+    clock[0]=stall.AGAIN_S+30
+    for _ in range(2):assert stall.check(home) is None;work.flush_wakes()
+    assert len(got(on,wakes))==1
+
+
+def test_two_copies_send_a_kept_answer_once(cut_answer,on,home,wakes):
+    row,=[r for r in on.outbox_pending() if r['kind']==store_mod.ANSWER_DUE]
+    for _ in range(2):work.deliver_due(home,on,row)
+    work.flush_wakes();assert len(got(on,wakes))==1
+
+
+def test_an_answer_its_workstream_refuses_is_never_between_two_writes(cut_answer,on,home,monkeypatch,wakes):
+    with monkeypatch.context() as m:
+        m.setattr(work.work_broker.Broker,'send',lambda *a,**k:1/0);m.setattr(work,'_queue_wake',cut)
+        with pytest.raises(Cut):restart(m,home,on)
+    restart(monkeypatch,home,on)  # W1 could take it now, but it was on its way to the Bot Chat
+    assert not to_furina(on) and len([t for s,t in wakes if s==BOT_CHAT and '11 seconds.' in t])==1
+
+
+def test_two_copies_at_once_leave_the_workstream_running(cut_answer,on,home,monkeypatch,wakes):
+    row,=[r for r in on.outbox_pending() if r['kind']==store_mod.ANSWER_DUE];on.update('W1',status='done')
+    add=store_mod.Store.outbox_add;other=[]
+    def late(self,ref,kind,*a,**k):  # the other copy sends it just before this one writes
+        if not other and kind=='answer':other.append(add(self,ref,kind,on.get('W1').session_id,'x answered A1, the ask ','',due=row['id']))
+        return add(self,ref,kind,*a,**k)
+    monkeypatch.setattr(store_mod.Store,'outbox_add',late);work.deliver_due(home,on,row);work.flush_wakes()
+    assert bool(other)==(not work.work_passive.enabled(home) or on.coordination()=='auto')
+    if other:assert on.get('W1').status=='running' and not got(on,wakes)
+    else:assert len(got(on,wakes))==1  # a done one goes to the Bot Chat here
+
+
+def test_an_answer_that_cant_be_written_down_is_sent_all_the_same(cut_answer,on,home,monkeypatch,wakes):
+    on.update('W1',status='interrupted')
+    with monkeypatch.context() as m:
+        add=store_mod.Store.outbox_add;m.setattr(store_mod.Store,'outbox_add',lambda *a,due='',**k:1/0 if due else add(*a,**k));restart(m,home,on)
+    assert len(got(on,wakes))==1
+
+
+@pytest.mark.parametrize('how',['done','stopped'])
+def test_an_answer_written_only_over_there_arrives_after_a_restart(runtime,on,home,hermes,bots,monkeypatch,wakes,nahida,how):
+    given(runtime,on,hermes,bots,monkeypatch,nahida);wakes.clear()
+    for h in (home,bots['nahida']):(h/'conduit'/'passive-v1').write_text('off')  # no later look without the runtime
+    nahida.update('A1',status=how,last_result='11 seconds.' if how=='done' else '')
+    for _ in range(2):restart(monkeypatch,home,on)
+    assert on.get('A1').status==how and len(got(on,wakes) if how=='done' else [t for s,t in wakes if 'closed without an answer' in t])==1
+
+
+def test_a_request_closed_as_hermes_stopped_is_still_told(runtime,on,home,hermes,bots,monkeypatch,wakes,nahida):
+    given(runtime,on,hermes,bots,monkeypatch,nahida);wakes.clear()
+    with monkeypatch.context() as m:
+        as_bot(m,bots,'nahida');m.setattr(work,'_queue_wake',cut)
+        with pytest.raises(Cut):call('work_close',{'ref':'A1'},NAHIDA_CHAT)
+    assert on.get('A1').status=='stopped' and not wakes
+    with on._db() as con:con.execute("UPDATE outbox SET created_at=created_at-86400 WHERE outcome=''")  # down overnight
+    restart(monkeypatch,home,on)
+    assert len([t for s,t in wakes if s==BOT_CHAT and 'closed your ask' in t])==1

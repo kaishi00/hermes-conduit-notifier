@@ -112,6 +112,7 @@ def push_event(
     *,
     identifier: str,
     session_id: str = "",
+    stored_session_id: str = "",
     profile: str = "default",
     profile_name: str = "",
     title: str = "",
@@ -129,6 +130,7 @@ def push_event(
     feed: dict[str, Any] | None = None,
     level: str | None = None,
     private: bool = False,
+    pulse_due: int | None = None,
     slot: str = "",
     place: str = "",
 ) -> dict[str, Any]:
@@ -147,6 +149,10 @@ def push_event(
         root = chat_root(session_id)
         if root and root != session_id and session_key(root):
             event["chat"] = root
+        # The session its tap opens, when `session_id` is a key Hermes routes
+        # by and no session it can resume (an approval's; notifier issue 2076).
+        if stored_session_id != session_id and session_key(stored_session_id):
+            event["stored_session_id"] = stored_session_id
     if profile:
         event["profile"] = profile[:80]
     # The bot's name as the Bots list shows it (session_titles.bot_name), so
@@ -258,6 +264,12 @@ def push_event(
     # plaintext path drops it (client._sealed).
     if kind == "response.ready" and private is True:
         event["private"] = True
+    # `pulse_due` (a Pulse push): how many of Pulse's cards are urgent or due
+    # with this one (pulse_due.py), for the app icon's number. Only ever
+    # sealed, as `private` is.
+    if kind == "response.ready" and isinstance(pulse_due, int) and not isinstance(pulse_due, bool) \
+            and 0 <= pulse_due <= 1000:
+        event["pulse_due"] = pulse_due
     # `slot` (#1579): which notification on the phone this one replaces,
     # when that isn't the chat's (a scheduled job's runs, a conduit_notify
     # key). Hashed, so the relay sees which pushes share one and nothing of
@@ -552,8 +564,8 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
 
 # The gateway's approval vocabulary (the relay whitelists the same set).
 _APPROVAL_CHOICES = ("once", "session", "always", "deny")
-_REDACTED_EVENT_KEYS = ("event_id", "type", "plugin_version", "plugin_capabilities", "session_id", "profile", "gateway",
-                        "slot", "chat")
+_REDACTED_EVENT_KEYS = ("event_id", "type", "plugin_version", "plugin_capabilities", "session_id", "stored_session_id", "profile",
+                        "gateway", "slot", "chat")
 
 
 def approval_decision(*, session_key: str, description: str, command: str = "") -> dict[str, Any]:

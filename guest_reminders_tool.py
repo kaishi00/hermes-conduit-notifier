@@ -144,6 +144,9 @@ def handle(args: Any, *, turn: Callable[[], Any], home: Any = None, clock: Calla
         return _say(error="Reminders can't be reached right now. Tell them it wasn't set, and try again in a moment.")
 
 
+ZONE_UNKNOWN = "Their device hasn't said where it is, so this is the host's time zone. Check the time with them."
+
+
 def _answer(args: dict, guest: guest_records.Guest, found: guest_rules.GuestTurn, store: guest_reminders.Store,
             now: float, home: Any) -> str:
     action = args.get("action")
@@ -153,8 +156,7 @@ def _answer(args: dict, guest: guest_records.Guest, found: guest_rules.GuestTurn
     zone = known or host_zone()
     here = {"now": times.words(now, zone), "time_zone": zone}
     if known is None:
-        here["time_zone_note"] = ("Their device hasn't said where it is, so this is the host's time zone. Check the "
-                                  "time with them.")
+        here["time_zone_note"] = ZONE_UNKNOWN
     if action == "list":
         return _say(reminders=[_shown(r) for r in store.of(guest)], **here)
     if action == "delete":

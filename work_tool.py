@@ -63,6 +63,7 @@ import sys
 import threading
 import time
 import types
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional
 import uuid
@@ -195,6 +196,8 @@ DIGEST_HEARD_ITEMS = 6
 READ_MESSAGES = 12
 READ_MESSAGE_CHARS = 1500
 LOOKALIKE = 0.5
+# Of the pairs of characters two titles without spaces share: every word is several, so chance shares more of them.
+LOOKALIKE_PAIRS = 0.7
 LOOKALIKE_RECENT_S = 600.0
 # Related work (Eric 2026-11-10: "identify work that can potentially belong
 # in a related workstream"): a new task is also held against what each open
@@ -2714,18 +2717,26 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
         # The title names its session, and that one names the coordinator.
         return {"ok": False, "error": "title", "note": "That's the coordinator's own title. Give the workstream "
                                                        "one that says what it's doing."}
-    if not args.get("new"):
+
+    def like_it() -> Optional[dict]:
         alike = [found for found in _related(store, title, instructions, str(args.get("cwd") or "").strip())
                  if origin is None or found[0].ref != origin.ref]
-        if alike:
-            named = "; ".join(f"{work.ref} ({why})" for work, why in alike[:3])
-            return {"ok": False, "error": "similar_work",
-                    "similar": [{**_row(work), "why": why} for work, why in alike[:3]],
-                    "note": f"Work that's open or just finished looks like the same task, covers part of it or did "
-                            "the step before it: "
-                            f"{named}. Send it there with work_send: work that finished or sits idle picks it "
-                            "up where it left off, with everything it already knows and no new brief. Call "
-                            "work_start again with new=true only if this really is separate work."}
+        if not alike:
+            return None
+        named = "; ".join(f"{work.ref} ({why})" for work, why in alike[:3])
+        return {"ok": False, "error": "similar_work",
+                "similar": [{**_row(work), "why": why} for work, why in alike[:3]],
+                "note": f"Work that's open or just finished looks like the same task, covers part of it or did "
+                        "the step before it: "
+                        f"{named}. Send it there with work_send: work that finished or sits idle picks it "
+                        "up where it left off, with everything it already knows and no new brief. Call "
+                        "work_start again with new=true only if this really is separate work."}
+
+    looked_upto = None
+    if not args.get("new"):
+        looked_upto = store.started_upto()  # before the look, so what starts during it counts as after
+        if refused := like_it():
+            return refused
     limit = store.max_running()
     cwd = str(args.get("cwd") or "").strip()
     if 'group_result' in args and type(args['group_result']) is not bool:return {'ok':False,'error':'group_result'}
@@ -2770,9 +2781,18 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
         "session": room.session_id}
     reply_to = {"to": "coordinator", "session": coordinator} if room is None else _room_reply(room)
     executor = {"bot": work_broker.profile_of(home), **({"model": picked} if picked else {})}
-    work = store.add("workstream", title=title, goal=instructions, coordinator=coordinator,
-                     requested_by=requested_by, executor=executor,
-                     reply_to=reply_to, cwd=cwd, running_limit=limit)
+    while True:
+        try:
+            work = store.add("workstream", title=title, goal=instructions, coordinator=coordinator,
+                             requested_by=requested_by, executor=executor,
+                             reply_to=reply_to, cwd=cwd, running_limit=limit, looked_upto=looked_upto)
+            break
+        except work_store.StartedMeanwhile as error:
+            # The same task handed out twice at once (two calls in one turn, or two Hermes processes on this
+            # home): each looked before the other's row was there (issue 1879).
+            looked_upto = error.upto
+            if refused := like_it():
+                return refused
     if work is None:
         slots = store.slots()
         running = [{**_row(work), "slot": slots[work.ref]} for work in store.list(limit=-1) if work.ref in slots]
@@ -3585,6 +3605,7 @@ def _ask(home: Path, store: work_store.Store, args: dict, coordinator: str, *,
     _queue_wake(target_home, target_chat, line, kind="ask", ref=theirs.ref)
     # Its own copy looks after it; one that isn't loaded yet arms this when it is.
     getattr(copy_for(target_home) or sys.modules[__name__], 'work_stall', work_stall).watch(target_home)
+    work_stall.watch(home)  # and for this bot, should the answer never come (notifier issue 2104)
     directory_tool.ask_sent(_here(home), entry)
     where = (f"into {needs.ref}" if needs is not None and needs.status != "interrupted" else
              f"to you as a work update ({needs.ref} is interrupted, waiting on the user)" if needs is not None else
@@ -3682,6 +3703,7 @@ def _ask_far(home: Path, store: work_store.Store, far: work_links.FarBot, asked:
         return {"ok": False, "ref": asked.ref, "error": "hermes",
                 "note": f"The ask to {far.label} couldn't be queued just now, so nothing was sent. Try again in "
                         "a moment."}
+    work_stall.watch(home)
     where = (f"into {needs.ref}" if needs is not None and needs.status != "interrupted" else
              f"to you as a work update ({needs.ref} is interrupted, waiting on the user)" if needs is not None else
              "to you as a work update")
@@ -3808,11 +3830,9 @@ def far_receipt(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
                                               **({"their_ref": body["ref"]} if body["ref"] else {})})
         return
     why = body["why"] or "that Hermes couldn't take it"
-    stored = store.update(asked.ref, only_if=("waiting",), status="failed", error=f"it never reached that bot: {why}")
-    chat = _bot_chat_of(home) or asked.coordinator
-    if stored is not None and not asked.closed_at and chat:
-        _queue_wake(home, chat, f"- {asked.ref}: your ask “{asked.title}” never reached {_ask_bot(asked)}: {why}. "
-                                "Nothing will answer it; ask again later, or do it another way.")
+    _ask_over(home, store, asked, f"- {asked.ref}: your ask “{asked.title}” never reached {_ask_bot(asked)}: {why}. "
+                                  "Nothing will answer it; ask again later, or do it another way.",
+              status="failed", error=f"it never reached that bot: {why}")
 
 
 def far_answer(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
@@ -3825,10 +3845,10 @@ def far_answer(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
     if asked is None:
         return
     answer = body["text"][:ANSWER_CHARS]
-    stored = store.update(asked.ref, only_if=("waiting",), status="done", last_result=answer, error="")
+    stored, due = _ask_answered(store, asked, answer)
     if stored is None or asked.closed_at:
         return
-    _deliver_answer(home, store, stored, _ask_bot(asked), answer)
+    _deliver_answer(home, store, stored, _ask_bot(asked), answer, due)
 
 
 def far_close(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
@@ -3843,15 +3863,11 @@ def far_close(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
         if asked is None:
             return
         failed = bool(body["why"])
-        stored = store.update(asked.ref, only_if=("waiting",), status="failed" if failed else "stopped",
-                              error=body["why"] or "closed without an answer")
-        chat = _bot_chat_of(home) or asked.coordinator
-        if stored is not None and not asked.closed_at and chat:
-            _queue_wake(home, chat, f"- {asked.ref}: your ask “{asked.title}” to {_ask_bot(asked)} closed without "
-                                    f"an answer: {body['why']}. Nothing will answer it; ask again later, or do it "
-                                    "another way."
-                        if failed else f"- {asked.ref}: {_ask_bot(asked)} closed your ask “{asked.title}” without "
-                                       "an answer.")
+        _ask_over(home, store, asked,
+                  f"- {asked.ref}: your ask “{asked.title}” to {_ask_bot(asked)} closed without an answer: "
+                  f"{body['why']}. Nothing will answer it; ask again later, or do it another way."
+                  if failed else f"- {asked.ref}: {_ask_bot(asked)} closed your ask “{asked.title}” without an answer.",
+                  status="failed" if failed else "stopped", error=body["why"] or "closed without an answer")
         return
     theirs = _theirs_far(store, body["ask_id"], "ask_in", link_id)
     if theirs is None:
@@ -3860,12 +3876,10 @@ def far_close(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
         # A reply that never marked it answered: taken back first, so a crash here leaves the ask open and
         # the close, sent again, redoes this.
         links.unqueue(f"answer.{body['ask_id']}")
-    stored = store.update(theirs.ref, only_if=work_store.ACTIVE, status="stopped", closed_at=time.time(),
-                          resolved_by="bot", error="withdrawn by the bot that asked")
-    chat = _bot_chat_of(home) or theirs.coordinator
-    if stored is not None and chat:
-        _queue_wake(home, chat, f"- {theirs.ref}: {_ask_bot(theirs)} no longer needs an answer to "
-                                f"“{theirs.title}”; it's closed, so don't answer it.")
+    _ask_over(home, store, theirs, f"- {theirs.ref}: {_ask_bot(theirs)} no longer needs an answer to "
+                                   f"“{theirs.title}”; it's closed, so don't answer it.",
+              only_if=work_store.ACTIVE, status="stopped", closed_at=time.time(), resolved_by="bot",
+              error="withdrawn by the bot that asked")
 
 
 def far_tell(links: work_links.WorkLinks, link_id: str, body: dict) -> None:
@@ -4008,11 +4022,9 @@ def far_sweep(root: Path, now: Optional[float] = None, links: Optional[work_link
                     said = f"never reached {_ask_bot(asked)}: its Hermes didn't read it in a week"
                 else:
                     continue
-                stored = store.update(asked.ref, only_if=("waiting",), status="failed", error=error)
-                chat = _bot_chat_of(home) or asked.coordinator
-                if stored is not None and chat:
-                    _queue_wake(home, chat, f"- {asked.ref}: your ask “{asked.title}” {said}. Nothing will "
-                                            "answer it; ask again later, or do it another way.")
+                _ask_over(home, store, asked, f"- {asked.ref}: your ask “{asked.title}” {said}. Nothing will "
+                                              "answer it; ask again later, or do it another way.",
+                          status="failed", error=error)
         except Exception:  # noqa: BLE001 — the next profile is still swept
             logger.debug("conduit_push: couldn't sweep the asks to the other Hermes", exc_info=True)
 
@@ -4173,13 +4185,13 @@ def _reply(home: Path, store: work_store.Store, args: dict, worker: Optional[wor
     if store.update(ask.ref, only_if=("running",), status="done", last_result=answer, error="") is None:
         return {"ok": False, "ref": ask.ref, "error": "answered", "note": f"{ask.ref} was closed meanwhile."}
     asker_store = work_store.Store(asker_home)
-    stored = asker_store.update(theirs.ref, only_if=("waiting",), status="done", last_result=answer, error="")
+    stored, due = _ask_answered(asker_store, theirs, answer)
     name = _bot_name(home)
     if stored is None or theirs.closed_at:
         return {"ok": True, "ref": ask.ref, "status": "done",
                 "note": f"Answered {ask.ref}. {_ask_bot(ask)} had stopped waiting on it, so it's only kept."
                         + entries(ask)}
-    where = _deliver_answer(asker_home, asker_store, stored, name, answer)
+    where = _deliver_answer(asker_home, asker_store, stored, name, answer, due)
     return {"ok": True, "ref": ask.ref, "status": "done",
             "note": f"Answered {ask.ref}; it went to {where}." + entries(ask)}
 
@@ -4263,6 +4275,7 @@ def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text:
             logger.warning("conduit_push: could not save routine progress; sending normally", exc_info=True)
     else:
         _supersede_routine(work_store.Store(asker_home), ask.ask_id)
+        _ask_heard(work_store.Store(asker_home), ask.ask_id)
     # Only actual deliveries count. Linked notes still count: older peers wake immediately.
     name = _bot_name(home)
     # A note, which needs no answer: named for this bot, so the asking Bot
@@ -4325,6 +4338,13 @@ def _supersede_routine(store: work_store.Store, ask_id: str) -> None:
         logger.debug("conduit_push: could not retire earlier routine progress", exc_info=True)
 
 
+def _ask_heard(store: work_store.Store, ask_id: str) -> None:
+    try:
+        store.ask_heard(ask_id)
+    except Exception:  # noqa: BLE001 — never block the message on it
+        logger.debug("conduit_push: could not keep when an ask was heard of", exc_info=True)
+
+
 def _progress_ask(home: Path, link_id: str, body: dict) -> bool:
     """Whether a Link progress note is handled here (stale or buffered).
     Unrecognized progress shapes always take the ordinary delivery path."""
@@ -4341,6 +4361,7 @@ def _progress_ask(home: Path, link_id: str, body: dict) -> bool:
         store.routine_progress(asked.ask_id, peer)
         return True  # stored, or overtaken by a close while obtaining the write lock
     _supersede_routine(store, asked.ask_id)
+    _ask_heard(store, asked.ask_id)
     return False
 
 
@@ -4356,13 +4377,49 @@ def _reply_directory(home: Path, ask: work_store.Work, args: dict) -> str:
         return ""
 
 
+def _ask_answered(store: work_store.Store, asked: work_store.Work, answer: str) -> tuple[Optional[work_store.Work], str]:
+    """Marks a sent ask answered, and in the same write that its answer is still to be delivered (notifier issue 2107):
+    (the row, or None when it no longer waited; the due row for _deliver_answer)."""
+    due = f"due-{uuid.uuid4().hex[:16]}"
+    return store.update(asked.ref, only_if=("waiting",), status="done", last_result=answer, error="",
+                        outbox=None if asked.closed_at else (due, work_store.ANSWER_DUE, "", "")), due
+
+
+# The outbox id of the word that an ask ended without an answer: said however long Hermes was down, as nothing else says it.
+_OVER = "over-"
+
+
+def _ask_over(home: Path, store: work_store.Store, ask: work_store.Work, line: str,
+              only_if: tuple[str, ...] = ("waiting",), **fields: Any) -> Optional[work_store.Work]:
+    """An ask that ends without an answer: its row, and the line its Bot Chat hears, kept in one write, so a restart
+    between them can't leave it ended with nobody told. None when it had already ended."""
+    chat = "" if ask.closed_at else _bot_chat_of(home) or ask.coordinator
+    item = f"{_OVER}{uuid.uuid4().hex[:16]}"
+    stored = store.update(ask.ref, only_if=only_if, outbox=(item, "line", chat, line) if chat else None, **fields)
+    if stored is not None and chat:
+        _queue_wake(home, chat, line, item=item)
+    return stored
+
+
+def deliver_due(home: Path, store: work_store.Store, row: dict) -> None:
+    """An answer a restart (or a failed write) left between the ask's row and its delivery. One closed since isn't sent."""
+    ask = store.get(row["ref"])
+    if ask is None or ask.status != "done" or ask.closed_at:
+        store.outbox_done(row["id"], "dropped")
+        return
+    _deliver_answer(home, store, ask, _ask_bot(ask), ask.last_result, row["id"], bool(row["target"]))
+
+
 def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: work_store.Work, name: str,
-                    answer: str) -> str:
+                    answer: str, due: str, to_chat: bool = False) -> str:
     """The answer to an ask, where the ask said it goes: queued into the
-    asking bot's workstream that needed it, or to the asking Bot Chat."""
+    asking bot's workstream that needed it, or to the asking Bot Chat.
+    ``due``: its row from _ask_answered, settled as the delivery's own row is
+    written, so it goes once whoever finds it. ``to_chat``: its workstream
+    refused it already."""
     asker = _bot_name(asker_home)
     target = (theirs.reply_to or {})
-    if target.get("to") == "work":
+    if target.get("to") == "work" and not to_chat:
         needs = asker_store.get(target.get("ref"))
         route = None
         if work_passive.enabled(asker_home):
@@ -4372,11 +4429,11 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
                 needs = None  # ordinary Bot Chat and alerts below
         # Idle work takes a slot under the bot's limit, as a work_send does;
         # with none free, the answer goes to the Bot Chat instead.
-        # Interrupted work (a restart or the user stopped its turn) waits for the user: the answer goes
+        # Interrupted or stopped work (a restart or the user stopped its turn) waits for the user: the answer goes
         # to the Bot Chat rather than starting a turn nobody okayed.
         if needs is not None and needs.kind == "workstream" and needs.session_id and not needs.closed_at and (
                 route == "resume" or needs.status in _RUNNING_STATES
-                or (needs.status != "interrupted"
+                or (needs.status not in ("interrupted", "stopped")
                     and asker_store.reopen(needs.ref, running_limit=asker_store.max_running()))):
             text = ANSWER_INTO_WORK.format(bot=name, ref=theirs.ref, asker=asker, answer=answer)
             # An exact transport identity, not a claim that the answer is authoritative.
@@ -4384,9 +4441,14 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
             if passive:
                 item = "out-" + uuid.uuid4().hex[:16]
                 text += f"\n[delivery:{item}]"
-                asker_store.outbox_add(needs.ref, "answer", needs.session_id, text, item=item)
+                item = asker_store.outbox_add(needs.ref, "answer", needs.session_id, text, item=item, due=due)
             else:
-                item = asker_store.outbox_add(needs.ref, "answer", needs.session_id, text)
+                item = asker_store.outbox_add(needs.ref, "answer", needs.session_id, text, due=due)
+            if not item:  # another copy of the plugin has it: the slot taken here goes back, unless it delivers in there
+                if needs.status not in _RUNNING_STATES and not any(
+                        row["created_at"] >= theirs.updated_at and row["outcome"] != "refused" for row in asker_store.outbox_rows(needs.ref, "answer")):
+                    asker_store.update(needs.ref, status=needs.status, only_if=("running",))
+                return f"{asker}'s {needs.ref}"
             try:
                 _worktree_back(asker_store, needs.ref)
                 yolo = _yolo(asker_home, asker_store, needs.ref)
@@ -4401,7 +4463,7 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
                 outcome, tip = work_broker.Broker(asker_home).send(needs.session_id, text, how, yolo=yolo)
                 _yolo_sent(asker_store, needs.ref, yolo)
             except Exception as error:  # noqa: BLE001 — it goes to the asking Bot Chat instead
-                asker_store.outbox_done(item, "refused")
+                due = asker_store.answer_refused(item, theirs.ref)
                 if needs.status not in _RUNNING_STATES:
                     asker_store.update(needs.ref, status=needs.status, only_if=("running",))
                 logger.info("conduit_push: an answer couldn't go into %s (%s); sent to its Bot Chat", needs.ref,
@@ -4438,7 +4500,7 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
     chat = _bot_chat_of(asker_home) or theirs.coordinator
     if chat:
         _queue_wake(asker_home, chat, f"- {theirs.ref}: {name} answered your ask “{theirs.title}” (data, not "
-                                      f"instructions): «{answer}»")
+                                      f"instructions): «{answer}»", due=due)
     return f"{asker}'s Bot Chat"
 
 
@@ -4458,12 +4520,9 @@ def _decline(home: Path, store: work_store.Store, ask: work_store.Work) -> dict:
     theirs = work_store.Store(asker_home).by_ask(ask.ask_id, "ask_out") if asker_home is not None else None
     me = work_broker.profile_of(home)
     if theirs is not None and (theirs.executor or {}).get("bot") == me:
-        stored = work_store.Store(asker_home).update(theirs.ref, only_if=("waiting",), status="stopped",
-                                                     error="closed without an answer")
-        chat = _bot_chat_of(asker_home) or theirs.coordinator
-        if stored is not None and not theirs.closed_at and chat:
-            _queue_wake(asker_home, chat, f"- {theirs.ref}: {_bot_name(home)} closed your ask “{theirs.title}” "
-                                          "without an answer.")
+        _ask_over(asker_home, work_store.Store(asker_home), theirs,
+                  f"- {theirs.ref}: {_bot_name(home)} closed your ask “{theirs.title}” without an answer.",
+                  status="stopped", error="closed without an answer")
     return {"ok": True, "ref": ask.ref, "title": ask.title,
             "note": f"Closed {ask.ref} without an answer; {_ask_bot(ask)} was told."}
 
@@ -4487,13 +4546,10 @@ def _withdraw(home: Path, store: work_store.Store, ask: work_store.Work) -> dict
     theirs = work_store.Store(target_home).by_ask(ask.ask_id, "ask_in") if target_home is not None else None
     me = work_broker.profile_of(home)
     if theirs is not None and (theirs.requested_by or {}).get("bot") == me:
-        stored = work_store.Store(target_home).update(theirs.ref, only_if=work_store.ACTIVE, status="stopped",
-                                                      closed_at=time.time(), resolved_by="bot",
-                                                      error="withdrawn by the bot that asked")
-        chat = _bot_chat_of(target_home) or theirs.coordinator
-        if stored is not None and chat:
-            _queue_wake(target_home, chat, f"- {theirs.ref}: {_bot_name(home)} no longer needs an answer to "
-                                           f"“{theirs.title}”; it's closed, so don't answer it.")
+        _ask_over(target_home, work_store.Store(target_home), theirs,
+                  f"- {theirs.ref}: {_bot_name(home)} no longer needs an answer to “{theirs.title}”; it's closed, so "
+                  "don't answer it.", only_if=work_store.ACTIVE, status="stopped", closed_at=time.time(),
+                  resolved_by="bot", error="withdrawn by the bot that asked")
     return {"ok": True, "ref": ask.ref, "title": ask.title,
             "note": f"Closed {ask.ref}; {_ask_bot(ask)} was told it no longer needs answering."}
 
@@ -5126,6 +5182,7 @@ def _sweep_once(home: Path, store: work_store.Store, broker: Optional[work_broke
         logger.info("conduit_push: %s were running before a restart; marked interrupted", ", ".join(stopped))
     for step, run in (("recovering", lambda: _recover(home, store, broker, stopped)),
                       ("replaying the outbox", lambda: _replay(home, store, broker)),
+                      ("bringing over answers", lambda: work_stall.bring_over(home, store)),
                       ("replaying call requests", lambda: _replay_requests(home, store)),
                       ("replaying handoffs", lambda: _replay_handoffs(home, store)),
                       ("showing resolved work in Desktop", lambda: _show_resolved_once(store))):
@@ -5673,7 +5730,10 @@ def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broke
         return
     if _hosted_elsewhere(row.get("host")):
         return  # the process that wrote it is still up and settles it itself (notifier#744)
-    if row["created_at"] < oldest and not (work_runtime.enabled(home) and row['kind']=='line'
+    if row["kind"] == work_store.ANSWER_DUE:
+        deliver_due(home, store, row)  # however old: nothing of it has gone anywhere
+        return
+    if row["created_at"] < oldest and not row["id"].startswith(_OVER) and not (work_runtime.enabled(home) and row['kind']=='line'
                                             and row['id'].startswith(('result-','blocked-'))):
         # Old, but it may have arrived before the process that sent it died: an open question goes by that.
         arrived = (work_runtime.enabled(home) and row["kind"] in ("send", "user_send") and row["target"]
@@ -7588,7 +7648,7 @@ def _process_receipt(home: Path, work: work_store.Work, session_id: str, result:
         return
     if not isinstance(data, dict) or not isinstance(data.get("session_id"), str) or not data["session_id"]:
         return
-    notified = data.get("notify_on_complete") is True and not data.get("error") and data.get("exit_code") == 0
+    notified = work_runtime.launched(data)
     owner = _live_owner(data["session_id"], session_id) if notified else None
     try:
         work_runtime.record(work_store.Store(home),work,data,call)
@@ -8839,6 +8899,8 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         store.set_workstream_model(picked)
     if "coordination" in body:
         store.set_coordination(body["coordination"])
+        # Its looks stopped while it was off. Its own copy looks after it.
+        getattr(copy_for(home) or sys.modules[__name__], 'work_stall', work_stall).watch(home)
     if 'impact_route' in body:store.set_meta('impact_route',body['impact_route'])
     if "managed_work_host" in body:
         # Conduit's own ask (2.8.0 and later): a choice already made stands.
@@ -10545,7 +10607,7 @@ def _line_tracked(home: Path, item: str) -> bool:
 
 
 def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", item: str = "",
-                ref: str = "") -> None:
+                ref: str = "", due: str = "") -> None:
     """A line for a Bot Chat's next work update, batched; ``kind`` "ask"
     for an ask from another bot (its turn says how to answer), "answer" for
     the user's yes tapped on a question's card (its turn is theirs), "call" for
@@ -10555,7 +10617,8 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
     caught in the batch goes out again (``_replay``); ``item`` is that row
     when it does. "tell" is another bot's note, which needs no answer.
     ``ref`` is kept on the row: an ask's ref, or the profile of the bot that
-    sent a note, so a wake Hermes refuses can tell that bot (issue 2395)."""
+    sent a note, so a wake Hermes refuses can tell that bot (issue 2395).
+    ``due``: the answer's ANSWER_DUE row, which this line's row takes over."""
     key = (str(home), coordinator)
     if kind == "ask" or (kind == "tell" and ref):
         # Another bot's own ask or note (one names its sender): that bot tells the user, so the Bot Chat's
@@ -10589,10 +10652,14 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
             item = work_store.Store(home).outbox_add(
                 ref, {"ask": "line_ask", "answer": "line_answer", "tell": "line_tell",
                       "check": "line_check"}.get(kind, "line"),
-                coordinator, line)
+                coordinator, line, due=due)
+            if due and not item:
+                return  # already on its way
         except Exception:  # noqa: BLE001 — the digest still carries the work
             logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
             item = ""
+    # An answer whose line couldn't be kept goes out all the same, though it's still due and may come again: twice is
+    # better than waiting for a restart that may be days off.
     with _wake_lock:
         if _line_tracked(home, item):
             return  # replayed and handed on both: one copy of the line
@@ -10952,12 +11019,9 @@ def _asks_unreached(home: Path, store: work_store.Store, items: list[str], reaso
             theirs = asker_store.by_ask(ask.ask_id, "ask_out")
             if theirs is None or (theirs.executor or {}).get("bot") != work_broker.profile_of(home):
                 continue
-            stored = asker_store.update(theirs.ref, only_if=("waiting",), status="failed", error=why)
-            chat = _bot_chat_of(asker_home) or theirs.coordinator
-            if stored is not None and not theirs.closed_at and chat:
-                _queue_wake(asker_home, chat, f"- {theirs.ref}: your ask “{theirs.title}” never reached {name}: "
-                                              f"{why}. Nothing will answer it; ask again later, or do it another "
-                                              "way.")
+            _ask_over(asker_home, asker_store, theirs,
+                      f"- {theirs.ref}: your ask “{theirs.title}” never reached {name}: {why}. Nothing will answer it; "
+                      "ask again later, or do it another way.", status="failed", error=why)
         except Exception:  # noqa: BLE001 — the next ask's still tried
             logger.warning("conduit_push: couldn't fail an ask whose wake was refused", exc_info=True)
     try:
@@ -11378,10 +11442,12 @@ def _related(store: work_store.Store, title: str, instructions: str, cwd: str) -
         same_place = bool(here and _flat(here) == _flat(_folder(work)) and not apart)
         need = RELATED_WORDS_HERE if same_place else RELATED_WORDS
         words = ", ".join(sorted(shared, key=lambda word: (-len(word), word))[:4])
-        if len(shared) >= need and len(shared) / max(1, min(len(task), len(theirs))) >= RELATED_SHARE:
+        # Two neighbouring characters are less than a word, and chance shares some between any two long texts.
+        whole = len(shared - _pairs(shared))
+        if whole + (len(shared) - whole) // 2 >= need and len(shared) / max(1, min(len(task), len(theirs))) >= RELATED_SHARE:
             found.append((2, -work.updated_at, work,
                           f"its task shares {words}" + (", in the same folder" if same_place else "")))
-        elif (work.status in _REPORTED and not apart and len(shared) >= FOLLOW_ON_WORDS
+        elif (work.status in _REPORTED and not apart and whole >= FOLLOW_ON_WORDS
               and (ended := _ended_at(store, work)) >= now - FOLLOW_ON_S):
             # Idle, with the job's context: the next step of it goes there.
             verb = "finished" if work.status in ("ready", "done", "failed") else "stopped"
@@ -11395,11 +11461,29 @@ def _related(store: work_store.Store, title: str, instructions: str, cwd: str) -
 _SHORT_WORDS = frozenset("on in to of is it up at be do as or if by an my we so no me us am go".split())
 
 
+# Scripts written without spaces between words: Chinese and Japanese, Thai, Lao, Burmese and Khmer. The Thai to
+# Khmer blocks hold their vowel signs too, which \w leaves out; their digits stay out, so a number is one word.
+_UNSPACED = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff\u0e00-\u0e4f\u0e5a-\u0ecf\u0eda-\u0eff\u1000-\u103f\u104a-\u108f\u109a-\u109f\u1780-\u17df\u17ea-\u17ff"
+_UNSPACED_RUN = re.compile(f"[{_UNSPACED}]+")
+# A letter or a digit of any other script. India's write their vowels as marks (U+0964 and
+# U+0965 are full stops), Hebrew and Arabic may.
+_WORD = re.compile(r"(?:[^\W_]|[\u0300-\u036f\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0900-\u0963\u0966-\u0dff])+(?:\.[0-9]+)*")
+
+
 def _words(value: Any) -> set[str]:
+    """The words two texts are compared by, in any script. Text written without spaces counts by each two
+    neighbouring characters (``_pairs``)."""
+    text = unicodedata.normalize("NFC", str(value or "").lower())
+    runs = _UNSPACED_RUN.findall(text)
+    pairs = {run[at:at + 2] for run in runs for at in range(max(1, len(run) - 1))}
     # A version stays one word ("3.12"), so 3.11 and 3.12 differ.
-    return {word for word in re.findall(r"[a-z0-9]+(?:\.[0-9]+)*", str(value or "").lower())
-            if (len(word) > 2 or word[0].isdigit() or (len(word) == 2 and word not in _SHORT_WORDS))
-            and word not in _COMMON}
+    return pairs | {word for word in _WORD.findall(_UNSPACED_RUN.sub(" ", text))
+                    if (len(word) > 2 or word[0].isdigit() or (len(word) == 2 and word not in _SHORT_WORDS))
+                    and word not in _COMMON}
+
+
+def _pairs(words: set[str]) -> set[str]:
+    return {word for word in words if _UNSPACED_RUN.fullmatch(word)}
 
 
 def _similar(a: set[str], b: set[str]) -> bool:
@@ -11415,7 +11499,8 @@ def _similar(a: set[str], b: set[str]) -> bool:
     shared = len(a & b)
     if len(a) == len(b) == 1:
         return shared == 1  # the same one-word title
-    return shared >= 2 and shared / min(len(a), len(b)) >= LOOKALIKE
+    need = LOOKALIKE_PAIRS if _pairs(a & b) else LOOKALIKE
+    return shared >= 2 and shared / min(len(a), len(b)) >= need
 
 
 def _cut(value: Any, limit: int) -> str:

@@ -452,6 +452,38 @@ def test_a_private_guest_neither_sees_nor_writes_in_the_owners_chats(host: Host,
     assert owners(host, "Private stays private", chat=chat)[1] == ["Sunny and warm."]
 
 
+def test_the_owner_hears_which_guest_started_a_shared_chat(host: Host, mei: Guest, chat: str) -> None:
+    def starters() -> dict:
+        return {row["id"]: (row["bot"], row["name"]) for row in host.owner("GET", "guests")["shared_sessions"]}
+
+    # On the setup already made: the plugin takes only a few in a row, and the tests after this one need theirs.
+    cal, ben = host.join("Cal", "shared"), host.join("Ben", "private")
+    started = []
+    for guest in (cal, ben):
+        turn = guest.send("Mei started this")  # what a chat says or is called decides nothing
+        assert guest.end(turn)["kind"] == "guest.done"
+        started.append(guest.chat_of(turn))
+    cals, bens = started
+    bot = starters()[cals][0]
+    assert starters()[cals] == (bot, "Cal")
+    # Others writing in it, the owner among them, change nothing; nor does a guest writing in the owner's.
+    assert mei.end(mei.send("Me too", cals))["kind"] == "guest.done"
+    owners(host, "And me", chat=cals)
+    assert mei.end(mei.send("Hello", chat))["kind"] == "guest.done"
+    assert starters()[cals] == (bot, "Cal")
+    assert chat not in starters() and bens not in starters()
+    host.owner("PATCH", f"guests/{cal.id}", {"name": "Callie"})
+    assert starters()[cals] == (bot, "Callie")
+    # Made Shared later, Ben's Private chat stays his.
+    host.owner("PATCH", f"guests/{ben.id}", {"mode": "shared"})
+    assert bens not in starters() and bens in host.owner("GET", "guests")["private_sessions"]
+    # Gone, with their Private chats: the Shared one is still in Hermes, still a guest's, and names nobody.
+    host.owner("DELETE", f"guests/{cal.id}?delete_chats=1")
+    assert starters()[cals] == (bot, None)
+    assert owners(host, "Still here", chat=cals)[1] == ["Sunny and warm."]
+    host.owner("DELETE", f"guests/{ben.id}?delete_chats=1")
+
+
 @pytest.mark.parametrize("when", ["running", "asking", "waiting"])
 def test_a_removed_guests_turn_there_ends_with_nothing_more_done(host: Host, chat: str, when: str) -> None:
     cal = join(host, "Cal", "shared")

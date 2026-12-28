@@ -423,7 +423,27 @@ def test_list_shows_usage_and_private_sessions(host):
 
 
 def test_an_empty_host_lists_no_guests(host):
-    assert _client().get(f"{BASE}/guests").json() == {"guests": [], "private_sessions": []}
+    assert _client().get(f"{BASE}/guests").json() == {"guests": [], "private_sessions": [], "shared_sessions": []}
+
+
+def test_the_owner_hears_who_started_each_shared_chat_and_no_private_one(host):
+    mei = add_guest(host.records, "dev-a", name="Mei")
+    ben = add_guest(host.records, "dev-b", name="Ben", mode="private")
+    for chat, by, mode in (("chat_mei", mei.id, "shared"), ("chat_ben", ben.id, "private"),
+                           ("chat_gone", "g_gone", "shared"), ("chat_own", "owner", "shared")):
+        host.ledger.add_chat(ledger_module.Chat(chat, "laifu", by, mode, 1))
+
+    # Its bot is gone and another has the name now: it would label the new bot's chat.
+    host.ledger.add_chat(ledger_module.Chat("chat_old_bot", "laifu", mei.id, "shared", 1, "1:" + "0" * 32))
+
+    # A guest made Shared later keeps the chats they started as Private ones Private.
+    host.records.update(ben.id, mode="shared")
+    host.records.update(mei.id, name="Mei Lin")
+    answer = _client().get(f"{BASE}/guests").json()
+
+    assert answer["shared_sessions"] == [{"id": "chat_gone", "bot": "laifu", "guest": "g_gone", "name": None},
+                                         {"id": "chat_mei", "bot": "laifu", "guest": mei.id, "name": "Mei Lin"}]
+    assert answer["private_sessions"] == ["chat_ben"]
 
 
 def test_chat_authors_name_the_guest_who_started_a_shared_chat(host):

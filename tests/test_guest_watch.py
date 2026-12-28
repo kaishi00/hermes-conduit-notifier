@@ -1,9 +1,12 @@
 """A guest's Apple Watch: its own device, let in by the guest's iPhone and never more than it (guest.watch)."""
 import json
+import threading
+from dataclasses import replace
+from types import SimpleNamespace
 
-from test_guest_join import (GuestApp, _joined, _payload, _until, fast, handlers, host, loop_module,  # noqa: F401
-                             protocol, records_module)
-from test_guest_loop import api, records, replies, root  # noqa: F401
+from test_guest_join import (WAIT, GuestApp, Waits, _frame, _joined, _payload, _revocable, _until, fast,  # noqa: F401
+                             handlers, host, loop_module, mailbox_module, protocol, records_module)
+from test_guest_loop import api, peer, records, replies, root, send, settle  # noqa: F401
 from test_room_mailbox import needs_node  # noqa: F401
 
 import pytest
@@ -33,6 +36,17 @@ def _watch(host, tmp_path, mailbox_url, phone, name="watch", req="watch-0001"):
     assert kind == protocol.WELCOME, welcome
     app.send_token = welcome["token"]
     return app, welcome
+
+
+def _refused(host, tmp_path, mailbox_url, invite):
+    """A cancelled invite lets nothing in: the mailbox turns it away once its sender is gone, else the lane does."""
+    late = GuestApp(tmp_path, "late", mailbox_url)
+    try:
+        late.join(invite)
+    except mailbox_module.MailboxError:
+        return True
+    host.poll_once(wait=0)
+    return [(kind, body["code"]) for kind, _, body in late.read()] == [(protocol.REPLY, "invite_unknown")]
 
 
 def _devices(host, guest_id):
@@ -72,10 +86,7 @@ def test_turning_it_off_ends_the_watch_and_an_invite_still_waiting(host, tmp_pat
     assert reply == protocol.reply_body("watch-0003", {"watch": False})
     assert _devices(host, welcome["guest"]) == {phone.device: None}
     assert [kind for kind, _, _ in watch.read()] == [protocol.REVOKED]
-    late = GuestApp(tmp_path, "late", mailbox_url)
-    late.join(waiting)
-    host.poll_once(wait=0)
-    assert [(kind, body["code"]) for kind, _, body in late.read()] == [(protocol.REPLY, "invite_unknown")]
+    assert _refused(host, tmp_path, mailbox_url, waiting)
     # The iPhone goes on.
     assert _answer(host, phone, {"req": "bots-0003"}, protocol.BOTS)[0][2]["ok"]
 
@@ -90,7 +101,9 @@ def test_an_invite_being_made_as_the_switch_goes_off_lets_nothing_in(host, tmp_p
         return made[-1]
 
     monkeypatch.setattr(handlers, "invite_link", slow)
-    assert _answer(host, phone, {"req": "watch-0001", "do": "invite"}) == []
+    # The iPhone is answered, not left to its timeout.
+    [(_, _, reply)] = _answer(host, phone, {"req": "watch-0001", "do": "invite"})
+    assert reply == protocol.reply_body("watch-0001", code="unavailable")
     assert made and made[0]["invite"]["id"] not in host.records.invite_ids()
 
 
@@ -127,10 +140,7 @@ def test_removing_the_iphone_or_revoking_the_guest_ends_the_watch(host, tmp_path
     assert _devices(host, welcome["guest"]) == {tablet.device: None}
     assert [k for k, _, _ in watch.read()] == [protocol.REVOKED]
     assert host.lane.peer(watch.device) is None
-    late = GuestApp(tmp_path, "late", mailbox_url)
-    late.join(waiting)
-    host.poll_once(wait=0)
-    assert late.read()[0][2]["code"] == "invite_unknown"
+    assert _refused(host, tmp_path, mailbox_url, waiting)
 
     second, _ = _watch(host, tmp_path, mailbox_url, tablet, name="second", req="watch-0004")
     handlers.revoke(host.root, welcome["guest"], loop=host)
@@ -208,3 +218,140 @@ def test_records_keep_whose_watch_it_is(host, tmp_path, mailbox_url):
     assert [row.get("parent") for row in rows] == [None, phone.device]
     shown = handlers.guest_row(host.records.get(welcome["guest"]), host.ledger)["devices"]
     assert "watch_of" not in shown[0] and shown[1]["watch_of"] == phone.device
+
+
+def test_an_earlier_switch_arriving_again_undoes_nothing(host, tmp_path, mailbox_url):
+    phone, welcome, _ = _joined(host, tmp_path, mailbox_url)
+    old_invite = {"req": "watch-0001", "do": "invite", "owner": "Eric"}
+    old_remove = {"req": "watch-0002", "do": "remove"}
+    _answer(host, phone, old_invite)
+    assert _answer(host, phone, old_remove)[0][2]["ok"]
+    waiting = _invited(host, phone, "watch-0003")
+
+    [(_, _, reply)] = _answer(host, phone, old_invite)
+    assert reply == protocol.reply_body("watch-0001", code="unavailable")
+    [(_, _, reply)] = _answer(host, phone, old_remove)
+    assert reply == protocol.reply_body("watch-0002", {"watch": False})  # what it was told then
+    assert waiting["invite"] in host.records.invite_ids()
+    watch = GuestApp(tmp_path, "watch", mailbox_url)
+    watch.join(waiting)
+    host.poll_once(wait=0)
+    assert host.wait_idle(10)
+    assert watch.read()[0][0] == protocol.WELCOME
+    # Also in a dashboard started since, which kept nothing in memory.
+    host.watch_asked.clear()
+    assert _answer(host, phone, old_remove)[0][2]["ok"]
+    assert _devices(host, welcome["guest"])[watch.device] == phone.device
+
+
+def test_the_same_request_after_its_invite_ran_out_gets_one_that_works(host, tmp_path, mailbox_url):
+    phone, _, _ = _joined(host, tmp_path, mailbox_url)
+    first = _invited(host, phone)
+    req, body = host.watch_invites[phone.device]
+    body["data"]["expires_at"] = int(host.clock()) - 1
+    again = _invited(host, phone)
+    assert again["invite"] != first["invite"] and again["exp"] > host.clock()
+
+
+def test_an_invite_no_longer_kept_leaves_no_sender_behind(host, tmp_path, mailbox_url):
+    phone, welcome, _ = _joined(host, tmp_path, mailbox_url)
+    host.poll_once(wait=0)
+
+    def senders():
+        host.poll_once(wait=0)
+        assert host.wait_idle(10)
+        return host.lane.invite_senders()
+
+    _invited(host, phone, "watch-0001")
+    second = _invited(host, phone, "watch-0002")["invite"]
+    assert senders() == {second}
+    host.watch_invites.clear()  # as after a restart
+    third = _invited(host, phone, "watch-0005")["invite"]
+    assert senders() == {third}
+    _answer(host, phone, {"req": "watch-0003", "do": "remove"})
+    assert senders() == set()
+    _invited(host, phone, "watch-0004")
+    handlers.remove_device(host.root, welcome["guest"], phone.device, loop=host)
+    assert senders() == set()
+    assert phone.device not in host.watch_asked and phone.device not in host.watch_invites
+
+
+def test_a_revoked_guests_watch_invite_goes_with_them(host, tmp_path, mailbox_url, monkeypatch):
+    phone, welcome, _ = _joined(host, tmp_path, mailbox_url)
+    host.records.invite("Ben", "shared", ("laifu",))  # so the lane still reads once the guest is gone
+    host.poll_once(wait=0)
+    waiting = _invited(host, phone)["invite"]
+    host.watch_invites.clear()  # as after a restart
+    handlers.revoke(host.root, welcome["guest"], loop=host)
+    assert waiting not in host.records.invite_ids()
+    with monkeypatch.context() as down:
+        def fails(wait):
+            raise RuntimeError("the mailbox didn't answer")
+        down.setattr(host.lane, "read_once", fails)
+        with pytest.raises(RuntimeError):
+            host.poll_once(wait=0)
+    host.poll_once(wait=0)  # the read that failed didn't use the sweep up
+    assert waiting not in host.lane.invite_senders()
+
+
+def test_a_join_finished_after_a_crash_makes_the_oldest_give_way_too(host, tmp_path, mailbox_url, monkeypatch):
+    phone, welcome, _ = _joined(host, tmp_path, mailbox_url)
+    for i in range(records_module.WATCHES_PER_DEVICE):
+        _watch(host, tmp_path, mailbox_url, phone, name=f"w{i}", req=f"watch-001{i}")
+    last = GuestApp(tmp_path, "last", mailbox_url)
+    invite = _invited(host, phone, "watch-0020")
+    with monkeypatch.context() as crash:
+        def dies(*args, **kwargs):
+            raise RuntimeError("the dashboard went away")
+        crash.setattr(handlers, "_welcome", dies)
+        last.join(invite, req="join-0020", message_id="join-try1")
+        host.poll_once(wait=0)
+    assert len(_devices(host, welcome["guest"])) == records_module.WATCHES_PER_DEVICE + 2
+
+    last.join(invite, req="join-0020", message_id="join-try2")
+    host.poll_once(wait=0)
+    assert host.wait_idle(10)
+    kept = _devices(host, welcome["guest"])
+    assert len(kept) == records_module.WATCHES_PER_DEVICE + 1 and last.device in kept
+
+
+def test_removing_a_watch_stops_only_what_it_sent(root, api, fast):  # noqa: F811
+    """The iPhone's running reply goes on, and no more of it goes to the Watch that joined it."""
+    loop, guest = _revocable(root)
+    records = loop.records
+    invite, secret = records.invite("Ann", "shared", ("laifu",), guest_id=guest.id, parent="dev-a")
+    records.join(invite.id, secret, records_module.Device(id="dev-w", name="Apple Watch", joined_at=0, last_seen=0))
+    loop.lane.peers["dev-w"] = peer("dev-w")
+    going_on = SimpleNamespace(posted=threading.Semaphore(0))  # the iPhone's own wait: a stop only ends the Watch's
+
+    def reply_that_waits(on, run, ends):
+        api.stream = lambda session_id, body: Waits(on, [
+            _frame("run.started", {"run_id": run}) + _frame("assistant.delta", {"delta": "Working"}), WAIT,
+            _frame("assistant.delta", {"delta": " on"}) + _frame(ends, {}) + _frame("done", {})])
+
+    try:
+        for device, turn, on, ends in (("dev-a", "turn-3001", going_on, "run.completed"),
+                                       ("dev-w", "turn-3002", api, "run.cancelled")):
+            reply_that_waits(on, f"run_{device}", ends)
+            loop.lane.deliver(peer(device), protocol.SEND, send(turn))
+            assert loop.poll_once(wait=0) == 1
+            assert _until(lambda: loop.lane.to(device, protocol.STREAM))
+        loop.live_audience("turn-3001").add(peer("dev-w"))
+        with loop.records._update() as state:  # a removal cut short: off the record, its turn still going
+            state.guests[guest.id] = replace(state.guests[guest.id], devices=tuple(
+                d for d in state.guests[guest.id].devices if d.id != "dev-w"))
+        assert loop._goes_on(loop.ledger.get("turn-3001"), {"dev-x"})
+        assert not loop._goes_on(loop.ledger.get("turn-3002"), {"dev-x"})
+
+        handlers.remove_device(root, guest.id, "dev-w", loop=loop)
+        assert loop.ledger.get("turn-3002").failure == "stopped"
+        assert loop.ledger.get("turn-3001").state == "running"
+        told = len(loop.lane.to("dev-w"))
+        going_on.posted.release()
+        settle(loop)
+        assert loop.ledger.get("turn-3001").state == "done"
+        assert len(loop.lane.to("dev-w")) == told and loop.lane.to("dev-w")[-1][1] == protocol.REVOKED
+    finally:
+        going_on.posted.release()
+        api.posted.release()
+        loop.stop()

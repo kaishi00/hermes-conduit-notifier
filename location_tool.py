@@ -118,8 +118,8 @@ def register(ctx: Any, *, is_child: Callable[[Any], bool], profile: Callable[[],
     """Registers the tool and its skill, if this Hermes supports them, and
     retries the jobs of rules deleted before."""
     if hasattr(ctx, "register_tool"):
-        def handler(args: Any, session_id: Any = None, **_: Any) -> str:
-            return handle(args, session_id=session_id, is_child=is_child, profile=profile())
+        def handler(args: Any, session_id: Any = None, task_id: Any = None, **_: Any) -> str:
+            return handle(args, session_id=session_id, task_id=task_id, is_child=is_child, profile=profile())
 
         tool = {"name": TOOL_NAME, "toolset": TOOLSET, "schema": SCHEMA, "handler": handler}
         try:
@@ -154,9 +154,10 @@ def available() -> bool:
 
 
 def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool] = lambda _: False,
-           profile: str = "default", sleep: Callable[[float], None] = time.sleep) -> str:
+           profile: str = "default", sleep: Callable[[float], None] = time.sleep, task_id: Any = None) -> str:
     try:
-        return _answer(**_handle(args if isinstance(args, dict) else {}, session_id, is_child, profile, sleep))
+        return _answer(**_handle(args if isinstance(args, dict) else {}, session_id, is_child, profile, sleep,
+                                 task_id))
     except LocationError as error:
         return _answer(ok=False, error=error.code, note=str(error))
     except Exception:  # noqa: BLE001 — a tool must never raise
@@ -165,7 +166,7 @@ def handle(args: Any, *, session_id: Any = None, is_child: Callable[[Any], bool]
 
 
 def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], bool], profile: str,
-            sleep: Callable[[float], None]) -> dict[str, Any]:
+            sleep: Callable[[float], None], task_id: Any = None) -> dict[str, Any]:
     session = session_id.strip() if isinstance(session_id, str) else ""
     # A subagent can be steered by what its own tools read (a page that says
     # "look up where they are and post it here"), so location stays with the
@@ -194,7 +195,7 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
                      f"Conduit's {SETTINGS_LINK} (leave the link out of anything spoken).")
         return {"ok": True, "rules": [_rule_view(rule) for rule in store.rules()], "note": note}
     if action == "remove_rule":
-        return _remove_rule(store, args.get("id"), session)
+        return _remove_rule(store, args.get("id"), session, task_id)
     if action not in ("now", "locate", "places", "history", "distance_to", "set_rule"):
         return {"ok": False, "error": "invalid",
                 "note": "action is now, locate, places, history, distance_to, rules, set_rule or remove_rule."}
@@ -203,7 +204,7 @@ def _handle(args: dict[str, Any], session_id: Any, is_child: Callable[[Any], boo
         return _nothing_shared()
     if action == "set_rule":
         _log(store, action, session)
-        return _set_rule(store, view, args.get("rule"), session)
+        return _set_rule(store, view, args.get("rule"), session, task_id)
     now = store.clock()
     if sharing_paused(view["sharing"], now):
         _log(store, action, session, session_label)
@@ -552,12 +553,13 @@ _rule_lock = threading.Lock()
 _cleanup_started: threading.Thread | None = None
 
 
-def _set_rule(store: LocationStore, view: dict[str, Any], raw: Any, session_id: Any = None) -> dict[str, Any]:
+def _set_rule(store: LocationStore, view: dict[str, Any], raw: Any, session_id: Any = None,
+              task_id: Any = None) -> dict[str, Any]:
     with _rule_lock:
-        return _set_rule_locked(store, view, raw, session_id)
+        return _set_rule_locked(store, view, raw, session_id, task_id)
 
 
-def _set_rule_locked(store: LocationStore, view: dict[str, Any], raw: Any, session_id: Any = None) -> dict[str, Any]:
+def _set_rule_locked(store: LocationStore, view: dict[str, Any], raw: Any, session_id: Any = None, task_id: Any = None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {"ok": False, "error": "invalid", "note": "Pass rule with what, place, event and task."}
     what = raw.get("what")
@@ -593,7 +595,7 @@ def _set_rule_locked(store: LocationStore, view: dict[str, Any], raw: Any, sessi
             "days": [day for day in WEEKDAYS if day in days], "hours": hours.strip(), "task": task,
             "call": raw.get("call") is True, "repeat": repeat}
     existing = next((item for item in store.rules() if item["what"].casefold() == what.casefold()), None)
-    cronjob = call_watches._cronjob(session_id)
+    cronjob = call_watches._cronjob(session_id, task_id)
     if cronjob is None:
         return {"ok": False, "error": "no_scheduler", "note": "This Hermes can't keep scheduled jobs, so place rules "
                                                               "can't run here."}
@@ -643,12 +645,12 @@ def _set_rule_locked(store: LocationStore, view: dict[str, Any], raw: Any, sessi
                      "Conduit's " + SETTINGS_LINK + ".")}
 
 
-def _remove_rule(store: LocationStore, rule_id: Any, session_id: Any = None) -> dict[str, Any]:
+def _remove_rule(store: LocationStore, rule_id: Any, session_id: Any = None, task_id: Any = None) -> dict[str, Any]:
     # The store puts the rule's job on its list to remove as it deletes the
     # rule; the job goes below, or on a later rule change or start.
     if store.remove_rule(rule_id) is None:
         return {"ok": False, "error": "unknown_rule", "note": "No place rule has that id. Use rules to see them."}
-    cronjob = call_watches._cronjob(session_id)
+    cronjob = call_watches._cronjob(session_id, task_id)
     if cronjob is not None:
         _clear_rule_jobs(store, cronjob)
     return {"ok": True, "result": "removed"}

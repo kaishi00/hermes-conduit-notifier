@@ -12,8 +12,7 @@ def cancellation(db,con,a,name,entry,until):
     if not a['created']<=launch['started_at']<=entry['started']<=launch['ended_at']<until:return None
     started,=db.execute("SELECT id,content FROM messages WHERE session_id=? AND role='tool' AND tool_name='terminal' AND tool_call_id=? ORDER BY id LIMIT 1",(sid,entry['call']))
     data=json.loads(started['content'])
-    if (data.get('session_id')!=name or data.get('notify_on_complete') is not True or data.get('exit_code')!=0
-            or type(data.get('pid')) is not int or data.get('error')):return None
+    if data.get('session_id')!=name or not rt.launched(data) or type(data.get('pid')) is not int:return None
     killed,=db.execute(f"""SELECT min(id) AS id,tool_call_id,content,timestamp FROM messages WHERE session_id=? AND role='tool'
         AND tool_name='process_manage' AND id>? AND instr(content,?)>0 AND timestamp<=? AND {stands(db,call=True)}
         AND json_valid(content) AND json_extract(content,'$.status')='killed' GROUP BY tool_call_id""",(sid,started['id'],name,until))

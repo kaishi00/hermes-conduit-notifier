@@ -131,6 +131,7 @@ def test_every_capability_names_a_served_route_family():
         "pulse_note": "/pulse",
         "pulse_rest": "/pulse/dismiss",
         "pulse_half_hour": "/pulse/dismiss",
+        "pulse_due": "/pulse/feed",
         # Something the user asks Pulse to bring up later, from the Pulse screen.
         "pulse_asks": "/pulse/asks",
         "pulse_card_why": "/pulse/feed",
@@ -211,6 +212,7 @@ def test_every_capability_names_a_served_route_family():
         "artifact-video-audio": "/artifacts",
         "artifact-remove": "/artifacts/removed",
         "artifact-delete": "/artifacts/files/delete",
+        "artifact-file": "/artifacts/file",
         "artifact-pins": "/artifacts/pins",
         "pages": "/pages",
         "card-pages": "/pages",

@@ -1009,7 +1009,7 @@ def test_register_adds_the_tool_and_its_skill():
                                                   "conduit_settings", "conduit_present", "conduit_show", "conduit_notify", "conduit_health",
                                                   "conduit_inbox", "conduit_feeds", "conduit_feed_manage", "conduit_event_routes", "conduit_chat_done", "conduit_pet_say", "conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_studio", "conduit_maps", "conduit_calendar",
                                                   "conduit_phone", "conduit_contacts", "conduit_photos", "conduit_room",
-                                                  "conduit_ask_owner", "conduit_free_busy", "conduit_ask_linked", "conduit_reminders",
+                                                  "conduit_ask_owner", "conduit_free_busy", "conduit_ask_linked", "conduit_reminders", "conduit_guest_phone",
                                                       "work_list", "work_start", "work_send", "work_stop", "work_read",
                                                       "work_close", "work_ask", "work_reply", "work_tell", "work_note", "work_propose", "work_directory", "work_progress",
                                                       "conduit_room_work"]
@@ -1017,7 +1017,7 @@ def test_register_adds_the_tool_and_its_skill():
     assert (tool["toolset"], tool["schema"]["name"]) == ("conduit", "conduit_call_user")
     assert tool["schema"]["parameters"]["required"] == ["reason", "asked_by_user"]
     # The room-turn and guest-turn tools (room_asks, room_free_busy, guest_reminders_tool) are in a toolset of their own.
-    rooms = ("conduit_ask_owner", "conduit_free_busy", "conduit_reminders", "conduit_room_work")
+    rooms = ("conduit_ask_owner", "conduit_free_busy", "conduit_reminders", "conduit_guest_phone", "conduit_room_work")
     assert all(other["toolset"] == ("conduit_rooms" if other["name"] in rooms else "conduit")
                and other["schema"]["name"] == other["name"] for other in tools)
     # Hermes' skill index shows each one's line, cut at 60 characters (issue 1868).
@@ -1051,7 +1051,7 @@ def test_a_hermes_without_the_display_fields_still_gets_the_tool(home, paired):
     assert [name for name, _ in tools] == ["conduit_call_user", "conduit_call_watch", "conduit_watch_report", "conduit_settings",
                                            "conduit_present", "conduit_show", "conduit_notify", "conduit_health", "conduit_inbox", "conduit_feeds", "conduit_feed_manage", "conduit_event_routes", "conduit_chat_done", "conduit_pet_say", "conduit_page_publish", "conduit_page_list", "conduit_page_read", "conduit_page_data", "conduit_pulse_add", "conduit_react", "conduit_location", "conduit_user_computer", "conduit_studio", "conduit_maps", "conduit_calendar", "conduit_phone",
                                            "conduit_contacts", "conduit_photos", "conduit_room", "conduit_ask_owner",
-                                           "conduit_free_busy", "conduit_ask_linked", "conduit_reminders", "work_list", "work_start",
+                                           "conduit_free_busy", "conduit_ask_linked", "conduit_reminders", "conduit_guest_phone", "work_list", "work_start",
                                            "work_send", "work_stop", "work_read", "work_close", "work_ask",
                                            "work_reply", "work_tell", "work_note", "work_propose", "work_directory", "work_progress", "conduit_room_work"]
     handler = tools[0][1]
@@ -1141,7 +1141,8 @@ def test_an_unanswered_approval_call_names_the_turns_session_too(home, fake, clo
     [event] = fake.sent
     # Conduit reports a declined or missed call under these: the turn's id
     # lets the next turn hear it.
-    assert (event["session_id"], event["call"]["session_ids"]) == ("sk-1", ["sk-1", "st-1"])
+    # The turn's session leads: the call opens it, and Hermes' key may be none it can open (issue 2076).
+    assert (event["session_id"], event["call"]["session_ids"]) == ("st-1", ["st-1", "sk-1"])
 
 
 def test_an_alert_due_before_a_held_call_is_not_kept_waiting(home, fake, clock, monkeypatch):

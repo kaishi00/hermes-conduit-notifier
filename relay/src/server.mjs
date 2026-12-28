@@ -1352,6 +1352,7 @@ function notificationFor(event, preferences, gateway = undefined) {
   const routing = {
     type: event.type,
     session_id: event.sessionId,
+    ...(event.storedSessionId ? { stored_session_id: event.storedSessionId } : {}),
     profile: event.profile,
     ...(event.profileName ? { profile_name: event.profileName } : {}),
     gateway: event.gateway,
@@ -2111,6 +2112,7 @@ function validateEvent(body) {
   }
   const sessionId = cleanSessionKey(body.session_id);
   const chat = sessionId ? cleanSessionKey(body.chat) : undefined;
+  const storedSessionId = sessionId ? cleanSessionKey(body.stored_session_id) : undefined;
   return {
     eventId,
     type: body.type,
@@ -2120,6 +2122,9 @@ function validateEvent(body) {
     // The chat's first session, when compression moved it on (the plugin's
     // events.chat_root): routing only, for threading.
     ...(chat ? { chat } : {}),
+    // The session a tap opens, when session_id is Hermes' routing key
+    // (an approval's; notifier issue 2076).
+    ...(storedSessionId ? { storedSessionId } : {}),
     profile: cleanText(body.profile, 80),
     // The bot's name as Conduit's Bots list shows it, when Hermes gave it one.
     profileName: cleanText(body.profile_name, 64),

@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -199,34 +200,61 @@ def list_artifacts(before: Optional[int] = None, session_ids: Optional[List[str]
         conn.close()
 
 
-@router.get("/artifacts")
-async def get_artifacts(response: Response, profile: Optional[str] = None, before: Optional[int] = None,
-                        session_id: Optional[List[str]] = Query(None), kind: Optional[str] = None,
-                        q: Optional[str] = None, limit: Optional[int] = None,
-                        missing: Optional[str] = None, removed: Optional[str] = None) -> Dict[str, Any]:
-    response.headers["Cache-Control"] = "no-store"
+# GET /artifacts/file?path= says whether one file is in the profile's list, and
+# answers its row as the list gives it, or null: a Live Page's
+# window.hermes.openFile opens nothing else (hermes-conduit: Pages).
+ARTIFACT_FILE_READ_S = 15.0
+_artifact_file_limiter = core._MintLimiter(ARTIFACTS_LIMIT, ARTIFACTS_WINDOW_S,
+                                           message="Too many file lookups; try again shortly")
+
+
+def find_artifact_file(path: str, profile: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The list's row for ``path`` (called inside the profile scope)."""
+    from hermes_constants import get_hermes_home
+
+    index = _artifacts_index()
+    if not index._is_local_path(path) or len(path) > index.MAX_PATH_CHARS or "\x00" in path:
+        raise core.TokenError(400, "path must be a file's full path")
+    try:
+        conn = index.open_db(get_hermes_home())
+    except FileNotFoundError:
+        return None
+    deadline = time.monotonic() + ARTIFACT_FILE_READ_S
+    try:
+        return index.find_file(conn, path, give_up=lambda: time.monotonic() > deadline,
+                               removed=_artifact_pins().RemovedStore(core._calls_home()).view(),
+                               stat=(stat := _artifact_stat(profile)),
+                               sizes=_artifact_sizes(profile) if stat is None else None,
+                               workstreams=_workstreams(get_hermes_home()))
+    finally:
+        conn.close()
+
+
+async def _read_artifacts(limiter: Any, profile: Optional[str], read: Callable[[], Any],
+                          route: str = "list", doing: str = "Listing artifacts") -> Any:
+    """``read`` in the profile's scope on the artifacts readers, its failures as HTTP statuses that name it."""
     # The slot is freed exactly once: by the read when it ran, else by this
     # request (a read it gave up on before it started never runs).
     state = {"started": False, "abandoned": False}
     state_lock = threading.Lock()
 
-    def job() -> Dict[str, Any]:
+    def job() -> Any:
         with state_lock:
             if state["abandoned"]:
-                return {"items": [], "next_before": None}
+                return None
             state["started"] = True
         try:
-            return list_artifacts(before, session_id, kind, q or "", limit, missing, profile, removed)
+            return read()
         finally:
             _artifacts_slots.release()
 
     try:
-        await core._scoped_acquire(_artifacts_limiter, profile)
+        await core._scoped_acquire(limiter, profile)
         if not _artifacts_slots.acquire(blocking=False):
             raise HTTPException(status_code=503, detail="Hermes is still reading artifacts; try again shortly",
                                 headers={"Cache-Control": "no-store"})
         try:
-            page = await asyncio.wait_for(core._run_scoped(profile, job, _artifacts_executor),
+            return await asyncio.wait_for(core._run_scoped(profile, job, _artifacts_executor),
                                           timeout=ARTIFACTS_TIMEOUT_S)
         except BaseException:
             with state_lock:
@@ -236,9 +264,9 @@ async def get_artifacts(response: Response, profile: Optional[str] = None, befor
             raise
     except HTTPException:
         raise
-    except asyncio.TimeoutError:
-        logger.warning("Conduit artifacts list timed out after %ss", ARTIFACTS_TIMEOUT_S)
-        raise HTTPException(status_code=504, detail="Listing artifacts took too long; try again",
+    except (asyncio.TimeoutError, TimeoutError):
+        logger.warning("Conduit artifacts read timed out")
+        raise HTTPException(status_code=504, detail=f"{doing} took too long; try again",
                             headers={"Cache-Control": "no-store"})
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
@@ -247,8 +275,26 @@ async def get_artifacts(response: Response, profile: Optional[str] = None, befor
         raise HTTPException(status_code=503, detail="Hermes' session store is busy; try again shortly",
                             headers={"Cache-Control": "no-store"})
     except Exception as exc:
-        raise core._unexpected("list", exc, feature="Artifacts")
+        raise core._unexpected(route, exc, feature="Artifacts")
+
+
+@router.get("/artifacts")
+async def get_artifacts(response: Response, profile: Optional[str] = None, before: Optional[int] = None,
+                        session_id: Optional[List[str]] = Query(None), kind: Optional[str] = None,
+                        q: Optional[str] = None, limit: Optional[int] = None,
+                        missing: Optional[str] = None, removed: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    page = await _read_artifacts(_artifacts_limiter, profile, lambda: list_artifacts(
+        before, session_id, kind, q or "", limit, missing, profile, removed))
     return {"ok": True, **page}
+
+
+@router.get("/artifacts/file")
+async def get_artifact_file(response: Response, path: str, profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"ok": True, "file": await _read_artifacts(
+        _artifact_file_limiter, profile, lambda: find_artifact_file(path, profile),
+        "file lookup", "Finding that file")}
 
 
 # /artifacts/pins: the artifacts the user saved (artifact_pins.py in the

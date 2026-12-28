@@ -1649,20 +1649,28 @@ bridge alike:
   `response.done` and follow it spaced, and talking over it or the call's
   `response.cancel` stops it like a sentence (plugin 0.134.8).
 - When the user starts speaking over the reply (`input_audio_buffer.speech_started`),
-  the reply stops: the plugin cancels the server's response, drops its late
-  audio, and lets the turn go, as a server that answers by itself would.
-  While nothing of the reply has been said yet (Hermes still at work), only
-  words stop it: its first sentence waits until the speech is transcribed
-  (10 s at most), the words start a new turn, and a sound that transcribes
-  to nothing lets the reply go on.
+  the call stops playing it at once: the plugin cancels the server's response,
+  drops its late audio, and ends the call's response as cancelled. Hermes' turn
+  goes on until the speech is transcribed: words let it go and start a new
+  turn, and a sound that transcribes to nothing has the reply go on, as a new
+  response, from the sentence the user was hearing (estimated from the audio
+  sent, so a reply the server had finished but the call was still playing comes
+  back too). A server that says nothing of a noise gets the reply back 5 s
+  after its `input_audio_buffer.speech_stopped`, or after the call's microphone
+  went quiet when it doesn't send that either (Hugging Face speech-to-speech
+  with faster-whisper); a microphone still loud after 10 s lets the turn go. A
+  sentence noises keep cutting is said three times at most, then skipped. While nothing of the reply has been said yet, its first
+  sentence waits the same way (10 s at most) and nothing is cancelled.
 - The call's own `response.cancel` (the Interrupt button) stops the reply
   the same way and lets its turn go. It reaches the server even when no
   sentence is in progress: one the server finished may still be playing on
   the phone, and a server that keeps its microphone shut until its audio
   has played opens it again. A server's error saying there was nothing to
   cancel stays with the plugin.
-- A cancelled response the server says nothing more about is over after 2 s,
-  and one that goes quiet (not started, or no audio) for 30 s is given up on.
+- A cancelled response the server says nothing more about is over after 2 s
+  if it hadn't started, or after 5 s without audio if it had. A sentence that
+  wasn't cancelled and goes quiet (not started, or no audio) for 30 s is given
+  up on.
 - A server whose transcripts of two sentences in a row don't match them
   (sentences of five words or more, without digits) isn't reading back. The
   call ends with a reason: close code 4400 on the phone's socket, an `error`
@@ -2233,9 +2241,14 @@ and every bot's own setting too:
   both name (not when the two are known to be in different repositories or
   folders), tasks that share most of their words (work that is running or
   settled in the last six hours), or three shared words with work that
-  finished in the last two hours (the next step of its job). A match is
+  finished in the last two hours (the next step of its job). Words count in any
+  script; Chinese, Japanese and others written without spaces go by each two
+  neighbouring characters. A match is
   refused with the workstreams and why (`similar_work`), so the Bot Chat
-  sends the work there with `work_send`; `new: true` starts it anyway.
+  sends the work there with `work_send`; `new: true` starts it anyway. Two
+  starts at the same moment are held against each other too, so one task
+  handed out twice at once starts once; two different parts of one request
+  each start.
 - A workstream the plugin starts when a Bot Chat turn runs out of quick
   steps is named by Hermes' title model (`auxiliary.title_generation`)
   from your whole message and the steps taken, before it starts, so its
@@ -2351,6 +2364,20 @@ and every bot's own setting too:
   it reports, so its Bot Chat answers that bot with it. Only the Bot Chat asks: a workstream that
   needs another bot says so in its report, and the coordinator asks for it
   (`message_agent` is refused in a workstream too).
+  Neither side leaves an ask lying. With the new way of working on (below)
+  and Coordination on Ask Me First or Automatic, a bot whose ask nobody is
+  working on is woken to start it or answer it, and you're told once if that
+  changes nothing. The bot that asked is woken too, once nothing has worked
+  on it over there for half an hour, or for four hours when that can't be
+  told (a bot on your other Hermes, or one that hasn't said which of its work
+  is on it). It asks where the work stands and never sends it again by
+  itself, since it may have been done; each further wake for the same ask
+  waits four times longer. If that wake changes nothing, you're told once,
+  15 minutes later, or four hours later where it can't be told. No model reads
+  anything for this.
+  An answer that was saved as Hermes stopped, before the work that asked got
+  it, is delivered once after the restart. If you or the bot closed the ask
+  since, it's only kept.
   Closing an ask unanswered tells the bot that asked. An answer holds up to
   2,000 characters and a longer one is refused whole (never cut), so the bot
   shortens it or gives the path of a file with the detail. An ask whose wake
@@ -3986,6 +4013,11 @@ A path is taken to its last character, here and in the Folder: a name can end in
 space or a line break, and Hermes trims both, which would name another file. Hermes'
 own file reader still trims, so a save of such a file is refused with a 409.
 
+`GET …/artifacts/file?path=` answers `{"ok": true, "file": {...}}` with the newest
+row that lists that one file, or `"file": null` when no chat of the profile lists
+it; `exists` false means the host no longer has it. A Live Page's
+`window.hermes.openFile` is checked with it. Capability `artifact-file`.
+
 ### Saved artifacts (plugin 0.177+)
 
 An artifact saved in Conduit stays under Saved, whatever happens to its chat:
@@ -4033,7 +4065,13 @@ when every Conduit says `card-pages`.
 
 A page keeps a small store of its own, which Conduit's viewer gives it as
 `window.hermes.storage` (`get`, `set`, `remove`, `keys`). It can't send
-prompts: `window.hermes.send` answers `undelivered`. Pages live in the
+prompts: `window.hermes.send` answers `undelivered`. When the user taps or
+clicks in it, `window.hermes.openFile(path)` has Conduit open a file in its own
+viewer, where it can be saved; the page never gets the file's contents. Conduit
+asks `GET /artifacts/file` first and opens only a file the profile's Artifacts
+list. The Promise rejects with an `Error` whose message is `not_allowed` (no
+tap), `not_listed`, `gone`, `too_large`, `busy` (a file is still open),
+`bad_request` or `unavailable`. Pages live in the
 profile's `conduit-pages/<page_id>/` folder: `meta.json`, `v<N>.html` (a
 card's `v<N>.ui`) per version and `data.json`. A version holds up to 2 MB of HTML, a page's data
 up to 256 KB of JSON under keys of 1 to 128 letters, digits, `.`, `_` or
@@ -4428,9 +4466,18 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   `pre_tool_call` guards on cron jobs see it and can refuse it (0.249.0,
   notifier#1389): named "Call watch: <what>", checked every
   few minutes (picked from `for_minutes`), with a fixed run prompt. A
-  one-time event ("call me when the results are certified") or a time ("call
-  me at 12:46") is a watch too, set `once` and, for a slow event, checked
-  every few hours through `every_minutes`. A `once` watch stops after its
+  one-time event ("call me when the results are certified") is a watch too,
+  set `once` and, for a slow event, checked every few hours through
+  `every_minutes`. A call at a time ("call me at 12:46", "call me in 20
+  minutes") is a watch with `at`: the plugin works the time out on the
+  user's phone's clock, the job runs once, then, and its call is placed as
+  that run begins, so it rings when the run ends even if the model never
+  reports (only an `unless` can call it off): usually within two minutes of
+  the time instead of at the next check. A time outside the `hours` given with
+  it is refused, to be asked about. `how` is optional
+  there: what to look up first. The moment stays put when the user travels
+  afterwards, a sync never rings a finished one again, and one
+  that passed without a call (Hermes was off then) is listed as such. A `once` watch stops after its
   call (its job is paused and listed as finished; a sync of a note that
   still describes it leaves it so, and setting it again starts it over), so
   a later run that reads the event as over and then as back can't ring again (0.177.3, from sixgodgit's #775). The tools steer Hermes
@@ -4441,7 +4488,14 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   another. `sync` takes every watch the What's worth a call note describes
   (Conduit's "Have Hermes watch for this"): it changes and adds watches to
   match and lists the ones the note no longer mentions, which Hermes asks
-  about before removing. With calls off, or Call when I ask off, no watch is
+  about before removing. `hours` are the user's own, in the time zone their
+  phone last shared (Hermes' clock when it shares none), and a watch's run is
+  told the phone's time when the host's differs, so both follow them when
+  they travel (notifier#2083). A new watch or place rule names the toolsets
+  scheduled jobs are allowed (`platform_toolsets.cron`) plus Conduit's, since
+  Hermes 1.x gives a job that names none only its look-up tools; one set up
+  before that and still quiet is fixed by setting it again.
+  With calls off, or Call when I ask off, no watch is
   set up (listing and removing still work), since its call could never ring
   (0.249.0).
 - **A watch's runs:** each run checks and calls `conduit_watch_report` with
@@ -6426,6 +6480,14 @@ keeps it.
   /pulse` with `"private_pushes"`; `GET /pulse` says `"private_pushes"`.
   Capability `pulse_private`. With end-to-end encryption, the sealed push
   says `private`, for Conduit to write that line in its own language.
+- **What's urgent or due.** With end-to-end encryption, each Pulse push says
+  `pulse_due` inside the seal: how many cards on the Pulse screen are urgent,
+  due today or overdue once it lands, for Conduit's Urgent and due only
+  badge. That's a card about something remembered whose day has come, a
+  follow-up that couldn't wait, and a to-do Pulse found that was due within a
+  day; one done, put away, being done or held for the brief doesn't count,
+  nor do the brief, a report's news, birthdays and calendar events. `GET
+  /pulse/feed` says the same number as `due`. Capability `pulse_due`.
 - `hermes conduit-push pulse status` says whether private reminders are
   hidden, and how many time-sensitive pushes went today.
 
@@ -7275,7 +7337,8 @@ start from then on:
 A guest can't change the bot's model or settings, and can't use its slash
 commands. In a guest's chat the bot can't use Conduit's tools that act for you
 (your phone, calls, notifications, rooms); it can still show cards, mark
-the chat done and set that guest's own reminders. When the bot asks before doing
+the chat done, set that guest's own reminders and, if they allow it, read that
+guest's own phone. When the bot asks before doing
 something in a guest's chat, the guest is asked, not you: Allow once, Always
 allow or Deny. Always allow is kept for that guest on that bot only, never
 added to the bot's own list, and you can clear it. You can give a guest a
@@ -7375,11 +7438,26 @@ only the Watch. If you remove only the Watch, the guest can turn it on again
 while their iPhone still has access. Reminders come to the iPhone, never to the
 Watch alone.
 
+A guest can let a bot read their own iPhone or iPad (a Conduit update is
+needed): their calendar, their open reminders in Apple's Reminders app, and
+where they are. All three are off until the guest turns one on, per bot, on
+that device; you can't turn them on, and the bot never gets your phone instead.
+It only reads. When a guest asks the bot something that needs it, only the
+device they wrote on is asked, and it checks the guest's choice again each time.
+Location is asked for each time unless they choose Always allow, and in a chat
+others can see they're asked first. What the bot reads comes to this
+computer and to the AI model the bot uses, and it stays in the chat like
+anything else in it, so you can read it here, in a Private chat too. Conduit
+itself keeps an answer only until the bot takes it (`conduit-guests/phone.db`).
+Stop, a revoke, or taking the bot away ends a request that's still waiting, and
+sharing the bot again starts with everything off.
+
 Revoking a guest ends them on every device at once: a reply they're waiting
 on stops, their reminders go, and nothing they send is answered after. Their Private chats stay
 (still Private) unless you ask for them to go too. Removing one of their
-devices keeps the guest, but stops any reply they're waiting on, on their
-other devices too. Leaving, from the guest's side, is the same as a revoke
+devices keeps the guest and stops the replies that device asked for; one
+they asked for on another device goes on (just after a restart, those can stop
+too). Leaving, from the guest's side, is the same as a revoke
 that keeps their chats.
 
 ```bash
@@ -7397,7 +7475,8 @@ running it again, or the dashboard's next start, finishes it.
 Guests reach your Hermes through the rooms mailbox (above), with keys of their
 own: they never learn the inbox your Links use, and the mailbox only ever
 sees sealed envelopes. Conduit manages guests with these routes:
-`POST /guests/invites`, `GET /guests`, `PATCH /guests/{id}`,
+`POST /guests/invites`, `GET /guests` (its `shared_sessions` say which guest
+started each Shared chat, for the owner's chat lists), `PATCH /guests/{id}`,
 `DELETE /guests/{id}` (`?delete_chats=1` deletes their Private chats),
 `DELETE /guests/{id}/devices/{device}`, `DELETE /guests/{id}/allowed`
 (`?bot=&pattern=`) and `GET /guests/chat-authors?ids=`. Each refusal names
@@ -7423,6 +7502,14 @@ with `live`. How a call works:
   The guest gets no key, and OpenAI refuses any event the guest's device sends.
   The owner's ChatGPT sign-in is never used for a guest, and only OpenAI's own
   API is.
+- A Watch has no WebRTC, so its `guest.live` says `audio: "host"` instead of an
+  offer. This host then joins the call with the helper the owner's own Watch calls
+  use and passes the sound on, sealed, through the push relay
+  (`dashboard/api/guest_watch_live.py`). `guest.bots` lists the feature `watch-live`
+  where that can work: the profile is paired and the helper is already set up. The
+  relay grant is for sound alone, a Watch away for 45 seconds ends the call, and one
+  runs at a time per paired profile, since the relay carries two links a host and
+  the other is for the owner's own Watch.
 - What the voice hands over comes back as `guest.live.turn` and runs as an
   ordinary guest turn: the guest's tools, Shared or Private rules, daily
   messages and approvals, which only a tap on the guest's screen answers. Its
@@ -7451,7 +7538,8 @@ Reminders on the lane: a welcome and a `guest.bots` reply name `reminders` in
 bot's scheduled jobs by name and time. A reminder that comes round goes to each
 of their devices as `guest.reminder`. `guest.send`, `guest.classic`,
 `guest.live.turn` and `guest.reminders` may carry the device's time zone (`zone`), which is what "at five" means. The bot's
-tool is `conduit_reminders`; it works only in a guest's turn.
+tool is `conduit_reminders`; it works only in a guest's turn. So does
+`conduit_guest_phone`, which reads that guest's own phone.
 
 A reminder that calls (`how` is `call`) rings for a minute on each device whose
 app can: one that says `rings` beside its `zone`. Its `guest.reminder` and its

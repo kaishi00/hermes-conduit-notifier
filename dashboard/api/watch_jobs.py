@@ -1510,11 +1510,13 @@ class _WatchJobs:
             status = str(reply.get("status") or "").lower()
             if status == "rejected":
                 # Authority busy controls can reject *after* delivery. Only
-                # delivered:false rules that out. The TUI and gateway_chats'
+                # delivered:false rules that out, or a refusal by Hermes' own
+                # loop (issue 2112). The TUI and gateway_chats'
                 # stale_generation translation return an unfenced refusal.
                 if reply.get("delivered") is not False and (
                         "execution_generation" in reply or "authority_epoch" in reply or reply.get("delivered") is True):
-                    return "unconfirmed"
+                    if reply.get("delivered") is True or not core._refusal_kept_nothing(sid):
+                        return "unconfirmed"
                 return "not_running"
             if method == "session.steer":
                 return "redirected"

@@ -22,7 +22,7 @@ notification.
 | --- | --- |
 | The user asks to be called now ("call me", "can you call me?") | `conduit_call_user` with `asked_by_user: true`; it rings when this turn ends |
 | The user asked to be called when something is done ("call me when it's done") | `conduit_call_user` with `asked_by_user: true`, in the turn that has the result |
-| The user wants a call if something happens later ("call me if the site goes down"), or when a one-time event comes ("call me when the results are certified") | `conduit_call_watch`, action `set` (a call watch) |
+| The user wants a call if something happens later ("call me if the site goes down"), or when a one-time event comes ("call me when the results are certified"), or at a time ("call me at 16:54") | `conduit_call_watch`, action `set` (a call watch; `at` for a time) |
 | Conduit sent the user's What's worth a call note ("make my checks match this note") | `conduit_call_watch`, action `sync` |
 | This is a run of a call watch | `conduit_watch_report`, then reply exactly as it says |
 | Nobody asked, but the user would want this news right now | maybe `conduit_call_user` with `asked_by_user: false` (see When you decide) |
@@ -53,13 +53,21 @@ watch:
 - `how`: how a run checks it on its own: the command, address or page, and
   what counts as happening. If you don't know (which address, which page),
   ask the user first.
+- `at`: for a call at a time ("call me at 16:54", "call me in 20 minutes")
+  instead of when something happens: `16:54` (the next time it's that on
+  their phone), `in 20m`, or a date and time (`2026-10-11T16:54`, on their
+  phone's clock unless it ends in an offset). It calls once, at that time, so
+  leave out `for_minutes`, `every_minutes` and `once`. `how` is
+  optional then: what to look up first, for the call to open on. Name each
+  after what it's about ("take the bread out"): the same `what` with another
+  time moves the call.
 - `for_minutes`: how long it must keep happening before the call (0 calls on
   the first check that sees it).
-- `hours`: when calls are allowed, as HH:MM-HH:MM, if the user limited it.
+- `hours`: when calls are allowed, as HH:MM-HH:MM in the user's own time
+  zone (their phone's, wherever they are), if the user limited it.
 - `unless`: any other limit, in the user's words.
-- `once`: true for something that comes once and then stays true: a time
-  ("call me at 12:46"), results being certified, a parcel arriving. The
-  watch stops after its call. Leave it out for something that can happen
+- `once`: true for something that comes once and then stays true: results
+  being certified, a parcel arriving. The watch stops after its call. Leave it out for something that can happen
   again, like an outage.
 
 The tool picks how often to check and keeps track of each incident: it calls

@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import math
 import binascii
+import codecs
 import errno
 import os
 import posixpath
@@ -87,6 +88,8 @@ SEARCH_TIME_S = 8.0
 SSH_WALK_TIME_S = 13
 SSH_SEARCH_TIME_S = 26
 SSH_WALK_SLACK_S = 2
+# What one name found may take to say what it is, out of the walk's time.
+SSH_ROW_TIME_S = 3
 SNIPPET_CHARS = 160
 SEARCH_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 RECENT_LIMIT = 40
@@ -150,6 +153,16 @@ def _artifact_versions(files: Any) -> Dict[str, str]:
         if not isinstance(file.get("version"), str) or not _VERSION_RE.fullmatch(file["version"]):
             raise WorkspaceError(400, "Each file needs the version its check gave")
     return {file["id"]: file["version"] for file in files}
+
+
+# The names the denylists above know, as patterns for a shell on another machine.
+_SECRET_NAMES = (*sorted(_SENSITIVE_FILES), ".env.*",
+                 *(f"{name}{suffix}" for name in sorted(_SENSITIVE_FILES) for suffix in ("-wal", "-shm", "-journal")))
+
+
+def _any_case(pattern: str) -> str:
+    """A shell pattern that matches ``pattern`` in capitals or not."""
+    return "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isalpha() else ch for ch in pattern)
 
 
 def is_sensitive_name(name: str) -> bool:
@@ -948,18 +961,24 @@ def _search_file(path: str, lowered: str) -> List[Dict[str, Any]]:
 
 # Each script prints one record per line: base64 fields split by tabs, so any
 # name survives. Sizes and dates come from GNU stat, else BSD stat (macOS).
+# With $_in set to within, what asks about a file is stopped at $end too, and
+# rec prints nothing then.
 _STAT = r'''
-meta() {
-  if _ms=$(stat -c '%Y %s' -- "$1" 2>/dev/null); then printf '%s' "$_ms";
-  elif _ms=$(stat -f '%m %z' -- "$1" 2>/dev/null); then printf '%s' "$_ms";
-  else printf '0 0'; fi
+look() {  # what $1 is ($2 as rec's), then stat with $3 and $4: one command, so within stops all of it
+  if [ "$2" != l ] && [ -d "$1" ]; then printf 'd '; else printf 'f '; fi
+  exec stat "$3" "$4" -- "$1"
+}
+meta() {  # d or f, the date and the size
+  _ms=$(${_in-} look "$1" "$2" -c '%Y %s' 2>/dev/null) || _ms=$(${_in-} look "$1" "$2" -f '%m %z' 2>/dev/null) ||
+    _ms="${_ms%% *} 0 0"
+  printf '%s' "$_ms"
 }
 rec() {
   # $2 = l: a link shown as itself, not where it leads. $3: where a link
   # leads, sent along so a link to a secret stays out.
   _rt=${3:-}
-  if [ "$2" != l ] && [ -d "$1" ]; then kind=d; else kind=f; fi
-  set -- "$1" "$kind" $(meta "$1")
+  set -- "$1" $(meta "$1" "$2")
+  if [ -n "${_in-}" ] && [ $(date +%s) -ge $end ]; then return 1; fi  # stopped, or as good as
   if [ -n "$_rt" ]; then
     printf '%s\t%s\t%s\t%s\t%s\n' "$(printf '%s' "$1" | base64 | tr -d '\r\n')" "$2" "$3" "$4" \
       "$(printf '%s' "$_rt" | base64 | tr -d '\r\n')"
@@ -975,7 +994,8 @@ rec() {
 # command's own line break).
 _FOLDERS = r'''
 up() { case $1 in */*) up=${1%/*};; *) up=.;; esac; [ -n "$up" ] || up=/; }  # the folder $1 is in
-real() { real=$(cd -P -- "$1" 2>/dev/null && pwd -P && printf x) || return 1; real=${real%?x}; }  # where folder $1 is
+at() { [ -d "$1" ] || return 2; cd -P -- "$1" 2>/dev/null && pwd -P && printf x || return 1; }
+real() { real=$(${_in-} at "$1") || return; real=${real%?x}; }  # where folder $1 is; 2 when it isn't a folder
 said() { printf '__CONDUIT_FS_PATH__:'; printf '%s' "$1" | base64 | tr -d '\r\n'; echo; }
 '''
 # A walk ends each path with // and a line break: no path from find holds //, so
@@ -994,27 +1014,30 @@ within() {
 '''
 _UNBASE64 = "{ base64 -d 2>/dev/null || base64 -D; }"
 # The date, size and path of many files at once: a command for each would take
-# minutes for thousands of them.
+# minutes for thousands of them. GNU's stat keeps what it read back until the
+# end unless told not to, and one stopped at a file that hangs would lose it.
 _STAT_MANY = r'''
-if stat -c %Y / >/dev/null 2>&1; then within stat -c '%Y %s %n//' -- "$@"
+if stdbuf -oL stat -c %Y / >/dev/null 2>&1; then within stdbuf -oL stat -c '%Y %s %n//' -- "$@"
+elif stat -c %Y / >/dev/null 2>&1; then within stat -c '%Y %s %n//' -- "$@"
 elif stat -f %m / >/dev/null 2>&1; then within stat -f '%m %z %N//' -- "$@"
 else for f; do printf '0 0 %s//\n' "$f"; done; fi
 '''
 # BusyBox's grep can't end a path with a NUL (nor leave binary files out), so
-# there each file is asked by itself.
+# there each file is asked by itself. Each command is stopped by itself, not by
+# find, and one that was ends the rest.
 _GREP_MANY = r'''
-many() {
-  if echo x | grep -q --null --line-buffered x 2>/dev/null; then
-    exec grep -IinFH --null --line-buffered -m "$most" -- "$needle" "$@"
-  fi
-  trap 'kill $!; exit 143' TERM  # stopped: the file being read as well
+if echo x | grep -q --null --line-buffered x 2>/dev/null; then
+  within grep -IinFH --null --line-buffered -m "$most" -- "$needle" "$@"
+else
   for f; do
-    grep -qiF -- "$needle" "$f" &
-    wait $! && [ "$(head -c 4096 "$f" | tr -dc '\0' | wc -c)" -eq 0 ] || continue
+    within grep -qiF -- "$needle" "$f"
+    case $? in 0) ;; 1|2) continue;; *) exit 143;; esac
+    [ "$(within head -c 4096 "$f" | tr -dc '\0' | wc -c)" -eq 0 ] || continue
     within grep -inF -m "$most" -- "$needle" "$f" | while IFS= read -r l; do printf '%s\0%s\n' "$f" "$l"; done
+    [ $? -le 128 ] || exit 143
   done
-}
-within many "$@"
+  [ $(date +%s) -lt $end ] || exit 143
+fi
 '''
 _ERROR = "__CONDUIT_FS_ERROR__:"
 _PATH = "__CONDUIT_FS_PATH__:"
@@ -1127,12 +1150,12 @@ class SshWorkspace:
                 ' case "$real/" in "$root"/*|"$root/") return 0;; esac; return 1; }\n'
                 # Where $1 itself leads: a folder's real path, or a link's
                 # target, which must stay inside too.
-                'follows() { if [ -d "$1" ]; then real "$1" || return 1; r=$real;'
-                ' elif [ -L "$1" ]; then r=$(realpath -- "$1" 2>/dev/null && printf x)'
-                ' || r=$(readlink -f -- "$1" 2>/dev/null && printf x) || r=; r=${r%?x};'
+                'follows() { real "$1"; _fr=$?; if [ $_fr -eq 0 ]; then r=$real; elif [ $_fr -ne 2 ]; then return 1;'
+                ' elif [ -L "$1" ]; then r=$(${_in-} realpath -- "$1" 2>/dev/null && printf x)'
+                ' || r=$(${_in-} readlink -f -- "$1" 2>/dev/null && printf x) || r=; r=${r%?x};'
                 # Neither on an older BSD: follow the chain with plain readlink.
                 ' if [ -z "$r" ]; then _fl="$1"; _fn=0;'
-                ' while [ -L "$_fl" ] && [ $_fn -lt 32 ]; do _ft=$(readlink -- "$_fl" && printf x) || return 1; _ft=${_ft%?x};'
+                ' while [ -L "$_fl" ] && [ $_fn -lt 32 ]; do _ft=$(${_in-} readlink -- "$_fl" && printf x) || return 1; _ft=${_ft%?x};'
                 ' while :; do case $_ft in ?*/) _ft=${_ft%/};; *) break;; esac; done;'
                 ' case "$_ft" in /*) _fl="$_ft";; *) up "$_fl"; _fl="${up%/}/$_ft";; esac; _fn=$((_fn+1)); done;'
                 ' [ -L "$_fl" ] && return 1;'
@@ -1248,9 +1271,7 @@ class SshWorkspace:
         can't keep a NUL, and any other byte can be part of a name."""
         skip = " -o ".join([*(f"-name {shlex.quote(name)}" for name in sorted(HIDDEN_DIRS)),
                             *(f"-iname {shlex.quote(name)}" for name in sorted(_SENSITIVE_DIRS))])
-        secret = [*sorted(_SENSITIVE_FILES), ".env.*",
-                  *(f"{name}{suffix}" for name in sorted(_SENSITIVE_FILES) for suffix in ("-wal", "-shm", "-journal"))]
-        tests += "".join(f" ! -iname {shlex.quote(name)}" for name in secret)
+        tests += "".join(f" ! -iname {shlex.quote(name)}" for name in _SECRET_NAMES)
         ends = "\\;" if each else "+"
         # Nobody reading any more ends find too, not only this action.
         act = _WITHIN + "( " + action.strip() + '\n) >&3\n[ $? -le 128 ] || kill "$PPID"\n'
@@ -1301,15 +1322,24 @@ class SshWorkspace:
         # find's -iname treats *, ? and [ as patterns: escape them.
         pattern = "*" + "".join("\\" + ch if ch in "*?[]\\" else ch for ch in needle) + "*"
         walk = self._walk(root, f"-iname {shlex.quote(pattern)}", "printf '%s//\\n' \"$1\"", each=True)
+        # In a case, * goes past a /: a file's name is held against the last part alone.
+        secret_files = "|".join(map(_any_case, _SECRET_NAMES))
+        in_secret_dirs = "|".join(f"*/{_any_case(name)}/*" for name in sorted(_SENSITIVE_DIRS))
         name_lines = self._timed(
-            _STAT + self._guard(root) + f"( {walk} ) | {{ n=0; f=; while IFS= read -r l; do f=$f$l;"
+            _STAT + _WITHIN + self._guard(root) + f"( {walk} ) | {{ n=0; f=; _in=within; all=$end; while IFS= read -r l; do f=$f$l;"
             " case $f in *//) f=${f%//};; *) f=\"$f\n\"; continue;; esac;"
             f" case $f in *//cut) echo {_CUT}; break;; esac;"
-            # More than are listed: some can lead to a secret, and the ones that
-            # do are dropped below, before the others are counted.
-            f" n=$((n+1)); [ $n -le {2 * SEARCH_MAX_RESULTS} ] && [ $(date +%s) -lt $end ] || {{ echo {_CUT}; break; }};"
+            # A name whose file doesn't answer is left out, not the ones after it.
+            f" now=$(date +%s); [ $now -lt $all ] || {{ echo {_CUT}; break; }};"
+            f" end=$((now + {SSH_ROW_TIME_S})); [ $end -lt $all ] || end=$all;"
             # A link goes with where it leads, so one to a secret stays out.
-            ' if [ ! -L "$f" ]; then rec "$f"; elif follows "$f"; then rec "$f" "" "$r"; else rec "$f" l; fi; f=; done; }',
+            ' k=; r=; if [ -L "$f" ]; then'
+            f' if follows "$f"; then case $r/ in {in_secret_dirs}) f=; continue;; esac;'
+            f' case ${{r##*/}} in {secret_files}) f=; continue;; esac; else k=l; r=; fi; fi;'
+            # More than are listed: some can lead to a secret only Hermes knows,
+            # and those are dropped below, before the others are counted.
+            f" n=$((n+1)); [ $n -le {2 * SEARCH_MAX_RESULTS} ] || {{ echo {_CUT}; break; }};"
+            f' rec "$f" "$k" "$r" || echo {_CUT}; f=; done; }}',
             started, walks=2 if contents else 1)
         names = self._records(name_lines or [])
         truncated = name_lines is None or _CUT in name_lines or len(names) > SEARCH_MAX_RESULTS
@@ -1325,7 +1355,11 @@ class SshWorkspace:
             by_path: Dict[str, Dict[str, Any]] = {}
             lowered = needle.lower()
             begun = ""
-            for line in (raw or b"").decode("utf-8", errors="replace").split("\n"):
+            # Without the byte past the limit, which only says that there was
+            # more, and without a character that the limit cut in two.
+            text_read = codecs.getincrementaldecoder("utf-8")("replace").decode(
+                (raw or b"")[:SEARCH_MAX_OUTPUT_BYTES], final=len(raw or b"") <= SEARCH_MAX_OUTPUT_BYTES)
+            for line in text_read.split("\n"):
                 if line == _CUT:
                     truncated = True
                     break
@@ -1423,7 +1457,7 @@ class SshWorkspace:
             # The date is whole seconds: the file as it is now (its inode,
             # size and date to the nanosecond, GNU's stat or BSD's) is what
             # the look right before landing compares.
-            stale = (_STAT + f'set -- $(meta "$t"); [ "$1" = "{int(expected_mtime)}" ] || '
+            stale = (_STAT + f'set -- $(meta "$t" l); shift; [ "$1" = "{int(expected_mtime)}" ] || '
                      f'{{ echo {_ERROR}ESTALE; exit 1; }}\n'
                      'snap() { stat -c \'%i %s %y %z\' -- "$1" 2>/dev/null || stat -f \'%i %z %Fm %Fc\' -- "$1" 2>/dev/null'
                      ' || ls -lin -- "$1"; }\n'

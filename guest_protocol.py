@@ -34,6 +34,11 @@ A reminder that calls carries ``ring`` (until when it rings) in its
 ``guest.reminder``; a device whose app rings says so beside ``zone``
 (``rings``). ``guest.ring`` answers or declines one: the first device wins,
 and only an ok lets it speak. ``guest.ring_over`` tells the others.
+
+The guest's own phone (stage 6). A message says what the device that sent it
+would let this bot read (``phone``, of PHONE_KINDS). ``guest.phone`` asks that
+device for one of them, and ``guest.phone.answer`` answers with ``data`` or
+the ``code`` it didn't with (PHONE_CODES).
 """
 
 from __future__ import annotations
@@ -84,12 +89,15 @@ REMINDERS = "guest.reminders"
 REMINDER = "guest.reminder"
 RING = "guest.ring"
 RING_OVER = "guest.ring_over"
+# Stage 6: the guest's own calendar, reminders or location, asked of the device that sent the turn.
+PHONE = "guest.phone"
+PHONE_ANSWER = "guest.phone.answer"
 # A guest's Apple Watch: a device of its own, let in by the guest's iPhone (``do``: invite, remove), which it
 # can also leave by itself (leave) without ending the guest's access on the iPhone, as LEAVE does.
 WATCH = "guest.watch"
 WATCH_ACTIONS = ("invite", "remove", "leave")
 KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, CLASSIC, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH,
-                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS, WATCH, RING})
+                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS, PHONE_ANSWER, WATCH, RING})
 
 TURN_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 # The chat id is the Hermes session id.
@@ -111,8 +119,19 @@ MAX_FILES_PER_SEND = 10
 # The most chunks one guest.file answers.
 FILE_WINDOW = 16
 # What this owner's lane takes past stage 2, on a welcome and a bots reply: the guest app offers + and the
-# mic, registers for notifications, and shows Reminders, only when its owner's plugin says so.
-FEATURES = ("files", "push", "reminders", "watch")
+# mic, registers for notifications, and shows Reminders and what bots can see, only when its owner's plugin says so.
+FEATURES = ("files", "push", "reminders", "watch", "phone")
+# On a bots reply, when this host can carry a Live call's sound to a Watch.
+WATCH_LIVE = "watch-live"
+PHONE_KINDS = ("calendar", "reminders", "location")
+PHONE_CODES = frozenset({"off", "denied", "not_allowed", "open_app", "failed", "over"})
+PHONE_MAX_DAYS = 31
+# The most entries an answer has (``more`` says there were others), and the longest title or place.
+PHONE_MAX_ROWS = 100
+PHONE_MAX_WORDS = 200
+_ASK_ID = re.compile(r"^[0-9a-f]{32}\Z")
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+_WALL = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?\Z")
 REMINDER_ACTIONS = ("list", "pause", "resume", "delete")
 _REMINDER_ID = re.compile(r"^[0-9a-f]{16}\Z")
 RING_ACTIONS = ("answer", "decline")
@@ -361,6 +380,93 @@ def ring_over_body(delivery: str, outcome: str) -> dict:
     return {"id": delivery, "outcome": _outcome(outcome)}
 
 
+def phone_id(ask: str) -> str:
+    """A ``guest.phone``'s envelope id."""
+    return f"a.{ask}"
+
+
+def phone_body(ask: str, turn: str, chat: str, bot: str, grant: str, kind: str, audience: str, until: int, *,
+               first: Optional[str] = None, last: Optional[str] = None) -> dict:
+    """What a bot asks the device that sent ``turn`` for. ``first`` and ``last``
+    are days where the device is, both included. ``audience`` is who can read
+    the chat the answer lands in: ``private``, or ``shared`` with others. ``grant`` is the marker ``guest.bots``
+    gave the device when it turned a switch on: under another the switches are off."""
+    if not _ASK_ID.match(ask) or not _DIGEST.match(grant) or kind not in PHONE_KINDS or audience not in ("private", "shared"):
+        raise _malformed("a guest.phone names an ask, what it's for and who can read it")
+    body = {"ask": ask, "turn": _turn_id(turn), "chat": _chat_id(chat), "bot": _bot(bot), "grant": grant, "kind": kind,
+            "audience": audience, "until": _counter(until)}
+    for key, day in (("from", first), ("to", last)):
+        if day is not None:
+            if not _DAY.match(day):
+                raise _malformed("a day is YYYY-MM-DD")
+            body[key] = day
+    return body
+
+
+def _phone_answer(body: dict) -> dict:
+    """A clean ``guest.phone.answer``: only the fields below, each checked."""
+    ask = body.get("ask")
+    if not isinstance(ask, str) or not _ASK_ID.match(ask):
+        raise _malformed("ask is a guest.phone's")
+    if body.get("ok") is not True:
+        if not isinstance(body.get("code"), str) or body["code"] not in PHONE_CODES:
+            raise _malformed("code is one of PHONE_CODES")
+        return {"ask": ask, "code": body["code"]}
+    data = body.get("data")
+    if not isinstance(data, dict):
+        raise _malformed("data is an object")
+    if isinstance(data.get("location"), dict):
+        return {"ask": ask, "data": {"location": _phone_location(data["location"])}}
+    for key, read in (("events", _phone_event), ("reminders", _phone_reminder)):
+        rows = data.get(key)
+        if isinstance(rows, list) and len(rows) <= PHONE_MAX_ROWS:
+            clean: dict = {key: [read(row) for row in rows], "more": data.get("more") is True}
+            zone = data.get("zone")
+            if isinstance(zone, str) and _ZONE_TEXT.match(zone):
+                clean["zone"] = zone
+            return {"ask": ask, "data": clean}
+    raise _malformed("data has events, reminders or a location")
+
+
+def _phone_words(row: Any, key: str) -> str:
+    value = row.get(key) if isinstance(row, dict) else None
+    if not isinstance(value, str) or len(value) > PHONE_MAX_WORDS:
+        raise _malformed(f"{key} is at most {PHONE_MAX_WORDS} characters")
+    return value
+
+
+def _phone_wall(row: dict, key: str) -> str:
+    value = row.get(key)
+    if not isinstance(value, str) or not _WALL.match(value):
+        raise _malformed(f"{key} is a local date, or a date and time")
+    return value
+
+
+def _phone_event(row: Any) -> dict:
+    event = {"title": _phone_words(row, "title"), "start": _phone_wall(row, "start"), "end": _phone_wall(row, "end"),
+             "all_day": row.get("all_day") is True}
+    if row.get("place") is not None:
+        event["place"] = _phone_words(row, "place")
+    return event
+
+
+def _phone_reminder(row: Any) -> dict:
+    reminder = {"title": _phone_words(row, "title")}
+    if row.get("due") is not None:
+        reminder["due"] = _phone_wall(row, "due")
+    return reminder
+
+
+def _phone_location(row: dict) -> dict:
+    lat, lon = row.get("lat"), row.get("lon")
+    for value, most in ((lat, 90), (lon, 180)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not -most <= value <= most:
+            raise _malformed("lat and lon are degrees")
+    # About 100 metres, whatever the device sent.
+    return {"lat": round(lat, 3), "lon": round(lon, 3), "accuracy_m": max(100, _int_from(row.get("accuracy_m"), 0, "accuracy_m")),
+            "at": _int_from(row.get("at"), 0, "at")}
+
+
 def stream_body(turn_id: str, n: int, items: list[dict]) -> dict:
     if not isinstance(items, list) or not items:
         raise _malformed("a guest.stream body has at least one item")
@@ -576,6 +682,9 @@ def parse_request(kind: str, body: Any) -> dict:
             out["zone"] = zone  # one this host doesn't know is passed over, never a refusal
         if body.get("rings") is True:
             out["rings"] = True
+        if kind != REMINDERS and isinstance(body.get("phone"), list):
+            # What an app from after this one adds is passed over too.
+            out["phone"] = [what for what in PHONE_KINDS if what in body["phone"]]
     if kind == JOIN:
         for key, pattern, what in _JOIN_FIELDS:
             value = body.get(key)
@@ -602,9 +711,15 @@ def parse_request(kind: str, body: Any) -> dict:
         out["call"] = _turn_id(body.get("call"))
         out["bot"] = _bot(body.get("bot"))
         out["classic"] = _marker(body)
-        out["sdp"] = _string(body, "sdp", MAX_SDP)
-        if not out["sdp"].startswith("v=0"):
-            raise _malformed("sdp is a WebRTC offer")
+        if "audio" in body:
+            # A Watch, which has no WebRTC: the host carries the sound (dashboard/api/guest_watch_live.py).
+            if body["audio"] != "host" or "sdp" in body:
+                raise _malformed("audio is host, and then there is no sdp")
+            out["audio"] = "host"
+        else:
+            out["sdp"] = _string(body, "sdp", MAX_SDP)
+            if not out["sdp"].startswith("v=0"):
+                raise _malformed("sdp is a WebRTC offer")
     elif kind in (LIVE_ON, LIVE_END):
         out["call"] = _turn_id(body.get("call"))
     elif kind in (SEND, CLASSIC, LIVE_TURN):
@@ -687,6 +802,8 @@ def parse_request(kind: str, body: Any) -> dict:
         if body.get("did") not in RING_ACTIONS:
             raise _malformed("did is answer or decline")
         out.update(id=wanted, did=body["did"])
+    elif kind == PHONE_ANSWER:
+        out.update(_phone_answer(body))
     elif kind == WATCH:
         out["do"] = body.get("do")
         if out["do"] not in WATCH_ACTIONS:

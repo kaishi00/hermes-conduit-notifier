@@ -139,7 +139,8 @@ def test_a_guest_turn_cannot_call_the_owner_or_read_their_phone(ledger):
                  plugin.location_tool.TOOL_NAME, plugin.settings_tool.TOOL_NAME):
         result = _tool("api_priv_a", name)
         assert _blocked(result), name
-        assert result["message"] == f"{name} isn't available to guests."
+        assert result["message"] == f"{name} isn't available to guests." + (
+            guest_rules.PHONE_HINT if name in guest_rules.OWNERS_PHONE_TOOLS else "")
     # A Shared guest's turn is held to the same list.
     ledger.begin("turn-0902", "g-c", "api_shared_c", "laifu")
     assert _blocked(_tool("api_shared_c", plugin.call_tool.TOOL_NAME))
@@ -155,7 +156,7 @@ def test_every_registered_conduit_tool_is_blocked_unless_allowed(monkeypatch, tm
                  plugin.settings_tool.TOOL_NAME, plugin.phone_tool.PHONE_TOOL):
         assert name in registered, name
     assert guest_rules.GUEST_CONDUIT_TOOLS == {plugin.show_tool.TOOL_NAME, plugin.chat_done_tool.TOOL_NAME,
-                                               plugin.guest_reminders_tool.TOOL_NAME}
+                                               plugin.guest_reminders_tool.TOOL_NAME, plugin.guest_phone_tool.TOOL_NAME}
     turn = guest_rules.GuestTurn(ledger_module.Ledger(ledger.root).begin("turn-0903", "g-a", "api_priv_a",
                                                                           "laifu")[0], private=True)
     for name in guest_rules.conduit_tool_names():
@@ -163,7 +164,8 @@ def test_every_registered_conduit_tool_is_blocked_unless_allowed(monkeypatch, tm
         if name in guest_rules.GUEST_CONDUIT_TOOLS:
             assert block is None, name
         else:
-            assert block == f"{name} isn't available to guests.", name
+            hint = guest_rules.PHONE_HINT if name in guest_rules.OWNERS_PHONE_TOOLS else ""
+            assert block == f"{name} isn't available to guests." + hint, name
     # The owner's turn is never held by it.
     assert all(guest_rules.tool_block(name, None) is None for name in guest_rules.conduit_tool_names())
 

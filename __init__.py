@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator
 from hermes_constants import get_hermes_home
 
 from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, carried_rows, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compacting_shown, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
-               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_manage_tool, feed_tool, forks, guest_admissions, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
+               desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_manage_tool, feed_tool, forks, guest_admissions, guest_phone_tool, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
@@ -330,6 +330,8 @@ def register(ctx: Any) -> None:
     link_ask_tool.register(ctx, is_child=_is_child, profile=_current_profile)
     # A guest's own reminders (guest access, stage 5): only in that guest's turns.
     guest_reminders_tool.register(ctx, whose=_guest_sandbox)
+    # A guest's own calendar, reminders and location, from the phone they wrote on (stage 6): only in their turns.
+    guest_phone_tool.register(ctx, whose=_guest_sandbox)
     # Bot workstreams (designs/bot-mode-coordinator): a bot's Bot Chat
     # coordinates work sessions of its own; on for every bot unless turned off.
     work_tool.register(ctx, is_child=_is_child)
@@ -436,6 +438,8 @@ def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
     # execute_code call's task: every rule below reads it as that call's chat
     # and turn (notifier#784).
     session_id, turn_id = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"), kwargs.get("task_id"))
+    # Under the ids the call's handler gets.
+    tool_dispatch.note_turn(kwargs.get("session_id"), kwargs.get("task_id"), turn_id)
     if not _is_child(kwargs.get("session_id")):
         # The chat such a call is from can only take a mark back (never set one).
         owner = session_id
@@ -1289,6 +1293,7 @@ def _post_llm_call(**kwargs: Any) -> None:
         count=copy.get("count"),
         level=copy.get("level"),
         private=copy.get("private") is True,
+        pulse_due=copy.get("pulse_due"),
         room={"id": room[0]} if room else None,
         slot=slot,
         place=where,
@@ -2518,6 +2523,32 @@ def _approval_turn(kwargs: dict[str, Any]) -> str:
     return (work_tool.agent_chat(session_id, _child_root(session_id)) if session_id else "") or session_id
 
 
+# A chat's own route on this host, which names the session it was made for.
+_LOCAL_ROUTE = re.compile(r"agent:[^:]+:local:dm:([^:\s]+)")
+
+
+def _approval_chat(kwargs: dict[str, Any]) -> str:
+    """The session whose chat shows an approval's card, which its push, call
+    and Needs you row open. Hermes asks under ``session_key``, which on 1.x is
+    the chat's route and no session it can resume (notifier issue 2076). A
+    delegate agent's approval shows in the chat that started the agent."""
+    session = _approval_turn(kwargs)
+    parent = _spawned_by(_child_root(session)) if session else ""
+    if session and not parent:
+        return session
+    # An agent's: the route names the chat itself, whichever agents between
+    # them have ended since.
+    key = _text(kwargs.get("session_key"))
+    route = _LOCAL_ROUTE.fullmatch(key)
+    if route:
+        return route.group(1)
+    seen = {session}
+    while parent and parent not in seen:
+        seen.add(parent)
+        session, parent = parent, _spawned_by(_child_root(parent))
+    return session or key
+
+
 def _owner_approval(kwargs: dict[str, Any]) -> None:
     session_id = _text(kwargs.get("session_key"))
     description = _text(kwargs.get("description"))
@@ -2526,6 +2557,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_id, "approval")
     turn_session = _approval_turn(kwargs)
     wait_session = turn_session or session_id
+    chat = _approval_chat(kwargs)
     _quietly(work_tool.needs_you, wait_session, description)
     _quietly(work_tool.steps_wait, wait_session, _approval_named(kwargs))
     # The event id deliberately excludes `id(kwargs)`: CPython recycles ids, so
@@ -2556,6 +2588,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         "approval.needed",
         identifier=event_id("approval", session_id, turn_id, kwargs.get("pattern_key"), kwargs.get("command")),
         session_id=session_id,
+        stored_session_id=chat,
         profile=_current_profile(),
         profile_name=_bot_name(),
         title=f"Approval needed · {named}" if named else _titled("Approval needed", session_id),
@@ -2614,7 +2647,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         # With alert calls on, an approval left unanswered for a minute calls the
         # user too (#449), beside the answerable notification.
         calls.alert(session_id, "approval", description, profile=_current_profile(),
-                    turn_session_id=turn_session, age_s=time.monotonic() - raised, still_asked=still_asked)
+                    turn_session_id=turn_session, opens=chat, age_s=time.monotonic() - raised, still_asked=still_asked)
         keep_waiting()
 
     def keep_waiting() -> None:
@@ -2625,7 +2658,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         # way, whatever the alert calls, once its push went (Approve only for a
         # command the push could show: calls_store.answer_pushed_approval).
         if session_id and description and calls.note_waiting(
-                session_id, "approval", turn_session_id=turn_session,
+                session_id, "approval", turn_session_id=turn_session, opens=chat,
                 description=description, command=_command, title=room_title or _session_title(session_id),
                 room=room[0] if room else "",
                 pushed=bool(queued)):
@@ -3310,7 +3343,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # When to draw a board instead of writing it out (show_tool).
         ("board", None if child else (lambda: _untold_board_rule(kwargs.get("platform"), session_id, told))),
         # A call watch's run on an older prompt: how to reach the report (call_watches).
-        ("watch_run", None if child else (lambda: _watch_run_note(session_id, kwargs.get("task_id")))),
+        ("watch_run", None if child else (lambda: _watch_run_note(session_id, kwargs.get("task_id"), kwargs.get("turn_id")))),
         ("progress", None if child or forks.inside() else (lambda: standing_notes.unless_told(notify_tool.progress_note(), told))),
     ]
     context = "\n\n".join(note for note in _run_notes(steps, started) if note)
@@ -3394,9 +3427,9 @@ def _computer_note() -> str | None:
         return None
 
 
-def _watch_run_note(session_id: str, task_id: Any) -> str | None:
+def _watch_run_note(session_id: str, task_id: Any, turn_id: Any = None) -> str | None:
     try:
-        return call_watches.run_note(session_id, task_id)
+        return call_watches.run_note(session_id, task_id, turn_id)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: call watch prompt refresh failed", exc_info=True)
         return None

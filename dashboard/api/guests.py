@@ -343,8 +343,9 @@ async def post_guest_invite(request: Request, response: Response) -> Any:
 async def get_guests(request: Request, response: Response) -> Any:
     """Every guest with their devices, usage today and this month (turns, and
     tokens where Hermes reported them), Always allows and whether they're
-    revoked (a revoke still finishing), and ``private_sessions``: the
-    Private guest chats the owner's chat lists leave out."""
+    revoked (a revoke still finishing), ``private_sessions``: the Private
+    guest chats the owner's chat lists leave out, and ``shared_sessions``:
+    who started each Shared chat a guest did."""
     response.headers["Cache-Control"] = "no-store"
     handlers = _module("guest_handlers")
     return await _route(request, lambda loop: handlers.owner_view(loop.records, loop.ledger), "list")
@@ -483,8 +484,9 @@ async def delete_guest(guest_id: str, request: Request, response: Response, dele
 @router.delete("/guests/{guest_id}/devices/{device_id}")
 async def delete_guest_device(guest_id: str, device_id: str, request: Request, response: Response) -> Any:
     """Ends one of a guest's devices; the guest and their other devices
-    stay. The ledger doesn't say which device a turn streams to, so every
-    running turn of the guest's stops, on their other devices too."""
+    stay. Only the running replies it asked for stop: one another device
+    asked for goes on, but only while this process runs it (just after a
+    restart those can stop too)."""
     response.headers["Cache-Control"] = "no-store"
 
     def build() -> None:

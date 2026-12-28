@@ -899,6 +899,14 @@ def _authority_agent(session_id: Any) -> Optional[tuple]:
     return _gateway_chats().authority_agent(session_id) if _gateway_runner() is not None else None
 
 
+def _refusal_kept_nothing(session_id: Any) -> bool:
+    if _gateway_runner() is None:
+        return False
+    # After an update these routes can run beside the older package until a restart: unknown, as before.
+    known = getattr(_gateway_chats(), "refusal_kept_nothing", None)
+    return bool(known(session_id)) if callable(known) else False
+
+
 def _authority_scope(authority: Any) -> Any:
     return _gateway_chats().authority_scope(authority)
 

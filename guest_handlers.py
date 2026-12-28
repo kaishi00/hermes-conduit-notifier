@@ -68,7 +68,7 @@ import json
 from pathlib import Path
 
 from . import (guest_chats, guest_desk, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol,
-               guest_records, guest_reminders, guest_turns, room_mailbox, room_setup, sealing, session_titles)
+               guest_phone, guest_records, guest_reminders, guest_turns, room_mailbox, room_setup, sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .guest_lane import GuestPeer
@@ -297,11 +297,8 @@ def answer_existing(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Tur
 # --- Handlers ---------------------------------------------------------------------
 
 
-def _classic_marker(guest: guest_records.Guest, device: str, bot: str) -> str:
-    # A precondition, not a credential. Do not disclose a profile marker or an
-    # editable owner revision. Re-adding this bot rotates its epoch, not others'.
-    binding = [guest.id, device, bot, guest.mode, dict(guest.identities).get(bot), dict(guest.grant_epochs).get(bot)]
-    return hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+# A call's grant, and what a phone's switches are bound to.
+_classic_marker = guest_records.grant_marker
 
 
 def _note_zone(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict, *,
@@ -466,6 +463,11 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     if "call" in request and not loop.calls.bind(request, turn.id, turn.chat_id):
         _drop_begun(loop, turn, "call_ended", forgotten=False)
         return refused(request, "call_ended")
+    if "phone" in request:
+        try:
+            loop.phone.note_turn(guest, peer.id, turn, request["phone"])
+        except Exception as exc:  # noqa: BLE001 - the message still goes; its bot just can't ask this phone
+            logger.info("A guest message's device not kept (%s)", type(exc).__name__)
     accept(loop, peer, request, turn)
     loop.start_turn(guest, peer, turn, endpoint, message)
     return None
@@ -635,6 +637,10 @@ def on_stop(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, code)
     if turn.state not in _LIVE:
         return guest_protocol.reply_body(request["req"], {"state": turn.state})
+    try:
+        loop.phone.end_turn(turn.id)
+    except sqlite3.Error as exc:
+        logger.warning("A stopped turn's ask of the guest's phone not ended yet (%s)", type(exc).__name__)
     if not loop.stop_turn(turn.id) and turn.run_id:
         # Not a turn this process runs (a restart's orphan, ended lost on the next pass): stop its run anyway.
         try:
@@ -932,6 +938,8 @@ def finish_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, gu
         return
     _welcome(loop, peer, request, guest, invite, token)
     logger.info("A guest's interrupted join finished")
+    if invite.parent is not None:
+        _trim_watches(loop, guest, invite.parent, joined=peer.id)
 
 
 def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest: guest_records.Guest,
@@ -962,7 +970,8 @@ def on_bots(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         extra["classic"] = _classic_marker(guest, peer.id, bot)
     body = guest_protocol.reply_body(request["req"], {"bots": bot_list(loop.home, guest.live_bots, guest=guest, files=loop.files,
                                                                                           live=loop.calls.ready),
-                                                      "features": list(guest_protocol.FEATURES), **extra})
+                                                      "features": [*guest_protocol.FEATURES, *([guest_protocol.WATCH_LIVE] if any(
+                                                          map(loop.calls.carries, guest.live_bots)) else [])], **extra})
     if guest_protocol.encoded_len(body) > guest_protocol.DONE_PART_BYTES:
         return refused(request, "too_large")
     return body
@@ -1019,6 +1028,14 @@ def _remove_watches(loop: "GuestLoop", guest: guest_records.Guest, device_ids: l
     loop.run_chore(f"watch-{guest.id}-{device_ids[0] if device_ids else 'none'}", remove)
 
 
+def _forget_watch_asks(loop: "GuestLoop", device_ids: list[str]) -> None:
+    """These devices are gone, and any invite waiting for one's Watch with them."""
+    for device_id in device_ids:
+        loop.watch_asked.pop(device_id, None)
+        loop.watch_invites.pop(device_id, None)
+    loop.sweep_invites_soon()  # an invite another process made, or one from before a restart, isn't in these
+
+
 def _trim_watches(loop: "GuestLoop", guest: guest_records.Guest, parent: str, *, joined: str) -> None:
     """A Watch set up again joins as a new device: the ones heard from longest ago make room."""
     older = sorted((d for d in _watches_of(guest, parent) if d.id != joined), key=lambda d: (d.last_seen, d.joined_at))
@@ -1038,14 +1055,21 @@ def on_watch(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", r
     if child:
         _remove_watches(loop, guest, [peer.id])
         return None  # answered by the guest.revoked its removal sends
+    if (kept := loop.ledger.reply(guest.id, request["req"])) is not None:
+        return kept  # answered, or passed over for a newer one, before
     # What this device asked last. A switch turned off while an invite is being made ends that invite.
+    before = loop.watch_asked.get(peer.id)
+    if before not in (None, request["req"]) and loop.ledger.reply(guest.id, before) is None:
+        # Kept, so the earlier one arriving again is answered and never acted on: it would undo this one.
+        loop.ledger.remember_reply(guest.id, before, guest_protocol.reply_body(before, code="unavailable"))
     loop.watch_asked[peer.id] = request["req"]
     if request["do"] == "remove":
         loop.records.cancel_watch_invite(peer.id)
+        loop.watch_invites.pop(peer.id, None)
+        loop.sweep_invites_soon()
 
         def answer(gone: bool) -> None:
-            loop.watch_invites.pop(peer.id, None)
-            loop._send_reply(None, peer, guest_protocol.reply_body(request["req"], {"watch": False}) if gone
+            loop._send_reply(guest, peer, guest_protocol.reply_body(request["req"], {"watch": False}) if gone
                              else refused(request, "unavailable"))
 
         # Read again: one may have joined since this request's guest was read.
@@ -1061,17 +1085,20 @@ def on_watch(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", r
         try:
             # The same request again gets the same invite: a new one would end the one on its way.
             known = loop.watch_invites.get(peer.id)
-            if known is not None and known[0] == request["req"]:
+            if known is not None and known[0] == request["req"] and known[1]["data"]["expires_at"] > loop.clock():
                 body = known[1]
             else:
                 made = invite_link(loop.root, guest.name, guest.mode, guest.bots, guest_id=guest.id,
                                    owner=request.get("owner"), loop=loop, parent=peer.id)
+                loop.sweep_invites_soon()  # it took the place of any before it, one from before a restart included
                 if loop.watch_asked.get(peer.id) != request["req"]:
                     loop.records.cancel_invite(made["invite"]["id"])
-                    return
-                body = guest_protocol.reply_body(request["req"], {"url": made["url"],
-                                                                 "expires_at": made["invite"]["expires_at"]})
-                loop.watch_invites[peer.id] = (request["req"], body)
+                    loop.sweep_invites_soon()
+                    body = refused(request, "unavailable")  # a newer switch took its place
+                else:
+                    body = guest_protocol.reply_body(request["req"], {"url": made["url"],
+                                                                     "expires_at": made["invite"]["expires_at"]})
+                    loop.watch_invites[peer.id] = (request["req"], body)
         except Exception as exc:  # noqa: BLE001 - the guest hears something, never silence
             code = getattr(exc, "code", None)
             logger.info("A guest's Watch invite wasn't made (%s)", code or type(exc).__name__)
@@ -1101,9 +1128,8 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     reminders are deleted, their turns are stopped and closed, each device is told, each device's sender
     is deleted with what it left, the ledger forgets them (turns, replies,
     Always allows; with ``delete_chats`` their Private chats too, each
-    deleted in Hermes first, and the ledger rows of the Shared chats they
-    started, which stay in Hermes as ordinary chats of the bot), and the
-    record goes. A Private chat Hermes didn't delete (or whose delete
+    deleted in Hermes first; a Shared chat they started stays in Hermes, and
+    its row stays with it), and the record goes. A Private chat Hermes didn't delete (or whose delete
     raised) keeps its row, so it stays Private. A device whose sender
     couldn't be deleted raises after the rest were tried, the record kept
     revoked, so revoking again finishes it.
@@ -1119,12 +1145,17 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
         loop.reminders.store.forget_guest(guest_id)
     except sqlite3.Error as exc:
         logger.warning("A revoked guest's reminders not deleted yet (%s)", type(exc).__name__)
+    try:
+        loop.phone.forget(guest_id)  # what their phone answered and no bot has yet
+    except sqlite3.Error as exc:
+        logger.warning("What a revoked guest's phone answered not deleted yet (%s)", type(exc).__name__)
     calls = loop.calls.end_for(guest_id, "revoked")
     try:
         loop.end_guest_turns(guest_id)  # before the wait: a running turn is stopped at once
     finally:
         loop.calls.wait_closed(calls)
     _forget_pushes(guest)  # the record goes below, and every pairing with it
+    _forget_watch_asks(loop, [d.id for d in guest.devices])
     for device in guest.devices:
         _tell_revoked(loop, device.id)
     failed: Optional[Exception] = None
@@ -1160,10 +1191,11 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     loop.ledger.forget_guest(guest_id, chats=delete_chats and not kept)
     if delete_chats and kept:
         for chat in loop.ledger.chats_of(guest_id):
-            if chat.id not in kept:
+            if chat.mode == "private" and chat.id not in kept:
                 loop.ledger.forget_chat(chat.id)
     # Again now their turns are over (one may have set another), and it must work before the record goes.
     loop.reminders.store.forget_guest(guest_id)
+    loop.phone.forget(guest_id)
     loop.records.forget(guest_id)
     # A send that began its turn after the ledger forgot the guest, and read the record (revoked)
     # before it went, ended that turn without running it: its row goes too.
@@ -1175,9 +1207,9 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     """Ends one of a guest's devices; the guest and their others stay, but for
     the Watches it let in, which go with it. The
     device leaves the record first (its envelopes are answered
-    ``guest.revoked`` from then), the guest's running turns are stopped and
-    closed (the ledger doesn't say which device a turn streams to, so the
-    guest's turns on their other devices stop too), the device is told, and
+    ``guest.revoked`` from then), its running turns are stopped and closed (one
+    another of the guest's devices sent goes on, when this process runs it: the
+    ledger doesn't say which device sent a turn, so any other stops too), the device is told, and
     its sender goes with what it left. A removal whose sender delete failed
     or whose run stops didn't all go through (``run_still_going``) is
     finished by asking again: for a device no guest has that the lane still
@@ -1186,7 +1218,7 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     guest = loop.records.get(guest_id)
     if guest is None or all(d.id != device_id for d in guest.devices):
         if guest is not None and loop.records.by_device(device_id) is None and loop.lane.peer(device_id) is not None:
-            loop.end_guest_turns(guest_id)  # a removal whose stops didn't all go through tries them again
+            loop.end_guest_turns(guest_id, devices={device_id})  # its stops didn't all go through: tried again
             _tell_revoked(loop, device_id)
             loop.lane.forget(device_id)
             logger.info("A removed guest device's sender was deleted")
@@ -1194,11 +1226,17 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
         raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
     gone = [device_id, *(d.id for d in _watches_of(guest, device_id))]
     loop.records.remove_device(guest_id, device_id)
+    try:
+        for each in gone:  # its Watches too: an ask of any of them ends with it
+            loop.phone.forget(guest_id, each)
+    except sqlite3.Error as exc:
+        logger.warning("What a removed device answered not deleted yet (%s)", type(exc).__name__)
     calls = [call for each in gone for call in loop.calls.end_for(guest_id, "revoked", each)]
     for each in gone:
         _forget_pushes(guest, each)
+    _forget_watch_asks(loop, gone)
     try:
-        loop.end_guest_turns(guest_id)
+        loop.end_guest_turns(guest_id, devices=set(gone))
     finally:
         loop.calls.wait_closed(calls)
     for each in reversed(gone):
@@ -1225,10 +1263,27 @@ def guest_row(guest: guest_records.Guest, ledger: guest_ledger.Ledger) -> dict:
 
 
 def owner_view(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger) -> dict:
-    """The owner's guests, and the Private guest chats the owner's apps leave
-    out of their chat lists (``private_sessions``)."""
-    return {"guests": [guest_row(guest, ledger) for guest in records.all()],
-            "private_sessions": sorted(ledger.private_chat_ids())}
+    """The owner's guests, the Private guest chats the owner's apps leave out
+    of their chat lists (``private_sessions``), and who started each Shared
+    chat a guest did (``shared_sessions``: ``{id, bot, guest, name}``, for the
+    label in those lists). ``name`` is None once the guest's record is gone:
+    the chat is still a guest's, and nobody's name is kept for it. One whose
+    bot is gone and its name another's now is left out, so it never labels the
+    new bot's chat. A chat in neither list was started by the owner, or by
+    nobody the ledger knows."""
+    guests = records.all()
+    names = {guest.id: guest.name for guest in guests}
+    bots: dict = {}
+    shared = []
+    for chat in ledger.shared_chats():
+        made = (chat.profile, chat.profile_identity)
+        if made not in bots:
+            bots[made] = records.bot_now(*made)
+        if bots[made] is not None:
+            shared.append({"id": chat.id, "bot": bots[made], "guest": chat.started_by,
+                           "name": names.get(chat.started_by)})
+    return {"guests": [guest_row(guest, ledger) for guest in guests],
+            "private_sessions": sorted(ledger.private_chat_ids()), "shared_sessions": shared}
 
 
 def chat_authors(records: guest_records.GuestRecords, ledger: guest_ledger.Ledger, chat_ids: list[str]) -> dict:
@@ -1448,6 +1503,23 @@ def on_ring(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     return guest_protocol.reply_body(request["req"], {**words, "bot": call.profile, "due": call.due})
 
 
+def on_phone_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """What a guest's phone answers a bot's ask with. Kept for the tool that waits for it only while
+    the ask, its turn and the grant it was made under all stand, and only from the device that was asked."""
+    asked = loop.phone.asked(request["ask"], guest.id, peer.id)
+    if asked is None:
+        return refused(request, "over")
+    turn_id, kind = asked
+    if not guest_phone.live(loop.records.get(guest.id), loop.ledger.get(turn_id), loop.phone.sender(turn_id)):
+        return refused(request, "over")
+    if "data" in request and {"calendar": "events"}.get(kind, kind) not in request["data"]:
+        return refused(request, "malformed")  # not what was asked for
+    answer = {key: request[key] for key in ("data", "code") if key in request}
+    if not loop.phone.answer(request["ask"], guest.id, peer.id, answer):
+        return refused(request, "over")
+    return guest_protocol.reply_body(request["req"], {})
+
+
 def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: str, text: str) -> None:
     """A guest's notification for their turn's close (``response.ready`` with
     the reply's first words, ``turn.failed``) or prompt (``approval.needed``),
@@ -1490,5 +1562,6 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.PUSH: on_push,
     guest_protocol.REMINDERS: on_reminders,
     guest_protocol.RING: on_ring,
+    guest_protocol.PHONE_ANSWER: on_phone_answer,
     guest_protocol.WATCH: on_watch,
 }

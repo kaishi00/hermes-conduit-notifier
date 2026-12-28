@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import types
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -292,6 +293,77 @@ def test_the_route_reads_the_profile_store(tmp_path, monkeypatch):
     one = client.get(f"{BASE}/artifacts?session_id=gone&session_id=s1").json()
     assert [i["name"] for i in one["items"]] == ["map.png"]
     assert client.get(f"{BASE}/artifacts?session_id=gone").json()["items"] == []
+
+
+def _file(conn, path, **kwargs):
+    kwargs.setdefault("stat", lambda path: 7)
+    return index.find_file(conn, path, **kwargs)
+
+
+def test_one_file_is_found_only_where_the_list_has_it(tmp_path, monkeypatch):
+    _no_gateway(monkeypatch)
+    write = json.dumps([{"function": {"name": "write_file", "arguments": json.dumps({"path": "/root/Übersicht 2026.pdf"})}}])
+    conn = _db(tmp_path, [
+        ("s1", "assistant", "MEDIA:/root/plan.pdf"),
+        ("s1", "assistant", "", write),
+        ("s1", "assistant", "The key is in /root/plan-secret.pdf, see https://example.com/root/plan.pdf"),
+        ("room", "assistant", "MEDIA:/root/hidden.pdf"),
+        ("work", "assistant", "MEDIA:/root/work.pdf"),
+        ("s1", "assistant", "MEDIA:~/notes.md"),
+    ], sessions=[("s1", "Trip"), ("room", "Room", 1), ("work", "Work")])
+    found = _file(conn, "/root/plan.pdf")
+    assert (found["path"], found["source"], found["kind"], found["exists"]) == ("/root/plan.pdf", "delivered", "document", True)
+    assert _file(conn, "/root/Übersicht 2026.pdf")["source"] == "written"
+    # Named in a reply, but no artifact.
+    assert _file(conn, "/root/plan-secret.pdf") is None
+    assert _file(conn, "/root/../root/plan.pdf") is None and _file(conn, "/etc/plan.pdf") is None
+    assert _file(conn, "/root/hidden.pdf") is None
+    assert _file(conn, "/root/work.pdf", workstreams=["work"]) is None
+    # Its ~ written either way.
+    assert _file(conn, os.path.expanduser("~/notes.md"))["path"] == "~/notes.md"
+    # On another machine this host's home says nothing.
+    assert _file(conn, os.path.expanduser("~/notes.md"), stat=None) is None
+    assert _file(conn, "~/notes.md", stat=None)["path"] == "~/notes.md"
+    assert _file(conn, "/root/plan.pdf", stat=lambda path: None)["exists"] is False
+    # Taken out of Artifacts by the user.
+    assert _file(conn, "/root/plan.pdf", removed={"/root/plan.pdf": 1_770_000_000}) is None
+
+
+def test_one_file_is_found_past_the_first_page(tmp_path, monkeypatch):
+    _no_gateway(monkeypatch)
+    conn = _db(tmp_path, [("s1", "assistant", "MEDIA:/root/old.pdf"), *[("s1", "assistant", "hi")] * 30])
+    small = {"window_rows": 4, "max_scan_rows": 8}
+    assert _file(conn, "/root/old.pdf", **small)["name"] == "old.pdf"
+    with pytest.raises(TimeoutError):
+        _file(conn, "/root/old.pdf", give_up=lambda: True, **small)
+
+
+def test_the_file_route_answers_the_row_or_null(tmp_path, monkeypatch):
+    _no_gateway(monkeypatch)
+    plan = tmp_path / "plan.pdf"
+    plan.write_bytes(b"%PDF")
+    _db(tmp_path, [("s1", "assistant", f"MEDIA:{plan}\nMEDIA:/root/gone.pdf")]).close()
+    monkeypatch.setattr(sys.modules["hermes_constants"], "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(api.workspace, "_artifacts_index", lambda: index)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    client = TestClient(app)
+
+    def ask(path):
+        return client.get(f"{BASE}/artifacts/file", params={"path": path})
+
+    assert ask(str(plan)).json()["file"]["size"] == 4
+    assert ask("/root/gone.pdf").json()["file"]["exists"] is False
+    assert ask("/etc/passwd").json() == {"ok": True, "file": None}
+    assert ask("plan.pdf").status_code == 400
+    assert client.get(f"{BASE}/artifacts/file").status_code == 422
+
+    def slow(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(index, "find_file", slow)
+    late = ask(str(plan))
+    assert late.status_code == 504 and late.json()["detail"].startswith("Finding that file")
 
 
 def test_a_profile_without_a_store_has_no_artifacts(tmp_path, monkeypatch):
