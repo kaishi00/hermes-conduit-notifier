@@ -30,6 +30,11 @@ each of the guest's devices as a ``guest.reminder``. The device's time zone
 rides on this request and on every message (``zone``), since "at five" means
 five where the guest is.
 
+A reminder that calls carries ``ring`` (until when it rings) in its
+``guest.reminder``; a device whose app rings says so beside ``zone``
+(``rings``). ``guest.ring`` answers or declines one: the first device wins,
+and only an ok lets it speak. ``guest.ring_over`` tells the others.
+
 The guest's own phone (stage 6). A message says what the device that sent it
 would let this bot read (``phone``, of PHONE_KINDS). ``guest.phone`` asks that
 device for one of them, and ``guest.phone.answer`` answers with ``data`` or
@@ -82,6 +87,8 @@ LIVE_OVER = "guest.live.over"
 # Stage 5: a guest's reminders, asked for and coming round.
 REMINDERS = "guest.reminders"
 REMINDER = "guest.reminder"
+RING = "guest.ring"
+RING_OVER = "guest.ring_over"
 # Stage 6: the guest's own calendar, reminders or location, asked of the device that sent the turn.
 PHONE = "guest.phone"
 PHONE_ANSWER = "guest.phone.answer"
@@ -90,7 +97,7 @@ PHONE_ANSWER = "guest.phone.answer"
 WATCH = "guest.watch"
 WATCH_ACTIONS = ("invite", "remove", "leave")
 KINDS_FROM_GUEST = frozenset({JOIN, BOTS, CHATS, PAGE, SEND, CLASSIC, STOP, ANSWER, SYNC, LEAVE, UPLOAD, ATTACH, FILE, PUSH,
-                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS, PHONE_ANSWER, WATCH})
+                              LIVE, LIVE_ON, LIVE_END, LIVE_TURN, REMINDERS, PHONE_ANSWER, WATCH, RING})
 
 TURN_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}\Z")
 # The chat id is the Hermes session id.
@@ -127,6 +134,9 @@ _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 _WALL = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?\Z")
 REMINDER_ACTIONS = ("list", "pause", "resume", "delete")
 _REMINDER_ID = re.compile(r"^[0-9a-f]{16}\Z")
+RING_ACTIONS = ("answer", "decline")
+_RING_ID = re.compile(r"^[0-9a-f]{16}\.[0-9]{1,12}\Z")
+RING_OUTCOMES = frozenset({"answered", "declined", "missed", "withdrawn"})
 _ZONE_TEXT = re.compile(r"^[A-Za-z0-9_+./-]{1,64}\Z")
 FILE_KINDS = frozenset({"image", "audio", "video", "file"})
 _UPLOAD_ID = re.compile(r"^\d{8}-[0-9a-f]{32}\Z")
@@ -343,14 +353,31 @@ def reminder_id(delivery: str) -> str:
     return f"m.{delivery}"
 
 
-def reminder_body(delivery: str, bot: str, text: str, due: int, chat: Optional[str] = None) -> dict:
-    """A reminder that came round: ``due`` is the time it was for, ``chat`` the chat it was also written in."""
+def reminder_body(delivery: str, bot: str, text: str, due: int, chat: Optional[str] = None, *,
+                  ring: Optional[int] = None, over: Optional[str] = None) -> dict:
+    """A reminder that came round: ``due`` is the time it was for, ``chat`` the chat it was also written in.
+    ``ring``: it calls, until then; ``over`` when that already ended, and how."""
     if not isinstance(text, str) or not text:
         raise _malformed("a guest.reminder has text")
     body = {"id": delivery, "bot": _bot(bot), "text": text, "due": _counter(due)}
     if chat is not None:
         body["chat"] = _chat_id(chat)
+    if ring is not None:
+        body["ring"] = {"until": _counter(ring)}
+        if over is not None:
+            body["ring"]["over"] = _outcome(over)
     return body
+
+
+def _outcome(value: Any) -> str:
+    if value not in RING_OUTCOMES:
+        raise _malformed("a ring ends answered, declined, missed or withdrawn")
+    return value
+
+
+def ring_over_body(delivery: str, outcome: str) -> dict:
+    """A call's end, for the devices that didn't settle it."""
+    return {"id": delivery, "outcome": _outcome(outcome)}
 
 
 def phone_id(ask: str) -> str:
@@ -653,6 +680,8 @@ def parse_request(kind: str, body: Any) -> dict:
         zone = body.get("zone")
         if isinstance(zone, str) and _ZONE_TEXT.match(zone):
             out["zone"] = zone  # one this host doesn't know is passed over, never a refusal
+        if body.get("rings") is True:
+            out["rings"] = True
         if kind != REMINDERS and isinstance(body.get("phone"), list):
             # What an app from after this one adds is passed over too.
             out["phone"] = [what for what in PHONE_KINDS if what in body["phone"]]
@@ -766,6 +795,13 @@ def parse_request(kind: str, body: Any) -> dict:
             if not isinstance(wanted, str) or not _REMINDER_ID.match(wanted):
                 raise _malformed("id is a reminder's")
             out["id"] = wanted
+    elif kind == RING:
+        wanted = body.get("id")
+        if not isinstance(wanted, str) or not _RING_ID.match(wanted):
+            raise _malformed("id is a reminder's that came round")
+        if body.get("did") not in RING_ACTIONS:
+            raise _malformed("did is answer or decline")
+        out.update(id=wanted, did=body["did"])
     elif kind == PHONE_ANSWER:
         out.update(_phone_answer(body))
     elif kind == WATCH:

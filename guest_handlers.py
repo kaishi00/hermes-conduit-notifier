@@ -309,7 +309,8 @@ def _note_zone(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer",
         # Only an app that shows reminders says its zone. A Watch shows them only while it's open, so
         # one is never what a reminder counts as having reached (guest_reminders.deliver).
         store.note_device(guest.id, peer.id, zone,
-                          shows=(shows or zone is not None) and _parent_of(guest, peer.id) is None)
+                          shows=(shows or zone is not None) and _parent_of(guest, peer.id) is None,
+                          can_ring=request.get("rings") is True)
         if request.get("turn"):
             store.note_turn_zone(request["turn"], guest.id, zone)
     except Exception as exc:  # noqa: BLE001 - the message still goes; a reminder uses the zone kept before
@@ -1491,6 +1492,17 @@ def on_reminders(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer
     return body if guest_protocol.encoded_len(body) <= guest_protocol.DONE_PART_BYTES else refused(request, "too_large")
 
 
+def on_ring(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """A reminder's call answered or declined on this device. Only an answer's ok lets it speak the words, which
+    come with it; the others are told right away."""
+    code, call = loop.reminders.calls.settle(guest, peer.id, request["id"], request["did"])
+    if call is None:
+        return refused(request, code)
+    loop.reminders.tell_ended()
+    words = {"text": call.text} if request["did"] == "answer" else {}
+    return guest_protocol.reply_body(request["req"], {**words, "bot": call.profile, "due": call.due})
+
+
 def on_phone_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
     """What a guest's phone answers a bot's ask with. Kept for the tool that waits for it only while
     the ask, its turn and the grant it was made under all stand, and only from the device that was asked."""
@@ -1549,6 +1561,7 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.FILE: on_file,
     guest_protocol.PUSH: on_push,
     guest_protocol.REMINDERS: on_reminders,
+    guest_protocol.RING: on_ring,
     guest_protocol.PHONE_ANSWER: on_phone_answer,
     guest_protocol.WATCH: on_watch,
 }

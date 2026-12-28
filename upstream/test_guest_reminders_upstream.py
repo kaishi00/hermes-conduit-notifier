@@ -190,3 +190,51 @@ def test_a_removed_guests_reminders_go(host: Host) -> None:
     with contextlib.closing(sqlite3.connect(host.home / "conduit-guests" / "reminders.db")) as db:
         assert db.execute("SELECT COUNT(*) FROM reminders WHERE guest=?", (cal.id,)).fetchone() == (0,)
         assert db.execute("SELECT COUNT(*) FROM deliveries WHERE guest=?", (cal.id,)).fetchone() == (0,)
+
+
+def another_device(host: Host, guest: Guest) -> Guest:
+    invite = host.owner("POST", "guests/invites", {"name": "Mei", "mode": "shared", "bots": [host.bot],
+                                                   "guest_id": guest.id, "owner": "Host"})
+    other = Guest(host, f"{guest.id}-other")
+    other.join(invite["url"])
+    assert other.id == guest.id and other.device != guest.device
+    return other
+
+
+def test_one_that_calls_rings_once_and_speaks_on_one_device(host: Host, mei: Guest) -> None:
+    other = another_device(host, mei)
+    for device in (mei, other):
+        device.ask("guest.reminders", zone=ZONE, rings=True)
+    kept = set_one(mei, "Leave for the train", how="call")
+    assert kept["how"] == "call"
+    for device in (mei, other):  # setting it said nothing of ringing, as an older app's message does
+        device.ask("guest.reminders", zone=ZONE, rings=True)
+    time.sleep(3)  # Hermes names the chat it was set in
+    turns, heard = len(host.queue()), len(_Model.heard)
+    due_now(host, kept)
+    first, second = came(mei, "Leave for the train"), came(other, "Leave for the train")
+    assert first["ring"] == second["ring"] and first["ring"]["until"] > time.time()
+    won = mei.ask("guest.ring", id=first["id"], did="answer")
+    assert won["data"]["text"] == "Leave for the train"
+    assert other.ask("guest.ring", id=first["id"], did="answer")["code"] == "taken"
+    assert other.until(lambda kind, body: kind == "guest.ring_over")["outcome"] == "answered"
+    assert (len(host.queue()), len(_Model.heard)) == (turns, heard), "a call runs no turn and asks no model"
+    host.kill()
+    host.start()
+    time.sleep(5)
+    assert mei.ask("guest.ring", id=first["id"], did="answer")["ok"], "its answer outlives a restart"
+    for device in (mei, other):
+        assert len([1 for kind, body in device.got if kind == "guest.reminder" and body["id"] == first["id"]]) == 1
+    assert len(host.queue()) == turns
+
+
+def test_one_deleted_while_it_rings_stops(host: Host, mei: Guest) -> None:
+    kept = set_one(mei, "Water the garden", how="call", repeat="daily")
+    mei.ask("guest.reminders", zone=ZONE, rings=True)
+    due_now(host, kept)
+    body = came(mei, "Water the garden")
+    assert body["ring"]["until"] > time.time()
+    mei.ask("guest.reminders", do="delete", id=kept["id"], rings=True)
+    over = mei.until(lambda kind, b: kind == "guest.ring_over" and b["id"] == body["id"])
+    assert over["outcome"] == "withdrawn"
+    assert mei.ask("guest.ring", id=body["id"], did="answer")["code"] == "gone"

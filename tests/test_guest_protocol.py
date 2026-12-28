@@ -203,6 +203,7 @@ GOOD = {
                     "installation_id": "inst", "e2e": {"kid": "0" * 32, "secret": "A" * 43}},
     protocol.PHONE_ANSWER: {"req": "req-0017", "ask": "a" * 32, "code": "denied"},
     protocol.REMINDERS: {"req": "req-0016", "do": "pause", "id": "0" * 16, "zone": "Europe/Paris"},
+    protocol.RING: {"req": "req-0018", "id": "0" * 16 + ".1798322400", "did": "answer"},
     protocol.WATCH: {"req": "req-0017", "do": "invite", "owner": "Eric"},
 }
 

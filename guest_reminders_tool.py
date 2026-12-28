@@ -57,7 +57,8 @@ SCHEMA: dict[str, Any] = {
             "days": {"type": "array", "items": {"type": "string", "enum": list(DAYS)},
                      "description": "With weekly: which days."},
             "how": {"type": "string", "enum": list(guest_reminders.HOWS),
-                    "description": "notification (default), or message to also write it in their chat with you."},
+                    "description": "notification (default), message to also write it in their chat with you, or call "
+                                   "to ring their phone or computer and say it aloud when they answer."},
             "id": {"type": "string", "description": "Which one, from list. For update, pause, resume and delete."},
         },
         "required": ["action"],
@@ -76,7 +77,7 @@ _ERRORS = {
     "bad_time": "at is their local date and time, like 2026-12-26T17:00, with no offset.",
     "two_times": "Give at or in_minutes, not both.",
     "bad_repeat": "repeat, every or days can't be read.",
-    "bad_how": "how is notification or message.",
+    "bad_how": "how is notification, message or call.",
     "bad_text": f"text is 1 to {guest_reminders.MAX_TEXT} characters.",
 }
 
@@ -265,8 +266,23 @@ def _reach(guest: guest_records.Guest, r: guest_reminders.Reminder, store: guest
         ways.append("a message in this chat" if here else "a message in a chat of their own with you, not this one")
     if not ways:
         return "Nothing on their side can show it yet. They need Conduit's newest version, and " + turn_on
+    if r.how == "call":
+        return _rings(guest, store, ways, turn_on)
     said = ", and ".join(ways)
     return f"{said[0].upper()}{said[1:]}." + ("" if push else f" For a notification too, {turn_on}")
+
+
+def _rings(guest: guest_records.Guest, store: guest_reminders.Store, ways: list[str], turn_on: str) -> str:
+    """How a reminder that calls gets to them: never more than their apps can do now."""
+    can = store.rings_on(guest)
+    if not can:
+        return (f"It can't ring yet: they need Conduit's newest version, opened once. Until then: {ways[0]}.")
+    if any(d.id in can and isinstance(d.push, dict) and d.push.get("e2e") for d in guest.devices):
+        return ("It rings on their devices for up to a minute, with Answer and Decline, and says it aloud once they "
+                "answer. On an iPhone it's a ringing notification, so Silent mode silences it. Not answered, it stays "
+                "there to read.")
+    # Another phone of theirs may have notifications on: not one that rings.
+    return f"It rings while Conduit is open on their device, and says it aloud once they answer. To ring when it's closed, {turn_on}"
 
 
 def host_zone() -> str:

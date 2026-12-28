@@ -26,6 +26,9 @@ It reaches its guest's devices only (``deliver``):
 - asked for as a message, a note in the guest's own chat with the bot, with no
   turn. Never in a chat the owner started: a chat of the guest's is made
   instead, once, and later ones go there too;
+- asked for as a call, both of those ring on an app that can
+  (``guest_reminder_calls``), if it's on time. Later than ``SAY_LATE_S`` it
+  comes as a notification does;
 - with no device that could be told, the same note, but only in the guest's own
   chat it was asked for in: whoever can read that one read the asking. No chat
   is made for it.
@@ -52,15 +55,15 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from . import (cron_bot_chat, guest_chats, guest_lane, guest_ledger, guest_protocol, guest_push, guest_records,
-               guest_reminder_times as times, guest_turns, hermes_store, session_titles, sqlite_journal)
+               guest_reminder_calls as rings, guest_reminder_times as times, guest_turns, hermes_store, session_titles, sqlite_journal)
 
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "reminders.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_PER_GUEST = 50
 MAX_TEXT = 500
-HOWS = ("notification", "message")
+HOWS = ("notification", "message", "call")
 # A repeating reminder later than this is skipped: the next one is on its way.
 REPEAT_LATE_S = 3 * 3600
 # A delivery later than this says the time it was for.
@@ -103,6 +106,10 @@ CREATE INDEX devices_guest ON devices (guest, at);
 CREATE TABLE asked (guest TEXT NOT NULL, req TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (guest, req));
 CREATE TABLE turn_zones (turn TEXT PRIMARY KEY, guest TEXT NOT NULL, zone TEXT NOT NULL, at INTEGER NOT NULL);
 """
+
+
+# From 1: which devices ring, and the calls.
+_FROM_1 = ("ALTER TABLE devices ADD COLUMN rings INTEGER NOT NULL DEFAULT 0", *rings.SCHEMA)
 
 
 class ReminderError(Exception):
@@ -196,8 +203,9 @@ class Store:
                 sqlite_journal.apply(connection, self.path)
                 connection.execute("BEGIN IMMEDIATE")
                 try:
-                    if connection.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
-                        for statement in _SCHEMA.split(";"):
+                    made = connection.execute("PRAGMA user_version").fetchone()[0]
+                    if made < SCHEMA_VERSION:
+                        for statement in (*(_SCHEMA.split(";") if made < 1 else ()), *_FROM_1):
                             if statement.strip():
                                 connection.execute(statement)
                         connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -218,6 +226,9 @@ class Store:
         connection = sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=5)
         try:
             made = connection.execute("PRAGMA user_version").fetchone()[0]
+            if 0 < made < SCHEMA_VERSION:  # kept by an older plugin
+                with self._write():
+                    pass
             yield connection if made else None
         finally:
             connection.close()
@@ -283,7 +294,8 @@ class Store:
                 if granted(guest, r) and not (r.going and r.id in going)]
 
     def _edit(self, guest: guest_records.Guest, reminder_id: Any,
-              change: Callable[[Reminder], Optional[Reminder]], req: Optional[str] = None) -> Optional[Reminder]:
+              change: Callable[[Reminder], Optional[Reminder]], req: Optional[str] = None,
+              *, stops: bool = False) -> Optional[Reminder]:
         """``change`` on the guest's own reminder, in one write; another's, or one that's gone, is ``gone``.
         A request (``req``) that comes again changes nothing: what was done since on another device stands."""
         with self._write() as connection:
@@ -294,6 +306,8 @@ class Store:
             row = connection.execute(f"SELECT {_COLUMNS} FROM reminders WHERE id=? AND guest=?",
                                      (str(reminder_id), guest.id)).fetchone()
             found = _reminder(row) if row else None
+            if found is None and stops and rings.withdraw(connection, str(reminder_id), guest.id, self._now()):
+                return None  # one that happens once is gone as soon as it went out, and its ring stops
             if found is None or not granted(guest, found):
                 raise ReminderError("gone")
             changed = change(found)
@@ -312,6 +326,7 @@ class Store:
             if changed is None or changed.paused or changed.next_at != found.next_at:
                 # What's on its way and hasn't reached them yet goes with it.
                 connection.execute("DELETE FROM deliveries WHERE reminder=? AND guest=?", (found.id, guest.id))
+                rings.withdraw(connection, found.id, guest.id, self._now())
             if changed is None:
                 connection.execute("DELETE FROM reminders WHERE id=?", (found.id,))
             else:
@@ -353,7 +368,7 @@ class Store:
         return self._edit(guest, reminder_id, change, req)  # type: ignore[return-value]
 
     def delete(self, guest: guest_records.Guest, reminder_id: Any, *, req: Optional[str] = None) -> None:
-        self._edit(guest, reminder_id, lambda _old: None, req)
+        self._edit(guest, reminder_id, lambda _old: None, req, stops=True)
 
     def moved(self, reminder_id: str, chat: str) -> None:
         """The chat of the guest's its messages go in from now on."""
@@ -364,12 +379,14 @@ class Store:
         with self._write() as connection:
             connection.execute("DELETE FROM reminders WHERE id=?", (reminder_id,))
             connection.execute("DELETE FROM deliveries WHERE reminder=?", (reminder_id,))
+            connection.execute("DELETE FROM calls WHERE reminder=?", (reminder_id,))
+            connection.execute("DELETE FROM places WHERE reminder=?", (reminder_id,))
 
     def forget_guest(self, guest_id: str) -> None:
         if not self.path.exists():
             return
         with self._write() as connection:
-            for table in ("reminders", "deliveries", "devices", "asked", "turn_zones"):
+            for table in ("reminders", "deliveries", "devices", "asked", "turn_zones", "calls", "places"):
                 connection.execute(f"DELETE FROM {table} WHERE guest=?", (guest_id,))
 
     def drop_ungranted(self, guests: dict[str, guest_records.Guest]) -> int:
@@ -382,29 +399,34 @@ class Store:
             connection.executemany("DELETE FROM reminders WHERE id=?", [(i,) for i in gone])
             for table in ("asked", "turn_zones"):
                 connection.execute(f"DELETE FROM {table} WHERE at<?", (self._now() - REMEMBER_S,))
+            rings.sweep(connection, self._now())
             known = {row[0] for row in connection.execute("SELECT DISTINCT guest FROM devices")}
             connection.executemany("DELETE FROM devices WHERE guest=?", [(g,) for g in known - set(guests)])
         return len(gone)
 
     # Devices --------------------------------------------------------------------------
 
-    def note_device(self, guest_id: str, device_id: str, zone: Any = None, *, shows: bool = False) -> None:
-        """The time zone a device says it's in, and whether its app shows reminders. Written when either changes."""
+    def note_device(self, guest_id: str, device_id: str, zone: Any = None, *, shows: bool = False,
+                    can_ring: bool = False) -> None:
+        """The time zone a device says it's in, and whether its app shows reminders and rings for one.
+        Written when any changes; an app put back to an older version stops ringing."""
         zone = times.zone_name(zone)
         if zone is None and not shows:
             return
         with self._read() as connection:
             row = None if connection is None else connection.execute(
-                "SELECT zone, shows FROM devices WHERE device=? AND guest=?", (device_id, guest_id)).fetchone()
+                "SELECT zone, shows, rings FROM devices WHERE device=? AND guest=?", (device_id, guest_id)).fetchone()
             newest = None if connection is None else connection.execute(
                 "SELECT device FROM devices WHERE guest=? AND zone IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT 1",
                 (guest_id,)).fetchone()
-        old_zone, old_shows = row or (None, 0)
-        if row and (zone or old_zone) == old_zone and bool(old_shows) >= shows and newest == (device_id,):
+        old_zone, old_shows, old_rings = row or (None, 0, 0)
+        if row and (zone or old_zone) == old_zone and bool(old_shows) >= shows and bool(old_rings) == can_ring \
+                and newest == (device_id,):
             return
         with self._write() as connection:
-            connection.execute("INSERT OR REPLACE INTO devices (device, guest, zone, shows, at) VALUES (?,?,?,?,?)",
-                               (device_id, guest_id, zone or old_zone, int(shows or bool(old_shows)), self._now()))
+            connection.execute("INSERT OR REPLACE INTO devices (device, guest, zone, shows, at, rings) VALUES (?,?,?,?,?,?)",
+                               (device_id, guest_id, zone or old_zone, int(shows or bool(old_shows)), self._now(),
+                                int(can_ring)))
 
     def zone_of(self, guest_id: str) -> Optional[str]:
         """The time zone of the device the guest last wrote from."""
@@ -433,6 +455,14 @@ class Store:
         with self._read() as connection:
             return frozenset() if connection is None else frozenset(row[0] for row in connection.execute(
                 "SELECT device FROM devices WHERE guest=? AND shows=1", (guest_id,)))
+
+    def rings_on(self, guest: guest_records.Guest) -> frozenset[str]:
+        """Their devices whose app rings. Never one another device let in (their Watch): iOS shows it the
+        iPhone's notification, and an answer there would speak on neither."""
+        own = {d.id for d in guest.devices if d.parent is None}
+        with self._read() as connection:
+            return frozenset() if connection is None else frozenset(row[0] for row in connection.execute(
+                "SELECT device FROM devices WHERE guest=? AND rings=1", (guest.id,)) if row[0] in own)
 
     # Firing ---------------------------------------------------------------------------
 
@@ -483,12 +513,24 @@ class Store:
 
     def going_out(self, delivery_id: str, sent: dict) -> Optional[str]:
         """Marks a delivery ``OUT`` and answers its words, in one write: none can change between the two.
-        None once it's no longer to go."""
+        None once it's no longer to go. One that rings (``ring`` in ``sent``) starts to in the same write."""
         sent[OUT] = 1
         with self._write() as connection:
-            found = connection.execute("SELECT text FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
+            found = connection.execute(
+                "SELECT id, reminder, guest, profile, identity, epoch, chat, text, how, zone, due, made_at, tries "
+                "FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
             connection.execute("UPDATE deliveries SET sent=? WHERE id=?", (json.dumps(sent), delivery_id))
-        return found[0] if found else None
+            if found and sent.get("ring"):
+                rings.begin(connection, Delivery(*found, sent), found[7], sent["ring"])
+        return found[7] if found else None
+
+    def not_out(self, delivery_id: str, sent: dict) -> None:
+        """Nothing that could show it was told: theirs to see and change again, so a ring is set anew too."""
+        sent[OUT] = 0
+        sent.pop("ring", None)
+        with self._write() as connection:
+            connection.execute("UPDATE deliveries SET sent=? WHERE id=?", (json.dumps(sent), delivery_id))
+            rings.unbegin(connection, delivery_id)
 
     def note_sent(self, delivery_id: str, sent: dict) -> None:
         with self._write() as connection:
@@ -565,8 +607,10 @@ class Clockwork:
     def __init__(self, loop: Any) -> None:
         self.loop = loop
         self.store = Store(loop.root, clock=loop.clock)
+        self.calls = rings.Calls(self.store, granted)
         self._out: set[str] = set()
         self._guard = threading.Lock()
+        self._told_at: dict[str, float] = {}
         self._swept_at: Optional[float] = None
 
     def tick(self) -> int:
@@ -585,7 +629,32 @@ class Clockwork:
                 self._out.add(delivery.id)
             started += 1
             self.loop.run_reminder(f"reminder-{delivery.id}", lambda d=delivery: self._deliver(d))
+        self.calls.end_due(self.loop.records.get)
+        self.tell_ended()
         return started
+
+    def tell_ended(self) -> None:
+        """Tells the other devices of each call that's over, off this thread and one try at a time."""
+        for call in self.calls.to_tell():
+            key = f"ring-over:{call.id}"
+            with self._guard:
+                if key in self._out or time.monotonic() < self._told_at.get(key, 0.0):
+                    continue
+                self._out.add(key)
+            self.loop.run_reminder(key, lambda c=call, k=key: self._tell(c, k))
+
+    def _tell(self, call: rings.Call, key: str) -> None:
+        try:
+            if self.loop.holding():
+                rings.tell(self.loop, self.calls, call,
+                           session_titles._bot_name(guest_chats._profile_home(self.loop.home, call.profile)))
+        except Exception as exc:  # noqa: BLE001 - tried again at a later look
+            logger.warning("A reminder call's end wasn't told (%s)", getattr(exc, "code", type(exc).__name__))
+        finally:
+            with self._guard:
+                self._out.discard(key)
+                self._told_at = {k: at for k, at in self._told_at.items() if at > time.monotonic()}
+                self._told_at[key] = time.monotonic() + RETRY_S[0]
 
     def _deliver(self, delivery: Delivery) -> None:
         try:
@@ -637,13 +706,23 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
         note(told=sent.get("chat") or "")
     now = loop.clock()
     bot_name = session_titles._bot_name(guest_chats._profile_home(loop.home, delivery.profile))
+    # Rings only on time, and only once: a try after a restart keeps the ring the first one set.
+    if "ring" not in sent:
+        on_time = delivery.how == "call" and now - delivery.due <= SAY_LATE_S and bool(store.rings_on(guest))
+        sent["ring"] = int(now) + rings.RING_S if on_time else 0
     # A Hermes that can't take the message is no reason to wait, once a device was told.
     finished = "chat" in sent or not written or (reached and not can_post())
     words = store.going_out(delivery.id, sent)
     if words is None:
         return True
     delivery = replace(delivery, text=words)
-    body = guest_protocol.reminder_body(delivery.id, delivery.profile, delivery.text, delivery.due, sent["told"] or None)
+    ring, calls = sent["ring"], loop.reminders.calls
+    over = calls.outcome(delivery.id) if ring else None  # settled on one device while another still waited to be told
+    body = guest_protocol.reminder_body(delivery.id, delivery.profile, delivery.text, delivery.due, sent["told"] or None,
+                                        ring=ring or None, over=over)
+    # One that doesn't ring gets the reminder as it always came.
+    ringing = store.rings_on(guest) if ring else frozenset()
+    plain = {key: value for key, value in body.items() if key != "ring"}
     for device in guest.devices:
         if device.parent is not None:
             continue  # a Watch: its iPhone is told, and one opened later would show it a second time
@@ -652,8 +731,11 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
         peer = loop.lane.peer(device.id)
         if peer is None:
             continue
+        if not _still(loop, store, delivery):
+            return True
         try:
-            loop.lane.send(peer, guest_protocol.REMINDER, guest_protocol.reminder_id(delivery.id), body)
+            loop.lane.send(peer, guest_protocol.REMINDER, guest_protocol.reminder_id(delivery.id),
+                           body if device.id in ringing else plain)
             note(**{f"lane:{device.id}": 1})
         except Exception as exc:  # noqa: BLE001 - the others still hear; this one is tried again
             finished = False
@@ -663,17 +745,40 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
                                  bot=delivery.profile, bot_name=bot_name, title=bot_name, body=said,
                                  inbox=loop.lane.identity().inbox, level="time-sensitive",
                                  slot=f"guest-reminder:{delivery.reminder}")
+    ring_event = event
+    if ring:
+        ring_event = rings.push_event(delivery_id=delivery.id, reminder=delivery.reminder, profile=delivery.profile,
+                                      bot_name=bot_name, body=said, inbox=loop.lane.identity().inbox, until=ring,
+                                      chat=sent["told"])
     for device in pushes:
         if f"push:{device.id}" in sent:
             continue
-        if guest_push.send_one(loop, guest.id, device, event):
-            note(**{f"push:{device.id}": 1})
-        else:
-            finished = False
+        with calls.slot(delivery.reminder, device.id):
+            # As it stands for each: a push before this one can take a while, and much can happen meanwhile.
+            started = calls.start_push(delivery, device.id, sent, ring=ring, can_ring=device.id in ringing)
+            if started is not None and not _still(loop, store, delivery):
+                calls.undo_push(delivery, device.id, sent, started[1])  # taken back or deleted: its words don't go
+                started = None
+            if started is None:
+                note(**{f"push:{device.id}": 1})
+                continue
+            rang, before = started
+            went = guest_push.send_one(loop, guest.id, device, ring_event if rang else event)
+            if went:
+                note(**{f"push:{device.id}": 1})
+            else:
+                finished = False
+            if went is False:
+                calls.undo_push(delivery, device.id, sent, before)
+            elif device.id in ringing:
+                # No answer (None): it may show there yet, to be answered and ended like any other.
+                calls.note(delivery.id, {f"late:{device.id}": None if went else int(loop.clock())})
+        if device.id in ringing and (call := calls.get(delivery.id)) is not None:
+            rings.push_end(loop, calls, call, device, bot_name)  # over while this was on its way
     showing = store.shows_on(guest.id)
     if not finished and "chat" not in sent and not any(
-            f"push:{d.id}" in sent or (d.id in showing and f"lane:{d.id}" in sent) for d in guest.devices):
-        note(**{OUT: 0})  # nothing that could show it was told: theirs to see and stop again
+            f"push:{d.id}" in sent or f"maybe:{d.id}" in sent or (d.id in showing and f"lane:{d.id}" in sent) for d in guest.devices):
+        store.not_out(delivery.id, sent)
     if finished:
         logger.info("A guest's reminder went to %d devices (%d by push)", len(guest.devices), len(pushes))
     return finished
