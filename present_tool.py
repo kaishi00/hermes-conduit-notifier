@@ -63,8 +63,9 @@ SCHEMA: dict[str, Any] = {
             "preview": {"type": "string", "maxLength": MAX_PREVIEW_CHARS,
                         "description": "For confirm: exactly what will happen, in Markdown (the message text, the "
                                        f"order, what gets deleted), up to {MAX_PREVIEW_CHARS} characters. Its first "
-                                       "line is the notification's text. A plain-text one up to 600 characters can also "
-                                       "be approved from the notification or an Apple Watch."},
+                                       "line is the notification's text. One up to 600 characters with no picture, file, "
+                                       "card or HTML (code is fine) can also be approved from the notification or an "
+                                       "Apple Watch."},
             "action_label": {"type": "string", "maxLength": MAX_ACTION_LABEL_CHARS,
                              "description": "For confirm: the button's label, a verb like \"Send\", \"Buy\" or "
                                             f"\"Delete\" (up to {MAX_ACTION_LABEL_CHARS} characters; default "
