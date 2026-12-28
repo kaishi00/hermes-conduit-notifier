@@ -2011,6 +2011,43 @@ def test_alarms_and_contacts_land_and_are_forgotten_when_turned_off(store, iphon
     assert counts["contacts"] == 0 and counts["alarms"] == 0
 
 
+def test_a_contacts_other_dates_land_in_their_calendars(store, iphone):
+    people = [{"id": "p_luke", "name": "Luke Zhu", "dates": [
+        {"kind": "birthday", "calendar": "chinese", "month": 11, "day": 25, "year": 1993,
+         "occurrences": ["2027-01-02", "2026-12-03"]},
+        {"kind": "anniversary", "calendar": "hebrew", "month": 7, "day": 10, "label": "Anniversary",
+         "occurrences": ["2026-11-20"]}]}]
+    batch = _batch("batch-0002", sent_at="2026-10-14T08:01:00+01:00", sharing=_sharing(contacts=True),
+                   contacts=people)
+    assert store.ingest(iphone.seal(batch))["contacts"] == 1
+    with store.reader("contacts") as (db, device):
+        [person] = store.contacts(db, device["id"])
+    assert person["dates"] == [
+        {"kind": "birthday", "calendar": "chinese", "month": 11, "day": 25, "year": 1993,
+         "occurrences": ["2026-12-03", "2027-01-02"]},
+        {"kind": "anniversary", "calendar": "hebrew", "month": 7, "day": 10, "label": "Anniversary",
+         "occurrences": ["2026-11-20"]}]
+
+
+def test_a_version_5_store_gains_contacts_other_dates(store, iphone):
+    import sqlite3
+    store.ingest(iphone.seal(_phone_batch()))
+    db = sqlite3.connect(store.path)
+    db.execute("ALTER TABLE contacts DROP COLUMN dates")
+    db.execute("UPDATE meta SET value='5' WHERE key='schema'")
+    db.commit()
+    db.close()
+    assert store.status(DEVICE)["device"]["counts"]["contacts"] == 2  # a read upgrades it
+    store.ingest(iphone.seal(_batch("batch-0002", sent_at="2026-10-14T08:01:00+01:00",
+                                    sharing=_sharing(contacts=True),
+                                    contacts=[{"id": "p_luke", "name": "Luke Zhu", "dates": [
+                                        {"kind": "birthday", "calendar": "chinese", "month": 11, "day": 25,
+                                         "occurrences": ["2027-01-02"]}]}])))
+    with store.reader("contacts") as (db, device):
+        [person] = store.contacts(db, device["id"])
+    assert person["dates"][0]["calendar"] == "chinese"
+
+
 @pytest.mark.parametrize("change, code", [
     (lambda b: b.update(alarms=[{"id": "a_1", "kind": "nap"}]), "malformed"),
     (lambda b: b.update(alarms=[{"id": "a_1", "kind": "alarm", "repeats": ["someday"]}]), "malformed"),
@@ -2026,6 +2063,21 @@ def test_alarms_and_contacts_land_and_are_forgotten_when_turned_off(store, iphon
     (lambda b: b.update(contacts=[{"id": "p_1", "name": "X",
                                    "phones": [{"number": f"+1 555 01{n:02d}"} for n in range(11)]}]), "too_large"),
     (lambda b: b.update(contacts=[{"id": "p_1", "name": "X"}, {"id": "p_1", "name": "Y"}]), "malformed"),
+    (lambda b: b.update(contacts=[{"id": "p_1", "name": "X",
+                                   "dates": [{"kind": "meeting", "calendar": "chinese", "month": 1, "day": 1,
+                                              "occurrences": ["2026-01-01"]}]}]), "malformed"),
+    (lambda b: b.update(contacts=[{"id": "p_1", "name": "X",
+                                   "dates": [{"kind": "birthday", "month": 1, "day": 1,
+                                              "occurrences": ["2026-01-01"]}]}]), "malformed"),
+    (lambda b: b.update(contacts=[{"id": "p_1", "name": "X",
+                                   "dates": [{"kind": "birthday", "calendar": "chinese", "month": 1, "day": 1,
+                                              "occurrences": ["2026-02-30"]}]}]), "malformed"),
+    (lambda b: b.update(contacts=[{"id": "p_1", "name": "X",
+                                   "dates": [{"kind": "birthday", "calendar": "chinese", "month": 1, "day": 1,
+                                              "occurrences": []}]}]), "malformed"),
+    (lambda b: b.update(contacts=[{"id": "p_1", "name": "X",
+                                   "dates": [{"kind": "birthday", "calendar": "chinese", "month": 1, "day": 1,
+                                              "occurrences": [f"{2020 + n}-01-01" for n in range(11)]}]}]), "too_large"),
 ])
 def test_bad_alarms_and_contacts_are_refused_whole(store, iphone, change, code):
     batch = _phone_batch()

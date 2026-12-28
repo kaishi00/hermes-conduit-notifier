@@ -154,6 +154,32 @@ def test_a_birthday_said_in_a_chat_and_a_picked_persons_count_once(live):
     assert [entry.key for entry in dates.yearly(live.store, live.home)] == ["person:p_sam"]
 
 
+LUKE = {"id": "p_luke", "name": "Luke Zhu", "dates": [
+    {"kind": "birthday", "calendar": "chinese", "month": 11, "day": 25,
+     "occurrences": ["2026-12-03", "2027-01-02", "2027-12-22"]},
+    {"kind": "anniversary", "calendar": "hebrew", "month": 7, "day": 10, "label": "Anniversary",
+     "occurrences": ["2026-11-20", "2027-11-10"]}]}
+
+
+def test_a_picked_persons_other_dates_come_round_on_the_days_the_phone_sent(live):
+    picked(live.home, LUKE)
+    found = dates.people(live.home)
+    assert [(entry.occasion, entry.calendar, entry.what) for entry in found] == [
+        ("birthday", "chinese", "Luke Zhu's birthday"), ("anniversary", "hebrew", "Luke Zhu's anniversary")]
+    luke, wedding = found
+    # 2 January 2027 is the next of the days the phone worked out for the lunar birthday.
+    [entry] = dates.coming([luke], date(2026, 12, 19))
+    assert entry.on == date(2027, 1, 2) and entry.days == 14 and entry.stage == "ahead"
+    assert dates.line(entry) == "Luke Zhu's birthday is coming up on Saturday 2 January."
+    [day] = dates.coming([luke], date(2027, 1, 2))
+    assert day.stage == "day" and dates.line(day) == "Luke Zhu's birthday is today."
+    # Past the days the phone sent, it waits for its next sync instead of guessing one.
+    assert dates.coming([luke], date(2028, 1, 1)) == [] and dates.when_next(luke, date(2028, 1, 1)) is None
+    # The phone's days win over month and day in the date's own calendar.
+    assert dates.when_next(wedding, date(2026, 11, 21)) == date(2027, 11, 10)
+    assert dates.next_due(luke, date(2026, 12, 19)) == (date(2026, 12, 19), dates.AHEAD)
+
+
 # Memory ------------------------------------------------------------------------
 
 def test_a_fact_about_a_yearly_date_stays_open_and_said_again_picks_up_its_date(live):

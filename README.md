@@ -6114,6 +6114,15 @@ whether notes and attendees are included (off by default).
   (Select Contacts is enough) each sync reads the picked people again, so
   edits made in Contacts arrive, and Conduit flags a person it can't read
   while the host keeps their last copy.
+- **A contact's other dates.** Beside the Gregorian birthday, a picked
+  person carries `dates`: the dates that come round every year, each with
+  its `kind` (`birthday`, `anniversary` or `other`), its `calendar` (Apple's
+  identifier, such as `chinese` or `hebrew`), the `month` and `day` in that
+  calendar, an optional `year` and `label`, and `occurrences`: the next
+  days it falls on in the Gregorian calendar, soonest first, worked out on
+  the phone, which knows every calendar iOS does (the host converts none).
+  With Pulse and its memory on, the look ahead brings them up like
+  birthdays: two weeks ahead, the day before and on the day.
 
 - **Contact changes (plugin 0.160+).** When the user also lets Hermes change
   contacts, `conduit_contacts` gains `add` (a new contact, who joins the

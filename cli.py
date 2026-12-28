@@ -2452,14 +2452,20 @@ def _pulse_dates(pulse_store: Any, home: Any) -> int:
         return 0
     decided = pulse_store.journaled_refs([ref for entry in found for ref in pulse_dates.refs_round(entry, today)])
     print("Dates that come back every year:")
-    for entry in sorted(found, key=lambda entry: pulse_dates.next_on(entry.month, entry.day, today)):
-        on = pulse_dates.next_on(entry.month, entry.day, today)
+    rows = [(entry, on) for entry in found if (on := pulse_dates.when_next(entry, today)) is not None]
+    for entry, on in sorted(rows, key=lambda pair: (pair[1], pair[0].key)):
         [coming] = pulse_dates.coming([entry], today, days=366)
         if entry.item is None:
-            what = entry.what + (f" ({entry.relation}, picked in Conduit)" if entry.relation else " (picked in Conduit)")
+            extras = ([entry.relation] if entry.relation else []) + \
+                     ([f"in the {entry.calendar} calendar"] if entry.calendar and entry.calendar != "gregorian" else []) + \
+                     ["picked in Conduit"]
+            what = f"{entry.what} ({', '.join(extras)})"
         else:
             what = f"{entry.what} (remembered #{entry.item['id']})"
-        up, stage = pulse_dates.next_due(entry, today, decided)
+        due = pulse_dates.next_due(entry, today, decided)
+        if due is None:
+            continue
+        up, stage = due
         print(_printable(f"- {what}: {pulse_dates.day_words(on)} {on.year}{pulse_dates.years_words(coming)}; "
                          f"comes up {'today' if up == today else pulse_dates.day_words(up)}, "
                          f"{pulse_dates.STAGE_WORDS[stage]}"))

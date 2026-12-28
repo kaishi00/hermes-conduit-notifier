@@ -94,8 +94,8 @@ from urllib.parse import urlsplit
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "conduit-phone.sqlite3"
-SCHEMA_VERSION = 5  # 2: alarms and contacts (plugin 0.30.0); 3: last_contact, prior_sharing (0.51.9);
-# 4: shortcuts and a change's result (0.159.0); 5: photos (0.161.0)
+SCHEMA_VERSION = 6  # 2: alarms and contacts (plugin 0.30.0); 3: last_contact, prior_sharing (0.51.9);
+# 4: shortcuts and a change's result (0.159.0); 5: photos (0.161.0); 6: contacts' other dates (anniversaries, other calendars)
 
 SALT = b"conduit-phone-v1"
 INFO_INGEST = b"conduit-phone-v1 ingest device-to-host"
@@ -193,6 +193,16 @@ MAX_TIMER_S = 24 * 3600
 MAX_CONTACTS = 200
 MAX_CONTACT_VALUES = 10
 MAX_RELATION_CHARS = 40
+# A contact's other dates, each a date that comes back every year: an
+# alternate birthday (lunar, Hebrew and so on: iOS says which calendar) or an
+# anniversary. The phone sends the days it next comes round in the date's own
+# calendar, worked out there (any calendar iOS knows), so the host never has
+# to convert one.
+MAX_CONTACT_DATES = 8
+MAX_CALENDAR_CHARS = 40
+MAX_CONTACT_DATE_LABEL_CHARS = 60
+MAX_OCCURRENCES = 10
+CONTACT_DATE_KINDS = ("birthday", "anniversary", "other")
 MAX_PHONE_CHARS = 40
 MAX_VALUE_LABEL_CHARS = 30
 MAX_SHORTCUTS = 50
@@ -1483,13 +1493,13 @@ class PhoneStore:
         name, nickname, relation or organization (case-insensitive)."""
         found = []
         needle = query.casefold() if query else None
-        for row in db.execute("SELECT id, name, nickname, relation, phones, emails, birthday, organization"
+        for row in db.execute("SELECT id, name, nickname, relation, phones, emails, birthday, organization, dates"
                               " FROM contacts WHERE device=? ORDER BY position", (device,)):
             if needle and not any(needle in (text or "").casefold() for text in (row[1], row[2], row[3], row[7])):
                 continue
             entry = {"id": row[0], "name": row[1], "nickname": row[2], "relation": row[3],
                      "phones": _stored_list(row[4]), "emails": _stored_list(row[5]), "birthday": row[6],
-                     "organization": row[7]}
+                     "organization": row[7], "dates": _stored_list(row[8])}
             found.append({key: value for key, value in entry.items() if value})
             if len(found) >= limit:
                 break
@@ -1740,6 +1750,12 @@ def _migrate(db: sqlite3.Connection, now: float) -> None:
         # 0.161.0: what the phone says about each photo, for search.
         for statement in _PHOTOS_TABLES:
             db.execute(statement)
+        version = "5"
+    if version == "5":
+        # A contact's other dates: anniversaries, alternate birthdays in any
+        # calendar the phone knows (see _parse_contact_dates).
+        if "dates" not in {row[1] for row in db.execute("PRAGMA table_info(contacts)")}:
+            db.execute("ALTER TABLE contacts ADD COLUMN dates TEXT")
         db.execute("UPDATE meta SET value=? WHERE key='schema'", (str(SCHEMA_VERSION),))
         return
     if version is not None:
@@ -1791,6 +1807,7 @@ _CONTACTS_TABLE = """
     CREATE TABLE IF NOT EXISTS contacts(
         device TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, nickname TEXT, relation TEXT, phones TEXT,
         emails TEXT, birthday TEXT, organization TEXT, position INTEGER NOT NULL, received_at INTEGER NOT NULL,
+        dates TEXT,
         PRIMARY KEY(device, id))"""
 
 # labels: JSON list of Apple's English labels; text: words found in the
@@ -2307,11 +2324,12 @@ def _apply(db: sqlite3.Connection, device_id: str, batch: dict[str, Any], now: i
     if parsed_contacts is not None:
         db.execute("DELETE FROM contacts WHERE device=?", (device_id,))
         for position, person in enumerate(parsed_contacts):
-            db.execute("INSERT OR REPLACE INTO contacts VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT OR REPLACE INTO contacts VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                        (device_id, person["id"], person["name"], person.get("nickname"), person.get("relation"),
                         json.dumps(person["phones"]) if person.get("phones") else None,
                         json.dumps(person["emails"]) if person.get("emails") else None,
-                        person.get("birthday"), person.get("organization"), position, now))
+                        person.get("birthday"), person.get("organization"), position, now,
+                        json.dumps(person["dates"]) if person.get("dates") else None))
         counts["contacts"] = len(parsed_contacts)
     if parsed_photos is not None:
         photos_full, photo_upserts, photo_deletes, unusable_photos = parsed_photos
@@ -2605,6 +2623,7 @@ def _parse_contacts(value: Any) -> list[dict[str, Any]]:
             "phones": _contact_values(person.get("phones"), f"{field}.phones", "number"),
             "emails": _contact_values(person.get("emails"), f"{field}.emails", "address"),
             "birthday": _birthday(person.get("birthday"), f"{field}.birthday"),
+            "dates": _contact_dates(person.get("dates"), f"{field}.dates"),
         }
         parsed.append({key: item for key, item in entry.items() if item})
     return parsed
@@ -2648,6 +2667,62 @@ def _birthday(value: Any, field: str) -> str | None:
     except ValueError:
         raise PhoneError("malformed", f"{field} isn't a real date") from None
     return value
+
+
+def _contact_dates(value: Any, field: str) -> list[dict[str, Any]] | None:
+    """A picked person's other dates, each one coming round every year: an
+    alternate birthday (a lunar one, say) or an anniversary.
+
+    Each names its calendar (Apple's identifier, such as "chinese" or
+    "hebrew") and the month and day it is in that calendar. The phone works
+    out the days it next comes round in the Gregorian calendar there, where
+    every calendar iOS knows is at hand, and sends them as ``occurrences``
+    (soonest first); the host never converts a calendar itself.
+    """
+    if value is None:
+        return None
+    items = _list(value, field)
+    if len(items) > MAX_CONTACT_DATES:
+        raise PhoneError("too_large", f"{field}: at most {MAX_CONTACT_DATES} dates", status=413)
+    parsed = []
+    for position, item in enumerate(items):
+        where = f"{field}[{position}]"
+        if not isinstance(item, dict):
+            raise PhoneError("malformed", f"{where} must be an object")
+        kind = _enum(item.get("kind"), f"{where}.kind", CONTACT_DATE_KINDS)
+        if kind is None:
+            raise PhoneError("malformed", f"{where}.kind is required")
+        calendar = clean_text(item.get("calendar"), f"{where}.calendar", MAX_CALENDAR_CHARS, cap=True)
+        if not calendar:
+            raise PhoneError("malformed", f"{where}.calendar is required")
+        month = _whole(item.get("month"), f"{where}.month", 1, 13)
+        day = _whole(item.get("day"), f"{where}.day", 1, 31)
+        if month is None or day is None:
+            raise PhoneError("malformed", f"{where} needs month and day")
+        entry: dict[str, Any] = {"kind": kind, "calendar": calendar, "month": month, "day": day}
+        if item.get("year") is not None:
+            entry["year"] = _whole(item.get("year"), f"{where}.year", 1, 9999)
+        if _bool(item.get("leap"), f"{where}.leap", False):
+            entry["leap"] = True
+        label = clean_text(item.get("label"), f"{where}.label", MAX_CONTACT_DATE_LABEL_CHARS, cap=True)
+        if label:
+            entry["label"] = label
+        occurrences = []
+        for index, text in enumerate(_list(item.get("occurrences"), f"{where}.occurrences")):
+            if not isinstance(text, str) or not _DATE.match(text):
+                raise PhoneError("malformed", f"{where}.occurrences[{index}] must be YYYY-MM-DD")
+            try:
+                occurrences.append(date.fromisoformat(text))
+            except ValueError:
+                raise PhoneError("malformed", f"{where}.occurrences[{index}] isn't a real date") from None
+        occurrences = sorted(set(occurrences))
+        if not occurrences:
+            raise PhoneError("malformed", f"{where}.occurrences is required")
+        if len(occurrences) > MAX_OCCURRENCES:
+            raise PhoneError("too_large", f"{where}.occurrences: at most {MAX_OCCURRENCES}", status=413)
+        entry["occurrences"] = [day.isoformat() for day in occurrences]
+        parsed.append(entry)
+    return parsed or None
 
 
 def _parse_results(value: Any) -> list[dict[str, Any]]:
