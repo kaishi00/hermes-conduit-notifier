@@ -9224,8 +9224,7 @@ def _refused_review(store, work, *, owner=False, claim=None, text='') -> dict | 
         from . import work_resolution
         key = _review_key(con, work)
         line, last = work_resolution.report_delivery(con, work)
-        if (not key or not line or not line['id'].startswith(key) or line['outcome'] != 'permission_denied'
-                or line['created_at'] < time.time() - REPLAY_MAX_S):
+        if (not key or not line or not line['id'].startswith(key) or line['outcome'] != 'permission_denied'):
             return ''
         template = _REVIEW_NOTICES.get(last['outcome'])
         if not template:
@@ -9281,9 +9280,8 @@ def _retry_notification(store, broker, work, body):
         with store._db(write=False) as con:
             from . import work_resolution
             key = _review_key(con, work)
-            line, last = work_resolution.report_delivery(con, work)
-            return bool(allowed() and key and wake.startswith(key) and last and last['id'] == wake
-                        and line['created_at'] >= time.time() - REPLAY_MAX_S)
+            _, last = work_resolution.report_delivery(con, work)
+            return bool(allowed() and key and wake.startswith(key) and last and last['id'] == wake)
 
     try:
         status, _ = broker.wake_admission(chat, text, still_current=current)

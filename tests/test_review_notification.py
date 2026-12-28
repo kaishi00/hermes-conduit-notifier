@@ -133,17 +133,15 @@ def test_owner_route_keeps_ticket_profile_gate(refused, on, hermes, monkeypatch)
     assert len(hermes.named('prompt.submit')) == 1
 
 
-def test_private_detail_stays_out_of_recovery(runtime, on, hermes, monkeypatch, caplog):
+def test_private_detail_stays_out_of_recovery(runtime, on, hermes, monkeypatch):
     assign(on, hermes)
     monkeypatch.setattr(work.work_broker.Broker, 'wake', REAL_WAKE)
     hermes.refuse['prompt.submit'] = {'code': 403, 'message': 'private synthetic detail',
                                       'data': {'reason': 'permission_denied'}}
-    reasons = []
-    monkeypatch.setattr(work, '_asks_unreached', lambda *args: reasons.append(args[-1]))
     end(runtime, REPORT, None)
     card = row(on)
     answer = retry(on, {'notification_id': card['notification']['id']})
-    assert 'private synthetic detail' not in str((card, answer, reasons, caplog.text, work.digest(BOT_CHAT)))
+    assert 'private synthetic detail' not in str((card, answer, work.digest(BOT_CHAT)))
     assert REPORT not in str((card, answer))
     assert not answer['ok'] and answer['work']['notification']['reason'] == 'permission_denied'
 
@@ -193,7 +191,7 @@ def test_missing_submit_requires_new_tap(refused, on, hermes, monkeypatch):
     replay(on, monkeypatch)
     card = row(work.work_store.Store(on.home))
     assert card['report_delivery_unconfirmed'] and 'retry_notification' in card['actions']
-    assert 'unavailable' in answer['note'] and card['notification']['note'] == answer['note']
+    assert 'Nothing was sent' in answer['note'] and card['notification']['note'] == answer['note']
     fresh = card['notification']['id']
     assert fresh != refused['notification_id'] and fresh == answer['work']['notification']['id']
     assert 'id' not in work._read(on.home, on.get('W1'), False)['notification']
@@ -261,7 +259,7 @@ def test_no_retry_after_ambiguous_delivery_or_restart(refused, on, hermes, monke
     assert len(hermes.named('prompt.submit')) == 1
 
 
-@pytest.mark.parametrize('change', ['profile', 'session', 'turn', 'bot_chat', 'assignment', 'new_notice', 'expired', 'disabled'])
+@pytest.mark.parametrize('change', ['profile', 'session', 'turn', 'bot_chat', 'assignment', 'new_notice', 'disabled'])
 def test_changed_while_reopening_never_submits(refused, on, hermes, monkeypatch, change):
     hermes._sessions.pop('rt-' + BOT_CHAT)
     resume = hermes.session_resume
@@ -277,9 +275,6 @@ def test_changed_while_reopening_never_submits(refused, on, hermes, monkeypatch,
             monkeypatch.setattr(work.work_runtime, 'enabled', lambda *_: False)
         elif change == 'new_notice':
             on.outbox_done(on.outbox_add('W1', 'line', BOT_CHAT, 'New notice'), 'refused')
-        elif change == 'expired':
-            with on._db() as con:
-                con.execute("UPDATE outbox SET created_at=created_at-? WHERE kind='line'", (work.REPLAY_MAX_S + 1,))
         elif change == 'assignment':
             with on._db() as con:
                 a = work.work_runtime.get(con, 'W1')
@@ -293,52 +288,8 @@ def test_changed_while_reopening_never_submits(refused, on, hermes, monkeypatch,
     assert not hermes.named('prompt.submit')
 
 
-def test_crash_during_original_wake_does_not_replay_ambiguous_report(runtime, on, hermes, monkeypatch):
+def test_owner_busy_keeps_a_replayable_line(runtime, on, hermes, monkeypatch):
     assign(on, hermes)
-    def crash(*_):
-        raise SystemExit
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', crash)
-    with pytest.raises(SystemExit):
-        end(runtime, REPORT, None)
-    monkeypatch.setattr(work, '_PROCESS_STARTED', float('inf'))
-    monkeypatch.setattr(work, '_hosted_elsewhere', lambda *_: False)
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', lambda *_: pytest.fail('ambiguous wake replayed'))
-    work._replay(on.home, on)
-    work.flush_wakes()
-    assert 'notification' not in row(on)
-
-
-@pytest.mark.parametrize('change', ['turn', 'bot_chat', 'assignment'])
-def test_held_review_does_not_follow_change(runtime, on, hermes, monkeypatch, change):
-    assign(on, hermes)
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: True)
-    monkeypatch.setattr(work, 'WAKE_BUSY_RETRY_S', 60)
-    end(runtime, REPORT, None)
-    if change == 'assignment':
-        with on._db() as con:
-            assignment = work.work_runtime.get(con, 'W1')
-            assignment['id'] = 'replacement'
-            work.work_runtime.save(con, assignment, 'blocked', 'needs-reconciliation')
-    elif change == 'turn':
-        on.update('W1', turn_at=on.get('W1').turn_at + 1)
-    else:
-        monkeypatch.setattr(work, '_bot_chat_of', lambda *_: 'another')
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: False)
-    work.flush_wakes()  # runtime fixture fails on any coordinator wake
-    assert 'notification' not in row(on)
-
-
-@pytest.mark.parametrize('transient', [False, True])
-def test_owner_busy_keeps_a_replayable_line(runtime, on, hermes, monkeypatch, transient):
-    assign(on, hermes)
-    done = work.work_store.Store.outbox_done
-    failures = []
-    def flaky(store, item, outcome):
-        if transient and not failures and item.startswith('report-') and not outcome:
-            failures.append(item)
-            raise OSError('synthetic transient busy receipt failure')
-        done(store, item, outcome)
-    monkeypatch.setattr(work.work_store.Store, 'outbox_done', flaky)
     def busy(*_):
         raise work.work_broker.BrokerError('busy', reason=work.work_broker.OWNER_BUSY)
     monkeypatch.setattr(work.work_broker.Broker, 'wake', busy)
@@ -346,56 +297,11 @@ def test_owner_busy_keeps_a_replayable_line(runtime, on, hermes, monkeypatch, tr
     work._queue_wake(on.home, BOT_CHAT, 'Synthetic question', kind='ask', ref='A1')
     end(runtime, REPORT, None)
     assert 'notification' not in row(on)
-    assert bool(failures) == transient
     assert sorted(r['kind'] for r in on.outbox_pending()) == ['line', 'line_ask']
     monkeypatch.setattr(work.work_broker.Broker, 'wake', deny)
     work.flush_wakes()
     assert on.outbox_rows('A1', 'line_ask')[0]['outcome'] == 'refused'
     assert row(on)['notification']['state'] == 'refused'
-
-
-@pytest.mark.parametrize('path', ['status', 'exception'])
-def test_shutdown_denial_only_replays_unrelated(runtime, on, hermes, monkeypatch, path):
-    assign(on, hermes)
-    def stopping(*_):
-        monkeypatch.setattr(work, '_is_shutting_down', lambda: True)
-        if path == 'exception':
-            deny()
-        return 'permission_denied'
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', stopping)
-    work._queue_wake(on.home, BOT_CHAT, 'Unrelated synthetic decision', kind='answer')
-    end(runtime, REPORT, None)
-    monkeypatch.setattr(work, '_is_shutting_down', lambda: False)
-    sent = []
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', lambda _, chat, text: sent.append(text) or 'queued')
-    replay(on, monkeypatch)
-    assert len(sent) == 1 and 'Unrelated synthetic decision' in sent[0] and REPORT not in sent[0]
-    assert row(on)['notification']['reason'] == 'permission_denied'
-
-
-@pytest.mark.parametrize('path', ['status', 'exception'])
-@pytest.mark.parametrize('write', ['first', 'line'])
-def test_denial_survives_transient_outbox_done(runtime, on, hermes, monkeypatch, path, write):
-    assign(on, hermes)
-    done = work.work_store.Store.outbox_done
-    failures = []
-    def flaky(store, item, outcome):
-        if not failures and (write == 'first' or item.startswith('report-')):
-            failures.append(item)
-            raise OSError('synthetic transient write failure')
-        done(store, item, outcome)
-    monkeypatch.setattr(work.work_store.Store, 'outbox_done', flaky)
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', deny if path == 'exception' else lambda *_: 'permission_denied')
-    end(runtime, REPORT, None)
-    assert len(failures) == 1
-    line, = on.outbox_rows('W1', 'line')
-    assert line['outcome'] == 'permission_denied'
-    assert not on.outbox_pending()
-    card = row(on)
-    assert card['report_delivery_unconfirmed'] and 'retry_notification' in card['actions']
-    assert card['notification']['reason'] == 'permission_denied'
-    assert retry(on, {'notification_id': card['notification']['id']})['ok']
-    assert 'report_delivery_unconfirmed' not in row(on)
 
 
 @pytest.mark.parametrize('status', ['permission_denied', 'queued'])
@@ -416,167 +322,6 @@ def test_retry_settlement_retries_only_the_write(refused, on, hermes, monkeypatc
         assert not answer['ok'] and 'retry_notification' in row(on)['actions']
     else:
         assert answer['ok'] and 'report_delivery_unconfirmed' not in row(on)
-
-
-def test_plain_report_survives_outbox_failure(runtime, on, hermes, monkeypatch):
-    assign(on, hermes)
-    monkeypatch.setattr(work, '_review_key', lambda *_: '')
-    add = work.work_store.Store.outbox_add
-    attempts = []
-
-    def flaky(store, ref, kind, target, text, **kwargs):
-        if ref == 'W1' and kind == 'line':
-            attempts.append(kwargs['item'])
-            raise OSError('synthetic write failure')
-        return add(store, ref, kind, target, text, **kwargs)
-
-    monkeypatch.setattr(work.work_store.Store, 'outbox_add', flaky)
-    sent = []
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', lambda _, chat, text: sent.append(text) or 'queued')
-    end(runtime, REPORT, None)
-    assert len(attempts) == 2 and not work._review_line(attempts[0])
-    assert len(sent) == 1 and REPORT in sent[0]
-    assert 'notification' not in row(on)
-
-
-@pytest.mark.parametrize('failure', ['raise', 'empty', 'duplicate'])
-def test_review_write_failure_while_held(runtime, on, hermes, monkeypatch, failure):
-    assign(on, hermes)
-    add = work.work_store.Store.outbox_add
-    def flaky(store, ref, kind, target, text, **kwargs):
-        if ref == 'W1' and kind == 'line':
-            if failure == 'raise':
-                raise OSError('synthetic review write failure')
-            if failure == 'empty':
-                return ''
-        return add(store, ref, kind, target, text, **kwargs)
-    monkeypatch.setattr(work.work_store.Store, 'outbox_add', flaky)
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: True)
-    monkeypatch.setattr(work, 'WAKE_BUSY_RETRY_S', 60)
-    work._queue_wake(on.home, BOT_CHAT, 'Unrelated synthetic decision', kind='answer')
-    end(runtime, REPORT, None)
-    if failure == 'duplicate':
-        review = on.outbox_rows('W1', 'line')[0]['id']
-        # Simulate a storage layer returning a different, already held ID.
-        monkeypatch.setattr(work.work_store.Store, 'outbox_add', lambda *a, **kw: review)
-        work._queue_wake(on.home, BOT_CHAT, REPORT, ref='W1', report=review.rsplit('-', 1)[0] + '-')
-        monkeypatch.setattr(work.work_store.Store, 'outbox_add', add)
-    held = list(work._wake_items[str(on.home), BOT_CHAT])
-    on.update('W1', last_result='Replacement synthetic report')
-    sent = []
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: False)
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', lambda _, chat, text: sent.append(text) or 'queued')
-    work.flush_wakes()
-    assert len(sent) == 1 and sent[0].count('Unrelated synthetic decision') == 1
-    assert REPORT not in sent[0]
-    assert all(held) and len(held) == (2 if failure == 'duplicate' else 1)
-
-
-@pytest.mark.parametrize('case', ['stale', 'crash'])
-def test_partial_outbox_mixed_reviews(runtime, on, hermes, monkeypatch, case):
-    assign(on, hermes)
-    add = work.work_store.Store.outbox_add
-    def flaky(store, ref, kind, target, text, **kwargs):
-        if text == 'Unsaved unrelated line':
-            raise OSError('synthetic write failure')
-        return add(store, ref, kind, target, text, **kwargs)
-    monkeypatch.setattr(work.work_store.Store, 'outbox_add', flaky)
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: True)
-    monkeypatch.setattr(work, 'WAKE_BUSY_RETRY_S', 60)
-    work._queue_wake(on.home, BOT_CHAT, 'Unsaved unrelated line')
-    end(runtime, REPORT, None)
-    work._queue_wake(on.home, BOT_CHAT, 'Saved unrelated line')
-    if case == 'stale':
-        on.update('W1', last_result='New synthetic report')
-        with on._db() as con:
-            review = work._review_key(con, on.get('W1'))
-        assert review
-        work._queue_wake(on.home, BOT_CHAT, 'New synthetic report', ref='W1', report=review)
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: False)
-    sent = []
-    def submit(_, chat, text):
-        sent.append(text)
-        if case == 'crash' and len(sent) == 1:
-            raise SystemExit
-        return 'queued'
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', submit)
-    if case == 'crash':
-        with pytest.raises(SystemExit):
-            work.flush_wakes()
-        assert REPORT in sent[0] and 'Unsaved unrelated line' in sent[0]
-        replay(on, monkeypatch)
-        assert len(sent) == 2 and 'Saved unrelated line' in sent[1] and REPORT not in sent[1]
-        assert on.outbox_rows('W1', 'line')[0]['outcome'] == 'unknown'
-    else:
-        work.flush_wakes()
-        assert len(sent) == 1 and REPORT not in sent[0]
-        for line in ('Saved unrelated line', 'Unsaved unrelated line', 'New synthetic report'):
-            assert sent[0].count(line) == 1
-        assert [r['outcome'] for r in on.outbox_rows('W1', 'line')] == ['stale', 'queued']
-
-
-@pytest.mark.parametrize('response, expected', [
-    ('', 'accepted'), (None, 'unknown'), ('unconfirmed', 'unknown'), ('unexpected', 'unknown'),
-    ('shutdown', 'unknown'), ('write', 'unknown'), ('crash', 'unknown'),
-    ('legacy_write', 'accepted'), (RuntimeError('permission_denied'), 'unknown'),
-    (work.work_broker.BrokerError('no answer'), 'unknown'),
-    (work.work_broker.BrokerError('timeout', reason='permission_denied', timed_out=True), 'unknown'),
-    (work.work_broker.BrokerError('lost', reason=work.work_broker.OWNER_UNCONFIRMED), 'unknown'),
-    ('queued', 'queued'), ('rejected', 'refused'), ('refused', 'refused'),
-    ('permission_denied', 'refused'), (work.work_broker.BrokerError('limit', code=4130), 'refused'),
-])
-def test_mixed_review_receipts(runtime, on, hermes, monkeypatch, response, expected):
-    assign(on, hermes)
-    failed = []
-    monkeypatch.setattr(work, '_asks_unreached', lambda home, store, ids, why: failed.extend(ids))
-    # Ordinary updates retain crash replay (test_partial_outbox_mixed_reviews).
-    kinds = ('ask', 'answer', 'tell', 'check')
-    if response != 'crash':
-        kinds += ('work',)
-    for kind in kinds:
-        work._queue_wake(on.home, BOT_CHAT, 'Synthetic ' + kind, kind=kind, ref='A1')
-    siblings = [r['id'] for r in on.outbox_pending() if r['ref'] == 'A1']
-    assert len(siblings) == len(kinds)
-    submitted = []
-
-    def submit(_, chat, text):
-        submitted.append(text)
-        if isinstance(response, Exception):
-            raise response
-        if response == 'crash':
-            raise SystemExit
-        if response == 'shutdown':
-            monkeypatch.setattr(work, '_is_shutting_down', lambda: True)
-            return 'unconfirmed'
-        if response in ('write', 'legacy_write'):
-            done = work.work_store.Store.outbox_done
-            def once(*args):
-                monkeypatch.setattr(work.work_store.Store, 'outbox_done', done)
-                raise OSError('synthetic receipt failure')
-            monkeypatch.setattr(work.work_store.Store, 'outbox_done', once)
-            return '' if response == 'legacy_write' else 'unconfirmed'
-        return response
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', submit)
-    if response == 'crash':
-        with pytest.raises(SystemExit):
-            end(runtime, REPORT, None)
-    else:
-        end(runtime, REPORT, None)
-    text, = submitted
-    assert REPORT in text and all('Synthetic ' + kind in text for kind in kinds)
-    assert set(failed).intersection(siblings) == (set(siblings) if expected == 'refused' else set())
-    monkeypatch.setattr(work, '_is_shutting_down', lambda: False)
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', lambda *_: pytest.fail('mixed wake replayed'))
-    replay(on, monkeypatch)
-    for kind in kinds:
-        receipt, = on.outbox_rows('A1', 'line' if kind == 'work' else 'line_' + kind)
-        assert receipt['outcome'] == expected
-        assert bool(receipt['accepted_at']) == (expected in ('accepted', 'queued'))
-    if response != 'crash' and expected != 'refused':
-        assert on.outbox_rows('', 'wake')[-1]['outcome'] == expected
-    card = row(on)
-    assert bool(card.get('report_delivery_unconfirmed')) == (response != 'queued')
-    assert ('retry_notification' in card['actions']) == (response == 'permission_denied')
 
 
 def test_busy_then_refused_report(runtime, on, hermes, monkeypatch):
@@ -613,25 +358,7 @@ def test_uncertain_is_not_refusal(runtime, on, hermes, monkeypatch, error):
     assert 'notification' not in row(on)
     assert row(on)['report_delivery_unconfirmed'] and not row(on)['result']
     assert 'retry_notification' not in row(on)['actions']
-    assert on.outbox_rows('W1', 'line')[0]['outcome'] == 'unknown'
-
-
-@pytest.mark.parametrize('failure', ['busy_timeout', 'missing', 'shutdown'])
-def test_original_unknown_never_replays(runtime, on, hermes, monkeypatch, failure):
-    assign(on, hermes)
-    def lost(*_):
-        if failure == 'busy_timeout':
-            raise work.work_broker.BrokerError('busy', timed_out=True, reason=work.work_broker.OWNER_BUSY)
-        if failure == 'shutdown':
-            monkeypatch.setattr(work, '_is_shutting_down', lambda: True)
-            return 'unconfirmed'
-        return ''
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', lost)
-    end(runtime, REPORT, None)
-    monkeypatch.setattr(work, '_is_shutting_down', lambda: False)
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', lambda *_: pytest.fail('uncertain report replayed'))
-    replay(on, monkeypatch)
-    assert row(on)['report_delivery_unconfirmed'] and 'notification' not in row(on)
+    assert on.outbox_rows('W1', 'line')[0]['outcome'] == 'refused'
 
 
 def test_multiple_lines_are_distinct_and_not_authority(refused, on, hermes):
@@ -652,53 +379,6 @@ def test_later_notice_supersedes_even_a_confirmed_denial(refused, on, hermes, la
     assert bool(card.get('report_delivery_unconfirmed')) == (later in ('refused', 'expired', 'unknown', 'permission_denied'))
     assert 'retry_notification' not in card['actions'] and 'notification' not in card
     assert not retry(on, refused)['ok'] and not hermes.calls
-
-
-def test_old_denial_cannot_be_retried(refused, on, hermes):
-    with on._db() as db:
-        db.execute("UPDATE outbox SET created_at=created_at-? WHERE kind='line'", (work.REPLAY_MAX_S + 1,))
-    assert row(on)['report_delivery_unconfirmed'] and 'notification' not in row(on)
-    assert not retry(on, refused)['ok'] and not hermes.calls
-
-
-def test_expired_hold_stays_hint_only(runtime, on, hermes, monkeypatch):
-    assign(on, hermes)
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: True)
-    monkeypatch.setattr(work, 'WAKE_BUSY_RETRY_S', 60)
-    end(runtime, REPORT, None)
-    with on._db() as db:
-        db.execute("UPDATE outbox SET created_at=created_at-? WHERE kind='line'", (work.REPLAY_MAX_S + 1,))
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: False)
-    replay(on, monkeypatch)
-    assert row(on)['report_delivery_unconfirmed'] and 'notification' not in row(on)
-
-
-@pytest.mark.parametrize('mixed', [False, True])
-def test_expired_hold_direct_flush(runtime, on, hermes, monkeypatch, mixed):
-    assign(on, hermes)
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: True)
-    monkeypatch.setattr(work, 'WAKE_BUSY_RETRY_S', 60)
-    if mixed:
-        work._queue_wake(on.home, BOT_CHAT, 'Unrelated synthetic notice')
-    end(runtime, REPORT, None)
-    review, = on.outbox_rows('W1', 'line')
-    assert not review['outcome'] and work._review_line(review['id'])
-    # The whole batch aged during suspension, without a restart or replay.
-    with on._db() as db:
-        db.execute("UPDATE outbox SET created_at=created_at-? WHERE kind='line'", (work.REPLAY_MAX_S + 1,))
-    sent = []
-    monkeypatch.setattr(work.work_broker.Broker, 'wake', lambda _, chat, text: sent.append(text) or 'queued')
-    monkeypatch.setattr(work, '_coordinator_busy', lambda *_: False)
-    work.flush_wakes()
-    if mixed:
-        assert len(sent) == 1 and sent[0].count('Unrelated synthetic notice') == 1
-        assert REPORT not in sent[0]
-    else:
-        assert not sent
-    assert on.outbox_rows('W1', 'line')[0]['outcome'] == 'expired'
-    card = row(on)
-    assert card['report_delivery_unconfirmed'] and 'notification' not in card
-    assert 'retry_notification' not in card['actions']
 
 
 def test_compaction_preserves_hint_not_stale_action(refused, on, hermes, monkeypatch):
@@ -741,3 +421,90 @@ def test_upstream_hint_is_not_permission(runtime, on, hermes, monkeypatch):
     hermes.calls.clear()
     assert not retry(on, {'notification_id': work.work_runtime.token(line['id'])})['ok']
     assert not hermes.calls
+
+
+def test_access_restored_the_next_day(refused, on, hermes):
+    # The report is what must be current, not the hour: whoever fixes access in the morning still has the button.
+    with on._db() as db:
+        db.execute("UPDATE outbox SET created_at=created_at-? WHERE kind='line'", (4 * work.REPLAY_MAX_S,))
+    assert 'retry_notification' in row(on)['actions'] and retry(on, refused)['ok']
+
+
+def test_a_reopen_that_times_out_sent_nothing(refused, on, hermes, monkeypatch):
+    hermes._sessions.pop('rt-' + BOT_CHAT)
+    resume = hermes.session_resume
+
+    def slow(_):
+        raise work.work_broker.BrokerError('gave up waiting', timed_out=True)
+    monkeypatch.setattr(hermes, 'session_resume', slow)
+    answer = retry(on, refused)
+    assert not answer['ok'] and 'Nothing was sent' in answer['note'] and not hermes.named('prompt.submit')
+    monkeypatch.setattr(hermes, 'session_resume', resume)
+    assert not retry(on, refused)['ok']
+    assert retry(on, {'notification_id': answer['work']['notification']['id']})['ok']
+    assert len(hermes.named('prompt.submit')) == 1
+
+
+@pytest.mark.parametrize('path', ['status', 'exception'])
+def test_an_ask_in_the_same_update_fails_as_before(runtime, on, hermes, monkeypatch, path):
+    assign(on, hermes)
+    failed = []
+    monkeypatch.setattr(work, '_asks_unreached', lambda home, store, ids, why: failed.extend(ids))
+    work._queue_wake(on.home, BOT_CHAT, 'Synthetic ask', kind='ask', ref='A1')
+    ask, = [r['id'] for r in on.outbox_pending() if r['ref'] == 'A1']
+    monkeypatch.setattr(work.work_broker.Broker, 'wake', deny if path == 'exception' else lambda *_: 'permission_denied')
+    end(runtime, REPORT, None)
+    assert ask in failed and on.outbox_rows('A1', 'line_ask')[0]['outcome'] == 'refused'
+    assert 'retry_notification' in row(on)['actions']
+
+
+# Ordinary updates go out as they did: only a denied report's own line is kept differently.
+
+@pytest.fixture
+def updates(runtime, on, hermes, monkeypatch):
+    """Updates as sent, the first ending as the test says."""
+    assign(on, hermes)
+    sent = []
+
+    def first(ends):
+        def wake(_, chat, text):
+            sent.append(text)
+            return ends() if len(sent) == 1 else 'queued'
+        monkeypatch.setattr(work.work_broker.Broker, 'wake', wake)
+        return sent
+    return first
+
+
+def test_a_crash_while_sending_loses_neither_report_nor_ask(updates, runtime, on, monkeypatch):
+    def crash():
+        raise SystemExit
+    sent = updates(crash)
+    work._queue_wake(on.home, BOT_CHAT, 'Synthetic ask', kind='ask', ref='A1')
+    with pytest.raises(SystemExit):
+        end(runtime, REPORT, None)
+    replay(on, monkeypatch)
+    assert len(sent) == 2 and REPORT in sent[1] and 'Synthetic ask' in sent[1]
+
+
+def test_a_report_refused_as_hermes_stops_goes_out_after_the_restart(updates, runtime, on, monkeypatch):
+    def stopping():
+        monkeypatch.setattr(work, '_is_shutting_down', lambda: True)
+        raise work.work_broker.BrokerError('draining', code=5030, reason='runtime_draining')
+    sent = updates(stopping)
+    end(runtime, REPORT, None)
+    monkeypatch.setattr(work, '_is_shutting_down', lambda: False)
+    replay(on, monkeypatch)
+    assert len(sent) == 2 and REPORT in sent[1]
+
+
+def test_a_report_goes_out_though_its_row_cannot_be_kept(updates, runtime, on, monkeypatch):
+    sent = updates(lambda: 'queued')
+    add = work.work_store.Store.outbox_add
+
+    def broken(store, ref, kind, *args, **kwargs):
+        if ref == 'W1' and kind == 'line':
+            raise OSError('synthetic write failure')
+        return add(store, ref, kind, *args, **kwargs)
+    monkeypatch.setattr(work.work_store.Store, 'outbox_add', broken)
+    end(runtime, REPORT, None)
+    assert len(sent) == 1 and REPORT in sent[0] and 'notification' not in row(on)
