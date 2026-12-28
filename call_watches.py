@@ -544,11 +544,12 @@ def _apply(cronjob: Callable[..., str], watch: dict[str, Any],
     over = job is not None and job["job_id"] in _over(existing)
     if config["at"]:
         same_time = config["at"] == was_at
-        if same_time and not restart and (over or job["job_id"] in _store().done()):
+        ended = over or (job is not None and job["job_id"] in _store().done())
+        if same_time and not restart and ended:
             return {"result": "unchanged", "watch": {
                 **_summary(job["job_id"], config),
                 ("ended_without_calling" if job["job_id"] in _uncalled(existing) else "finished"): True}}, None
-        problem = None if same_time and not over else _at_problem(config["at"])
+        problem = None if same_time and not ended else _at_problem(config["at"])
         if problem:
             return {}, problem
     fields = {"name": NAME_PREFIX + watch["what"], "prompt": run_prompt(config), "schedule": _schedule(config)}
@@ -647,6 +648,13 @@ def _replace(cronjob: Callable[..., str], job: dict[str, Any], config: dict[str,
     if not answer.get("success") or not job_id:
         return {}, f"The job couldn't be changed: {answer.get('error') or 'unknown error'}."
     old = job["job_id"]
+    if paused:
+        # Before the old one goes, so a pause that fails changes nothing.
+        stopped = _call(cronjob, action="pause", job_id=job_id)
+        if not stopped.get("success"):
+            _call(cronjob, action="remove", job_id=job_id)
+            return {}, ("The watch is still paused, as it was: the job to replace it couldn't be paused "
+                        f"({stopped.get('error') or 'unknown error'}), so it was removed.")
     removed = _call(cronjob, action="remove", job_id=old)
     if not removed.get("success"):
         # Never two of the same watch: the old one stays as it was.
@@ -658,10 +666,8 @@ def _replace(cronjob: Callable[..., str], job: dict[str, Any], config: dict[str,
     mutes = cron_store.CronStore(get_hermes_home())
     if mutes.is_muted(old):
         mutes.set_notify(job_id, False)
-    state = None
-    if paused and _call(cronjob, action="pause", job_id=job_id).get("success"):
-        state = "paused"
-    return {"result": "changed", "watch": _summary(job_id, config, state=state), "replaced": old}, None
+    return {"result": "changed", "watch": _summary(job_id, config, state="paused" if paused else None),
+            "replaced": old}, None
 
 
 def _call_watches(cronjob: Callable[..., str]) -> list[tuple[dict[str, Any], dict[str, Any] | None]]:
@@ -729,7 +735,7 @@ def _watch(raw: Any) -> tuple[dict[str, Any], str | None]:
         between = _line(raw.get("hours"))
         if between and parse_hours(between) is None:
             return {}, "hours is local time as HH:MM-HH:MM, or leave it out."
-        if between and not in_hours(between, datetime.fromisoformat(at).astimezone(_now().tzinfo)):
+        if between and not in_hours(between, _user_time(datetime.fromisoformat(at).timestamp())):
             return {}, (f"{_at_text(at)} is outside the hours you gave ({_hours_text(between)}). Ask the user whether they "
                         "want the call then: if so, leave hours out.")
         return {"id": _line(raw.get("id")), "what": what, "how": how, "unless": unless, "for_minutes": 0,
@@ -764,7 +770,7 @@ def _parse_at(text: str) -> str | None:
         if match := _AT_IN.match(text):
             count, unit = int(match[1]), match[2].lower()
             seconds = count * (3600 if unit.startswith("h") else 60)
-            when = datetime.fromtimestamp(_now().timestamp() + seconds, _now().tzinfo)
+            when = _user_time(_now().timestamp() + seconds)
         elif match := _AT_CLOCK.match(text):
             now = _now()
             today = datetime(now.year, now.month, now.day, int(match[1]), int(match[2]))
@@ -772,7 +778,8 @@ def _parse_at(text: str) -> str | None:
             when = next(when for when in (_on_the_clock(today), _on_the_clock(today.replace(fold=1)),
                                           _on_the_clock(today + timedelta(days=1))) if when.timestamp() > now.timestamp())
         elif _AT_DATE.match(text):
-            when = datetime.fromisoformat(text)
+            # To the minute, as it's said back and as a note may repeat it.
+            when = datetime.fromisoformat(text).replace(second=0)
             if when.tzinfo is None:
                 when = _on_the_clock(when)
         else:
@@ -785,11 +792,23 @@ def _parse_at(text: str) -> str | None:
 def _on_the_clock(when: datetime) -> datetime:
     """``when``, a time with no zone, on the user's clock that day. Through
     UTC, so a time the clocks skip becomes the one they show then."""
-    zone = _now().tzinfo
-    if isinstance(zone, timezone) and _now().utcoffset() == datetime.fromtimestamp(_clock()).astimezone().utcoffset():
-        # The host's own clock, known only by its offset now: that day's may differ.
+    if _on_host_clock():
         return when.astimezone()
+    zone = _now().tzinfo
     return when.replace(tzinfo=zone).astimezone(timezone.utc).astimezone(zone)
+
+
+def _user_time(moment: float) -> datetime:
+    """``moment`` on the user's clock, as it shows that day."""
+    return (datetime.fromtimestamp(moment).astimezone() if _on_host_clock()
+            else datetime.fromtimestamp(moment, _now().tzinfo))
+
+
+def _on_host_clock() -> bool:
+    """Whether the user's clock is the host's own, known only by its offset
+    now: another day's may differ, so that day's is asked of the host."""
+    now = _now()
+    return isinstance(now.tzinfo, timezone) and now.utcoffset() == datetime.fromtimestamp(_clock()).astimezone().utcoffset()
 
 
 def _same_at(given: str, stored: str) -> bool:
@@ -797,10 +816,10 @@ def _same_at(given: str, stored: str) -> bool:
     same clock time and date, as far as it says them."""
     if not given or _AT_IN.match(given):
         return False
-    wall = datetime.fromisoformat(stored)
+    wall = datetime.fromisoformat(stored).replace(second=0, microsecond=0)
     if match := _AT_CLOCK.match(given):
         return (int(match[1]), int(match[2])) == (wall.hour, wall.minute)
-    when = datetime.fromisoformat(given)
+    when = datetime.fromisoformat(given).replace(second=0, microsecond=0)
     return (when == wall) if when.tzinfo is not None else (when == wall.replace(tzinfo=None))
 
 
@@ -1551,7 +1570,9 @@ def _stored_config(value: Any) -> dict[str, Any] | None:
         return None
     del config["id"]
     if config["at"]:
-        # What it was given as, not the moment that became.
+        # The moment its job is set for, a delay's seconds included, where
+        # _watch reads a date to the minute. And what it was given as.
+        config["at"] = datetime.fromisoformat(_line(value.get("at"))).isoformat()
         config["at_as_given"] = _line(value.get("at_as_given")) or config["at"]
     return config
 
