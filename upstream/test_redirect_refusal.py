@@ -1,4 +1,4 @@
-"""What a refused redirect leaves behind, by the agent that refused it (gateway_chats.refusal_kept_nothing).
+"""What a refused redirect leaves behind, by the agent that refused it (gateway_chats._AuthorityRefusal).
 
 Hermes answers a redirect its running agent refused without saying whether the words were delivered. The plugin sends
 them again when the agent runs Hermes' own loop, which refuses before it keeps anything, and never when a Codex
@@ -20,6 +20,7 @@ import asyncio, importlib.util, json, sys, threading, types
 from agent.interrupt_control import InterruptControlMixin
 from gateway.session_busy_controls import correct
 from gateway.session_contract import SessionRef
+from gateway.session_controls import AuthorityConnection
 
 spec = importlib.util.spec_from_file_location("gateway_chats", sys.argv[1])
 chats = importlib.util.module_from_spec(spec)
@@ -35,7 +36,7 @@ class Agent(InterruptControlMixin):
         self._codex_session = types.SimpleNamespace(request_steer=lambda text: False)
 
 class Authority:
-    profile_id, epoch = "/home", 1
+    profile_id, epoch, executing = "/home", 1, {"s": 4}
     def __init__(self, agent):
         self.agent, self.adopted, self._managed_workers = agent, {"s": (4, agent)}, {}
         self.sessions = {"s": types.SimpleNamespace(source=None, route="r")}
@@ -46,13 +47,17 @@ class Authority:
 def refused(api_mode):
     agent = Agent(api_mode)
     authority = Authority(agent)
-    runner = types.SimpleNamespace(session_authority=authority)
-    sys.modules["gateway.run_api"] = types.SimpleNamespace(_ACTIVE_RUNNER=runner)
-    sys.modules["gateway.session_authorities"] = types.SimpleNamespace()
-    reply = asyncio.run(correct(types.SimpleNamespace(authority=authority, actor=None), SessionRef("/home", "s"),
-                                {"session_id": "s", "text": "words", "execution_generation": 4}, verb="redirect"))
+    connection = types.SimpleNamespace(authority=authority, actor=None)
+    async def dispatch(request):
+        return {"result": await correct(connection, SessionRef("/home", "s"), request["params"], verb="redirect")}
+    connection.dispatch = dispatch
+    connection.serving_connection = types.MethodType(AuthorityConnection.serving_connection, connection)
+    link = chats._AuthorityLink(None, None)
+    link.connection = connection
+    params = {"session_id": "s", "text": "words", "execution_generation": 4}
+    reply = asyncio.run(link._dispatch({"method": "session.redirect", "params": params}))["result"]
     kept = [agent._drain_pending_redirect(), agent._drain_pending_steer()]
-    return [reply["status"], reply.get("delivered"), kept, chats.refusal_kept_nothing("s")]
+    return [reply["status"], reply.get("delivered"), kept, getattr(reply, "_conduit_loop_refusal", False)]
 
 print(json.dumps({mode: refused(mode) for mode in ("chat_completions", "codex_app_server")}))
 """

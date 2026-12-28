@@ -385,8 +385,10 @@ notes:
     Bot Chat is on another (feature map: "Bot workstreams"). upstream/test_bot_work.py checks it against a
     real authority.
   words a running turn refused: >-
-    gateway_chats.refusal_kept_nothing reads which agent refused a session.redirect or session.steer (the
-    session authority's adopted[session_id], else the runner's resident agent) and its api_mode. Hermes' own
+    gateway_chats._loop_target follows AuthorityConnection.serving_connection for session.redirect and
+    session.steer. It checks the same authority, epoch, session, generation (executing, or returned and
+    still adopted) and agent (adopted, else _runs_own_agent and agent as in steer_agent) and its api_mode
+    across dispatch. Hermes' own
     loop (agent.interrupt_control's redirect) refuses before it keeps anything, so work_broker and watch_jobs
     send the words again; a codex_app_server turn may have taken them. A rename makes a voice message sent as
     a reply ends come back as maybe sent (notifier issue 2112). upstream/test_redirect_refusal.py runs both.

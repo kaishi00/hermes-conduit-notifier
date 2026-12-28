@@ -1,5 +1,6 @@
 """Watch jobs: a Conduit Watch call's Hermes jobs, run through Hermes' session API in this process."""
 
+import asyncio
 import base64
 import contextlib
 import importlib.util
@@ -1810,19 +1811,34 @@ def test_a_definite_refusal_can_fall_back_and_retry(evidence, no_retry_wait):
     assert len(server.methods("session.steer")) == len(server.methods("session.redirect")) == 2
 
 
-def test_a_change_hermes_own_loop_refused_goes_again(monkeypatch, no_retry_wait):
-    """Notifier issue 2112: refused between two requests, it left nothing behind."""
+@pytest.mark.parametrize("mode", ["chat_completions", "codex_app_server"])
+def test_a_watch_change_retries_only_on_its_own_loop(mode, no_retry_wait):
+    """A Watch follow-up carries the job's profile on its link, not in the follow-up text."""
     grant, server = running_job()
-    asked = []
-    monkeypatch.setattr(api.core, "_refusal_kept_nothing", lambda sid: asked.append(sid) or True)
-    server.results["session.redirect"] = lambda params: (
-        {"status": "rejected", "execution_generation": 4, "authority_epoch": 1}
-        if len(server.methods("session.redirect")) == 1 else {"status": "redirected"})
-    assert follow_up(grant)["outcome"] == "interrupted"
-    assert len(server.methods("session.redirect")) == 2 and asked == ["rt-1"]
-    # Said to be delivered, it's never asked about.
+    chats = api.core._gateway_chats()
+    link = chats._AuthorityLink(types.SimpleNamespace(run=lambda coro, timeout: asyncio.run(coro)), None)
+    link.generations["rt-1"] = 4
+    link.profiles["rt-1"] = "family"
+    owner = types.SimpleNamespace(profile_id="/profiles/family", epoch=1, executing={"rt-1": 4},
+                                  sessions={"rt-1": object()}, adopted={"rt-1": (4, types.SimpleNamespace(api_mode=mode))})
+    seen = []
+
+    async def dispatch(frame):
+        seen.append(frame["params"]["profile"])
+        result = ({"status": "rejected", "execution_generation": 4, "authority_epoch": 1,
+                   "_conduit_loop_refusal": True} if len(seen) == 1 else {"status": "redirected"})
+        return {"result": result}
+
+    link.connection = types.SimpleNamespace(dispatch=dispatch, serving_connection=lambda params:
+                                            types.SimpleNamespace(authority=owner) if params["profile"] == "family" else None)
+    server.results["session.redirect"] = lambda params: link.call(
+        {"method": "session.redirect", "params": params})["result"]
+    if mode == "codex_app_server":
+        assert follow_up(grant)["outcome"] == "unconfirmed" and seen == ["family"]
+    else:
+        assert follow_up(grant)["outcome"] == "interrupted" and seen == ["family", "family"]
     server.results["session.redirect"] = {"status": "rejected", "delivered": True}
-    assert follow_up(grant, "make it Sam")["outcome"] == "unconfirmed" and asked == ["rt-1"]
+    assert follow_up(grant, "make it Sam")["outcome"] == "unconfirmed"
 
 
 def test_a_plugin_from_before_the_update_leaves_a_refused_change_unconfirmed(monkeypatch, no_retry_wait):

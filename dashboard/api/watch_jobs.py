@@ -1513,9 +1513,11 @@ class _WatchJobs:
                 # delivered:false rules that out, or a refusal by Hermes' own
                 # loop (issue 2112). The TUI and gateway_chats'
                 # stale_generation translation return an unfenced refusal.
+                proof = getattr(reply, "_conduit_loop_refusal", None)
                 if reply.get("delivered") is not False and (
-                        "execution_generation" in reply or "authority_epoch" in reply or reply.get("delivered") is True):
-                    if reply.get("delivered") is True or not core._refusal_kept_nothing(sid):
+                        proof is not None or "execution_generation" in reply or "authority_epoch" in reply
+                        or reply.get("delivered") is True):
+                    if reply.get("delivered") is True or proof is not True:
                         return "unconfirmed"
                 return "not_running"
             if method == "session.steer":
