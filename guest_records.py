@@ -221,6 +221,14 @@ def _hash(secret: str) -> str:
 ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
+def grant_marker(guest: "Guest", device: str, bot: str) -> str:
+    """This device's grant of one bot, as it stands: another after the bot is taken back and shared again,
+    replaced, or the guest's chats change between Shared and Private. A precondition, not a credential. Do
+    not disclose a profile marker or an editable owner revision. Re-adding this bot rotates its epoch, not others'."""
+    binding = [guest.id, device, bot, guest.mode, dict(guest.identities).get(bot), dict(guest.grant_epochs).get(bot)]
+    return hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+
+
 def _new_id() -> str:
     # 12 base64url characters, no dots: the invite's sender id is "gi-{id}".
     # It starts with a letter or digit, so `guests revoke <id>` never parses as a flag.

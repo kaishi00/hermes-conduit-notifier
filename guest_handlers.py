@@ -68,7 +68,7 @@ import json
 from pathlib import Path
 
 from . import (guest_chats, guest_desk, guest_files, guest_lane, guest_push, guest_voice, guest_ledger, guest_protocol,
-               guest_records, guest_reminders, guest_turns, room_mailbox, room_setup, sealing, session_titles)
+               guest_phone, guest_records, guest_reminders, guest_turns, room_mailbox, room_setup, sealing, session_titles)
 
 if TYPE_CHECKING:  # pragma: no cover
     from .guest_lane import GuestPeer
@@ -297,11 +297,8 @@ def answer_existing(loop: "GuestLoop", peer: "GuestPeer", turn: guest_ledger.Tur
 # --- Handlers ---------------------------------------------------------------------
 
 
-def _classic_marker(guest: guest_records.Guest, device: str, bot: str) -> str:
-    # A precondition, not a credential. Do not disclose a profile marker or an
-    # editable owner revision. Re-adding this bot rotates its epoch, not others'.
-    binding = [guest.id, device, bot, guest.mode, dict(guest.identities).get(bot), dict(guest.grant_epochs).get(bot)]
-    return hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
+# A call's grant, and what a phone's switches are bound to.
+_classic_marker = guest_records.grant_marker
 
 
 def _note_zone(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict, *,
@@ -465,6 +462,11 @@ def on_send(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     if "call" in request and not loop.calls.bind(request, turn.id, turn.chat_id):
         _drop_begun(loop, turn, "call_ended", forgotten=False)
         return refused(request, "call_ended")
+    if "phone" in request:
+        try:
+            loop.phone.note_turn(guest, peer.id, turn, request["phone"])
+        except Exception as exc:  # noqa: BLE001 - the message still goes; its bot just can't ask this phone
+            logger.info("A guest message's device not kept (%s)", type(exc).__name__)
     accept(loop, peer, request, turn)
     loop.start_turn(guest, peer, turn, endpoint, message)
     return None
@@ -634,6 +636,10 @@ def on_stop(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
         return refused(request, code)
     if turn.state not in _LIVE:
         return guest_protocol.reply_body(request["req"], {"state": turn.state})
+    try:
+        loop.phone.end_turn(turn.id)
+    except sqlite3.Error as exc:
+        logger.warning("A stopped turn's ask of the guest's phone not ended yet (%s)", type(exc).__name__)
     if not loop.stop_turn(turn.id) and turn.run_id:
         # Not a turn this process runs (a restart's orphan, ended lost on the next pass): stop its run anyway.
         try:
@@ -1139,6 +1145,10 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
         loop.reminders.store.forget_guest(guest_id)
     except sqlite3.Error as exc:
         logger.warning("A revoked guest's reminders not deleted yet (%s)", type(exc).__name__)
+    try:
+        loop.phone.forget(guest_id)  # what their phone answered and no bot has yet
+    except sqlite3.Error as exc:
+        logger.warning("What a revoked guest's phone answered not deleted yet (%s)", type(exc).__name__)
     calls = loop.calls.end_for(guest_id, "revoked")
     try:
         loop.end_guest_turns(guest_id)  # before the wait: a running turn is stopped at once
@@ -1185,6 +1195,7 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
                 loop.ledger.forget_chat(chat.id)
     # Again now their turns are over (one may have set another), and it must work before the record goes.
     loop.reminders.store.forget_guest(guest_id)
+    loop.phone.forget(guest_id)
     loop.records.forget(guest_id)
     # A send that began its turn after the ledger forgot the guest, and read the record (revoked)
     # before it went, ended that turn without running it: its row goes too.
@@ -1215,6 +1226,11 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
         raise guest_records.GuestRecordError("unknown_device", "That device isn't this guest's")
     gone = [device_id, *(d.id for d in _watches_of(guest, device_id))]
     loop.records.remove_device(guest_id, device_id)
+    try:
+        for each in gone:  # its Watches too: an ask of any of them ends with it
+            loop.phone.forget(guest_id, each)
+    except sqlite3.Error as exc:
+        logger.warning("What a removed device answered not deleted yet (%s)", type(exc).__name__)
     calls = [call for each in gone for call in loop.calls.end_for(guest_id, "revoked", each)]
     for each in gone:
         _forget_pushes(guest, each)
@@ -1476,6 +1492,23 @@ def on_reminders(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer
     return body if guest_protocol.encoded_len(body) <= guest_protocol.DONE_PART_BYTES else refused(request, "too_large")
 
 
+def on_phone_answer(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", request: dict) -> Optional[dict]:
+    """What a guest's phone answers a bot's ask with. Kept for the tool that waits for it only while
+    the ask, its turn and the grant it was made under all stand, and only from the device that was asked."""
+    asked = loop.phone.asked(request["ask"], guest.id, peer.id)
+    if asked is None:
+        return refused(request, "over")
+    turn_id, kind = asked
+    if not guest_phone.live(loop.records.get(guest.id), loop.ledger.get(turn_id), loop.phone.sender(turn_id)):
+        return refused(request, "over")
+    if "data" in request and {"calendar": "events"}.get(kind, kind) not in request["data"]:
+        return refused(request, "malformed")  # not what was asked for
+    answer = {key: request[key] for key in ("data", "code") if key in request}
+    if not loop.phone.answer(request["ask"], guest.id, peer.id, answer):
+        return refused(request, "over")
+    return guest_protocol.reply_body(request["req"], {})
+
+
 def push_close(loop: "GuestLoop", guest_id: str, turn: guest_ledger.Turn, kind: str, text: str) -> None:
     """A guest's notification for their turn's close (``response.ready`` with
     the reply's first words, ``turn.failed``) or prompt (``approval.needed``),
@@ -1517,5 +1550,6 @@ HANDLERS: dict[str, Any] = {
     guest_protocol.FILE: on_file,
     guest_protocol.PUSH: on_push,
     guest_protocol.REMINDERS: on_reminders,
+    guest_protocol.PHONE_ANSWER: on_phone_answer,
     guest_protocol.WATCH: on_watch,
 }

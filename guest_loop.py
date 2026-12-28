@@ -113,7 +113,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator, Optional
 
 from . import (guest_admissions, guest_chats, guest_desk, guest_files, guest_handlers, guest_lane, guest_ledger, guest_live,
-               guest_protocol, guest_records, guest_reminders, guest_stream, guest_turns, room_envelope, room_links,
+               guest_phone, guest_protocol, guest_records, guest_reminders, guest_stream, guest_turns, room_envelope, room_links,
                room_mailbox, room_rules)
 
 logger = logging.getLogger(__name__)
@@ -323,6 +323,8 @@ class GuestLoop:
         self.calls = guest_live.Calls(self)
         # Guests' reminders, fired from the watcher while this loop holds the lease (stage 5).
         self.reminders = guest_reminders.Clockwork(self)
+        # What guests' own phones are asked, and which device sent a turn (stage 6).
+        self.phone = guest_phone.Store(self.root, clock=self.clock)
         # The pumps of the turns this process is running, by turn id (Task 7's Reconnect).
         self.live: dict[str, guest_stream.StreamPump] = {}
         # Who each of those turns' envelopes go to (``live_audience``), from when the turn is queued.
@@ -491,6 +493,11 @@ class GuestLoop:
             except Exception as exc:  # noqa: BLE001 - what's due stays due for the next look
                 room_rules.warn_often("guest reminders", "Guests' reminders unreadable (%s): they wait",
                                       getattr(exc, "code", type(exc).__name__), exc_info=False)
+            try:
+                self.phone.sweep()
+            except Exception as exc:  # noqa: BLE001 - the next look tries again
+                room_rules.warn_often("guest phone", "What a guest's phone answered not cleared yet (%s)",
+                                      type(exc).__name__, exc_info=False)
 
     def _run(self, stop: threading.Event) -> None:
         backoff = 0
