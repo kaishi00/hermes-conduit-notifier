@@ -1637,6 +1637,9 @@ def test_a_noises_empty_words_dont_bring_the_reply_back_over_new_speech(client, 
         upstream.hold = False
         _sound(upstream, "speech")
         _nothing(upstream)
+        # Nor once that speech has ended and its words are on their way.
+        upstream.push({"type": "input_audio_buffer.speech_stopped", "item_id": "speech"})
+        _nothing(upstream)
         time.sleep(0.2)
         assert len(upstream.creates()) == 1
         upstream.push({"type": "conversation.item.input_audio_transcription.completed", "item_id": "speech",
@@ -1644,6 +1647,24 @@ def test_a_noises_empty_words_dont_bring_the_reply_back_over_new_speech(client, 
         _next(ws, "conduit.turn")
         _finish(ws)
     assert upstream.spoken() == ["Once upon a time, there was a fox."]
+
+
+def test_a_server_that_never_ends_a_cancelled_sentence_doesnt_keep_the_reply_waiting(client, hermes, server, monkeypatch):
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_QUIET_S", 0.3)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _story(ws, upstream, "Once upon a time, there was a fox.", done=True)
+        upstream.defer_cancel = True
+        _sound(upstream)
+        _next(ws, "response.done")
+        upstream.hold = False
+        started = time.monotonic()
+        _nothing(upstream)
+        done, _ = _next(ws, "response.done")
+        assert time.monotonic() - started < 5
+        _finish(ws)
+    assert done["response"]["status"] == "completed"
+    assert upstream.spoken() == ["Once upon a time, there was a fox."] * 2
 
 
 def test_noise_after_noise_doesnt_keep_a_reply_on_one_sentence(client, hermes, server):

@@ -515,8 +515,8 @@ class _LocalLiveReadBack:
         self.parked = False
         self.playback = _ReadBackPlayback(clock)
         self.microphone = _ReadBackMicrophone(clock)
-        # How often each of the reply's sentences was cut by a sound.
-        self.repeats: Dict[str, int] = {}
+        # The sentence sounds keep cutting, and how often in a row.
+        self.repeats: Tuple[str, int] = ("", 0)
         # The call ended here (the server isn't reading back): nothing more
         # of the server's goes on.
         self.ended = False
@@ -615,7 +615,11 @@ class _LocalLiveReadBack:
         if any(kind in text for kind in _LOCAL_LIVE_READ_BACK_AUDIO):
             if not self.on:
                 return text
-            if self.muting or (self.speaking is None and not self.filler_plays):
+            if self.muting:
+                # A cancelled response still being sent isn't over.
+                self.heard_at = self.clock()
+                return None
+            if self.speaking is None and not self.filler_plays:
                 return None
             self.heard_at = self.clock()
             if self.speaking is None:
@@ -942,7 +946,7 @@ class _LocalLiveReadBack:
         self.generation += 1
         self._release()
         self.parked = False
-        self.repeats.clear()
+        self.repeats = ("", 0)
         self.playback.stop()
         if self.follower is not None:
             self.follower.cancel()
@@ -970,9 +974,12 @@ class _LocalLiveReadBack:
         if self.muting or (self.speaking is None and self.server_response is None):
             return self.muting
         self.muting = True
-        # A server may drop a response it hadn't started without a word.
+        # A server may drop a response it hadn't started without a word. One
+        # it had started ends in response.done, and a server that goes quiet
+        # instead mustn't keep the reply waiting any longer than a noise does.
+        self.heard_at = self.clock()
         self._arm_watchdog(LOCAL_LIVE_READ_BACK_CANCEL_TIMEOUT_S if not self.started
-                           else LOCAL_LIVE_READ_BACK_RESPONSE_TIMEOUT_S)
+                           else LOCAL_LIVE_READ_BACK_QUIET_S)
         await self._send_server(json.dumps({"type": "response.cancel"}))
         return True
 
@@ -1124,19 +1131,21 @@ class _LocalLiveReadBack:
         self.playback.stop()
         if unheard:
             cut = unheard[0]
-            self.repeats[cut] = self.repeats.get(cut, 0) + 1
-            if self.repeats[cut] > LOCAL_LIVE_READ_BACK_MAX_REPEATS:
+            times = self.repeats[1] + 1 if self.repeats[0] == cut else 1
+            self.repeats = (cut, times)
+            if times > LOCAL_LIVE_READ_BACK_MAX_REPEATS:
                 unheard.pop(0)
+                self.repeats = ("", 0)
         self.sentences.extendleft(reversed(unheard))
         await self._cancel_response()
         if generation == self.generation and not self.closed:
             await self._end_reply("cancelled")
 
     async def _heard_nothing(self, event: Dict[str, Any]) -> None:
-        """A sound came to no words: the reply goes on, unless the user has
-        started speaking again since that sound."""
+        """A sound came to no words: the reply goes on, unless another sound
+        has started since, whose own words are still to come."""
         item = str(event.get("item_id") or "")
-        if self.hearing and item and self.hearing_item and item != self.hearing_item:
+        if item and self.hearing_item and item != self.hearing_item:
             return
         self.hearing = False
         if self.held:
@@ -1193,7 +1202,7 @@ class _LocalLiveReadBack:
             if self.closed:
                 return
             quiet = self.clock() - self.heard_at
-            if self.started and not self.muting and not self.blocked and quiet < timeout:
+            if self.started and not self.blocked and quiet < timeout:
                 self.watchdog = asyncio.get_running_loop().call_later(timeout - quiet, expire)
                 return
             logger.info("Local Live: the speech server went quiet on a read-back response; going on")
