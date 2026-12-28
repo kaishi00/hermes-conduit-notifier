@@ -1,3 +1,5 @@
 ### Fixes
 
-- The Work panel can now tell when a saved workstream report's update to Bot Chat went unconfirmed. A busy chat still gets its usual retry.
+- A workstream kept saying "Bot will check" when its report was saved but may never have reached the Bot Chat. The
+  plugin now tells that from a busy chat, which still gets its usual retry. The next Conduit app updates show it as
+  "Delivery unconfirmed".

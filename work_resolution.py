@@ -42,11 +42,12 @@ def report_key(w):
 
 
 def delivery_unconfirmed(store,w):
-    # A busy Bot Chat leaves the line pending. A terminal 'refused' can also mean a submit timed out:
-    # say only that delivery wasn't confirmed. Never replay on the strength of this presentation hint.
+    # A busy Bot Chat leaves the line pending. A terminal 'refused' can also mean a submit timed out, and one
+    # Hermes was stopped too long to send 'expired': say only that delivery wasn't confirmed. Never replay on
+    # the strength of this presentation hint.
     rows=store._read("SELECT outcome FROM outbox WHERE id GLOB ? AND ref=? AND kind='line' AND target=? LIMIT 2",
                      (report_key(w)+'*',w.ref,w.coordinator))
-    return len(rows)==1 and rows[0]['outcome']=='refused'
+    return len(rows)==1 and rows[0]['outcome'] in ('refused','expired')
 
 
 def close(store,w):

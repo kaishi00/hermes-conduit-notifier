@@ -88,3 +88,23 @@ def test_no_guessing_from_another_wake_or_report_text(runtime, on, hermes, monke
     with on._db() as db:
         db.execute("UPDATE outbox SET target='different-chat' WHERE id=?", (line["id"],))
     assert "report_delivery_unconfirmed" not in card(on)
+
+
+def test_an_update_too_old_to_send_after_a_restart(runtime, on, hermes, monkeypatch):
+    # Held for a busy chat when Hermes stopped, and too old when it came back: nothing is pending any more.
+    assign(on, hermes)
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "WAKE_OWNER_BUSY_RETRY_S", 60)
+    monkeypatch.setattr(work, "_hosted_elsewhere", lambda host: False)
+    hermes.refuse["prompt.submit"] = {"code": 4090, "message": "busy", "data": {"reason": "SESSION_OWNER_BUSY"}}
+    end(runtime, "The saved report.", None)
+    line, = on.outbox_rows("W1", "line")
+    work._replay(on.home, on)
+    assert "report_delivery_unconfirmed" not in card(on)  # still this process's to send
+    with on._db() as db:
+        db.execute("UPDATE outbox SET created_at=? WHERE id=?", (line["created_at"] - work.REPLAY_MAX_S - 60, line["id"]))
+    work._replay(on.home, on)
+    assert not on.outbox_pending()
+    assert card(on)["report_delivery_unconfirmed"]
+    assert len(hermes.named("prompt.submit")) == 1
