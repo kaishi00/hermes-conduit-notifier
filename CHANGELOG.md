@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.357.3 (2026-12-28)
+
+### Fixes
+
+- When Hermes stopped just as one bot answered another, the request could show as done while the work waiting on it never
+  got the answer. The answer now arrives after the restart, once. The same goes for a request that was closed or refused.
+
 ## 0.357.2 (2026-12-28)
 
 ### Fixes
