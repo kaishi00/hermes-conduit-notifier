@@ -4010,6 +4010,11 @@ A path is taken to its last character, here and in the Folder: a name can end in
 space or a line break, and Hermes trims both, which would name another file. Hermes'
 own file reader still trims, so a save of such a file is refused with a 409.
 
+`GET …/artifacts/file?path=` answers `{"ok": true, "file": {...}}` with the newest
+row that lists that one file, or `"file": null` when no chat of the profile lists
+it; `exists` false means the host no longer has it. A Live Page's
+`window.hermes.openFile` is checked with it. Capability `artifact-file`.
+
 ### Saved artifacts (plugin 0.177+)
 
 An artifact saved in Conduit stays under Saved, whatever happens to its chat:
@@ -4057,7 +4062,13 @@ when every Conduit says `card-pages`.
 
 A page keeps a small store of its own, which Conduit's viewer gives it as
 `window.hermes.storage` (`get`, `set`, `remove`, `keys`). It can't send
-prompts: `window.hermes.send` answers `undelivered`. Pages live in the
+prompts: `window.hermes.send` answers `undelivered`. When the user taps or
+clicks in it, `window.hermes.openFile(path)` has Conduit open a file in its own
+viewer, where it can be saved; the page never gets the file's contents. Conduit
+asks `GET /artifacts/file` first and opens only a file the profile's Artifacts
+list. The Promise rejects with an `Error` whose message is `not_allowed` (no
+tap), `not_listed`, `gone`, `too_large`, `busy` (a file is still open),
+`bad_request` or `unavailable`. Pages live in the
 profile's `conduit-pages/<page_id>/` folder: `meta.json`, `v<N>.html` (a
 card's `v<N>.ui`) per version and `data.json`. A version holds up to 2 MB of HTML, a page's data
 up to 256 KB of JSON under keys of 1 to 128 letters, digits, `.`, `_` or
