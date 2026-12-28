@@ -93,6 +93,44 @@ def test_a_reports_push_counts_what_it_brings_up_once(live):
              {"item_id": None, "kind": "reminder", "band": "today", "level": "brief"},  # held
              {"item_id": None, "kind": "interest", "band": "undated", "level": "push"}]
     assert due.count_with(live.store, UTC, NOW, picks=picks) == 2
+    assert due.count_with(live.store, UTC, NOW, picks=picks[1:], closing=[known]) == 1  # the list closes it
+
+
+def test_a_reports_push_doesnt_count_an_update_as_a_second_card(live):
+    now = time.time()
+    card(live, topic="reminder", band="today", subject="reminder:r1", created_at=now)
+    pick = {"item_id": None, "kind": "reminder", "band": "today", "level": "push", "subject": "reminder:r1"}
+    assert due.count_with(live.store, UTC, now, picks=[pick]) == 1
+    assert due.count_with(live.store, UTC, now, picks=[{**pick, "subject": "reminder:r2"}]) == 2
+
+
+def test_a_places_push_counts_the_reminder_it_brings_up(live):
+    held = card(live, topic="reminder", band="soon", level=pulse.store.MOMENT)
+    assert counted(live) == set()
+    assert due.count_with(live.store, UTC, NOW, place=live.store.card(held)) == 1
+
+
+def test_a_calendar_event_never_counts_whatever_its_kind(live):
+    card(live, topic="reminder", band="soon", subject="event:e1:2026-10-27")
+    step = card(live, topic="next", band="soon", subject="after:event:e1")
+    assert counted(live) == {step}
+
+
+def test_a_thing_the_calendar_moved_stops_counting(live):
+    moved = about(live, "2026-10-27")
+    item = live.store.card(moved)["item_id"]
+    live.store.close_item(item, status="reminded", closed_by="test")
+    assert counted(live) == {moved}
+    live.store.move_item(item, due="2026-11-03", due_at=NOW + 7 * 86400, text="Later", now=NOW)
+    assert counted(live) == set()
+
+
+def test_a_follow_up_still_on_its_way_doesnt_make_an_older_card_urgent(live):
+    item = commitment(live)
+    card(live, item_id=item)
+    live.store.decide_followup(item, decision="tell", news="n", why="", checks=1, next_check_at=NOW + 60, now=NOW,
+                               timing={"urgent": True})
+    assert counted(live) == set()
 
 
 def test_the_morning_briefs_push_counts_the_held_cards_it_brings(live):

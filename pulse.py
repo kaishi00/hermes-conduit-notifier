@@ -528,8 +528,10 @@ def _push_due(attempt: dict) -> dict[str, int]:
         pending = pulse_store.get(brief.PENDING) if attempt["kind"] == BRIEF else None
         brought = pending.get("ids") or [] if isinstance(pending, dict) \
             and pending.get("item_id") == attempt["item_id"] else []
+        closing = _run_closes(pulse_store, attempt, now) if picks else []
+        place = places.attempt_card(pulse_store, str(attempt["item_id"] or "")) if attempt["kind"] == MOMENT else None
         return {"pulse_due": pulse_due.count_with(pulse_store, zone, now, item=item, timing=timing, picks=picks,
-                                            brought=brought)}
+                                                  closing=closing, place=place, brought=brought)}
     except Exception:  # noqa: BLE001 — never breaks the hook: the push goes without it
         logger.debug("conduit_push: Pulse couldn't count what's due", exc_info=True)
         return {}
