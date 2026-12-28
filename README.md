@@ -2373,9 +2373,11 @@ and every bot's own setting too:
   is on it). It asks where the work stands and never sends it again by
   itself, since it may have been done; each further wake for the same ask
   waits four times longer. If that wake changes nothing, you're told once,
-  15 minutes later, or four hours later where it can't be told. An answer the other bot gave that never got back,
-  because Hermes stopped in between, is brought over. No model reads
+  15 minutes later, or four hours later where it can't be told. No model reads
   anything for this.
+  An answer that was saved as Hermes stopped, before the work that asked got
+  it, is delivered once after the restart. If you or the bot closed the ask
+  since, it's only kept.
   Closing an ask unanswered tells the bot that asked. An answer holds up to
   2,000 characters and a longer one is refused whole (never cut), so the bot
   shortens it or gives the path of a file with the detail. An ask whose wake

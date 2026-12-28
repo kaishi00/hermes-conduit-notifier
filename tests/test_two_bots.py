@@ -837,3 +837,87 @@ def test_sending_a_request_arms_a_look_for_the_answer(runtime,on,home,hermes,bot
 def test_turning_coordination_back_on_arms_a_look(on,home,monkeypatch):
     armed=[];monkeypatch.setattr(stall,'watch',lambda h,*a:armed.append(h))
     work.app_set_settings(home,{'coordination':'ask'});assert armed==[home]
+
+
+class Cut(BaseException):
+    """Hermes stops here."""
+
+
+def cut(*a,**k):raise Cut
+
+
+def restart(m,home,on):
+    m.setattr(work,'_PROCESS_STARTED',time.time()+1);work._replay(home,on);stall.bring_over(home,on);work.flush_wakes()
+
+
+@pytest.fixture(params=['managed','plain'])
+def cut_answer(request,runtime,on,home,hermes,bots,monkeypatch,wakes,nahida):
+    """Nahida's answer is saved on both sides, and Hermes stops before it's on its way (notifier issue 2107)."""
+    given(runtime,on,hermes,bots,monkeypatch,nahida)
+    if request.param=='plain':
+        for h in (home,bots['nahida']):(h/'conduit'/'passive-v1').write_text('off')
+    with monkeypatch.context() as m:
+        as_bot(m,bots,'nahida');m.setattr(work,'_deliver_answer',cut)
+        with pytest.raises(Cut):call('work_reply',{'ref':'A1','text':'11 seconds.'},NAHIDA_CHAT)
+    assert on.get('A1').status=='done' and nahida.get('A1').status=='done' and not to_furina(on);wakes.clear()
+
+
+def got(on,wakes):return [t for t in to_furina(on)+[t for s,t in wakes if s==BOT_CHAT] if '11 seconds.' in t]
+
+
+def test_an_answer_a_restart_cut_off_arrives_once(cut_answer,on,home,monkeypatch,wakes):
+    for _ in range(2):restart(monkeypatch,home,on)
+    assert len(to_furina(on))==1 and len(got(on,wakes))==1  # into the workstream that asked
+
+
+@pytest.mark.parametrize('status',['interrupted','stopped'])
+def test_a_stopped_workstream_isnt_started_for_it(cut_answer,on,home,monkeypatch,wakes,status):
+    on.update('W1',status=status);restart(monkeypatch,home,on)
+    assert not to_furina(on) and len(got(on,wakes))==1
+
+
+def test_an_answer_nobody_wants_any_more_isnt_sent(cut_answer,on,home,monkeypatch,wakes):
+    on.update('A1',closed_at=time.time());restart(monkeypatch,home,on)
+    assert not got(on,wakes) and not on.outbox_pending()
+
+
+def test_an_answer_cut_off_in_the_other_bots_process_arrives_without_a_restart_here(runtime,on,home,hermes,bots,monkeypatch,wakes,nahida,clock):
+    given(runtime,on,hermes,bots,monkeypatch,nahida)
+    work._ask_answered(on,on.get('A1'),'11 seconds.');wakes.clear()
+    assert stall.check(home)==stall.AGAIN_S and not got(on,wakes)  # may still be on its way
+    clock[0]=stall.AGAIN_S+30
+    for _ in range(2):assert stall.check(home) is None;work.flush_wakes()
+    assert len(got(on,wakes))==1
+
+
+def test_two_copies_send_a_kept_answer_once(cut_answer,on,home,wakes):
+    row,=[r for r in on.outbox_pending() if r['kind']==store_mod.ANSWER_DUE]
+    for _ in range(2):work.deliver_due(home,on,row)
+    work.flush_wakes();assert len(got(on,wakes))==1
+
+
+def test_an_answer_its_workstream_refuses_is_never_between_two_writes(cut_answer,on,home,monkeypatch,wakes):
+    with monkeypatch.context() as m:
+        m.setattr(work.work_broker.Broker,'send',lambda *a,**k:1/0);m.setattr(work,'_queue_wake',cut)
+        with pytest.raises(Cut):restart(m,home,on)
+    on.update('W1',status='interrupted');restart(monkeypatch,home,on)
+    assert len([t for s,t in wakes if s==BOT_CHAT and '11 seconds.' in t])==1
+
+
+@pytest.mark.parametrize('how',['done','stopped'])
+def test_an_answer_written_only_over_there_arrives_after_a_restart(runtime,on,home,hermes,bots,monkeypatch,wakes,nahida,how):
+    given(runtime,on,hermes,bots,monkeypatch,nahida);wakes.clear()
+    for h in (home,bots['nahida']):(h/'conduit'/'passive-v1').write_text('off')  # no later look without the runtime
+    nahida.update('A1',status=how,last_result='11 seconds.' if how=='done' else '')
+    for _ in range(2):restart(monkeypatch,home,on)
+    assert on.get('A1').status==how and len(got(on,wakes) if how=='done' else [t for s,t in wakes if 'closed without an answer' in t])==1
+
+
+def test_a_request_closed_as_hermes_stopped_is_still_told(runtime,on,home,hermes,bots,monkeypatch,wakes,nahida):
+    given(runtime,on,hermes,bots,monkeypatch,nahida);wakes.clear()
+    with monkeypatch.context() as m:
+        as_bot(m,bots,'nahida');m.setattr(work,'_queue_wake',cut)
+        with pytest.raises(Cut):call('work_close',{'ref':'A1'},NAHIDA_CHAT)
+    assert on.get('A1').status=='stopped' and not wakes
+    restart(monkeypatch,home,on)
+    assert len([t for s,t in wakes if s==BOT_CHAT and 'closed your ask' in t])==1
