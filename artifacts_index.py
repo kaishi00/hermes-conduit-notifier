@@ -346,6 +346,17 @@ def _artifact_key(key: str) -> str:
     return key if key.startswith(("http://", "https://")) else key.rstrip("/")
 
 
+def _file_key(path: str) -> str:
+    """One file however its ``~`` is written."""
+    return _artifact_key(os.path.expanduser(path))
+
+
+def _name_words(path: str) -> str:
+    """The longest plain piece of a file's name: whatever a row's JSON or
+    quoting does to the rest of the path, it holds this as it is."""
+    return max(re.findall(r"[A-Za-z0-9_-]+", _name(path)), key=len, default="")
+
+
 def _public_url(url: str) -> str:
     """The URL without a user:password@, as a row gives it."""
     try:
@@ -573,6 +584,23 @@ def list_artifacts(conn: sqlite3.Connection, *, include_missing: bool = True,
     return result
 
 
+def find_file(conn: sqlite3.Connection, path: str, *, give_up: Callable[[], bool] = lambda: False,
+              **page: Any) -> Optional[dict]:
+    """The row the profile's list (``list_artifacts``) has for a file, by its
+    path, or None when no chat lists it: every page is read until it turns
+    up. ``give_up`` is asked between pages, and a True raises TimeoutError."""
+    before: Optional[int] = None
+    while True:
+        found = list_artifacts(conn, before=before, file=path, limit=1, **page)
+        if found["items"]:
+            return found["items"][0]
+        before = found["next_before"]
+        if before is None:
+            return None
+        if give_up():
+            raise TimeoutError
+
+
 def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
                    session_id: Optional[str] = None, session_ids: Iterable[str] = (),
                    group: Optional[str] = None,
@@ -581,6 +609,7 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
                    workstreams: Iterable[str] = (),
                    stat: Optional[Callable[[str], Optional[int]]] = _file_size,
                    removed: Optional[dict] = None, show_removed: bool = False,
+                   file: Optional[str] = None,
                    window_rows: int = WINDOW_ROWS, max_scan_rows: int = MAX_SCAN_ROWS) -> dict:
     """One page of artifacts, newest first, and where the next page starts
     (``next_before``, None once the history is read to its start). One chat
@@ -595,7 +624,7 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
     ``workstreams`` and the chats that continue them. ``removed`` says when
     the user took an artifact out of the lists, by its path or URL: a mention
     from then or before stays out (or, with ``show_removed``, says so), and a
-    newer one lists it again."""
+    newer one lists it again. ``file`` lists that one file's row alone."""
     limit = max(1, min(int(limit), MAX_LIMIT))
     max_scan_rows = max(1, int(max_scan_rows))
     kinds = GROUPS.get(group) if group else None
@@ -611,6 +640,14 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
               f"{tool_name} AS tool_name, m.timestamp, {title} AS title "
               "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id ")
     candidate = f" AND {_candidate_sql(message_columns)}"
+    only = _file_key(file) if file is not None else None
+    holds: list = []
+    if file is not None and (words := _name_words(file)):
+        # Rows that can't name the file aren't parsed, so a long history is
+        # read through quickly.
+        calls = f" OR instr({tool_calls}, ?)" if "tool_calls" in message_columns else ""
+        candidate += f" AND (instr(m.content, ?){calls})"
+        holds = [words] * (2 if calls else 1)
     title_for = _titles(conn, "parent_session_id" in session_columns and "title" in session_columns)
 
     bounds = conn.execute("SELECT MIN(id), MAX(id) FROM messages").fetchone()
@@ -628,6 +665,8 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
         for source, kind, target, label in found[:MAX_ITEMS_PER_ROW]:
             key = target.rstrip("/") if source != "link" else target
             if key in seen:
+                continue
+            if only is not None and (source == "link" or _file_key(target) != only):
                 continue
             # By the address the row gives, which leaves out a URL's sign-in.
             out = bool(taken_out) and _number(row["timestamp"]) <= taken_out.get(
@@ -681,7 +720,7 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
         sql = (select + f"WHERE m.session_id IN ({','.join('?' * len(chat))}) AND m.id < ?{hidden}{candidate} "
                "ORDER BY m.id DESC LIMIT ?")
         scanned = 0
-        for row in conn.execute(sql, [*chat, top, *shown, max_scan_rows]):
+        for row in conn.execute(sql, [*chat, top, *shown, *holds, max_scan_rows]):
             scanned += 1
             if take(row):
                 return {"items": items, "next_before": int(row["id"]) if row["id"] > lowest else None}
@@ -695,7 +734,7 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
     while top > lowest:
         bottom = max(top - window_rows, lowest)
         stopped_at: Optional[int] = None
-        for row in conn.execute(sql, [bottom, top, *shown]):
+        for row in conn.execute(sql, [bottom, top, *shown, *holds]):
             if take(row):
                 stopped_at = int(row["id"])
                 break

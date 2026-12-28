@@ -6,7 +6,9 @@ a version per publish. Conduit lists them under Pages, and draws one in a chat
 where a reply puts ``::page{id="…"}`` on its own line. A page keeps the
 user's input in a small store of its own through ``window.hermes.storage``;
 Hermes reads it with ``conduit_page_data``, never writes it. A page can't send
-prompts: ``window.hermes.send`` answers ``undelivered``.
+prompts: ``window.hermes.send`` answers ``undelivered``. When the user taps, a
+page can have Conduit open a file from the profile's Artifacts with
+``window.hermes.openFile``; the page never gets the file.
 
 A page can be a card instead (page_card): the markup of a reply's ``ui``
 block, which the user kept from a chat or Hermes publishes as ``card``.
@@ -39,6 +41,10 @@ PUBLISH_DESCRIPTION = (
     "read its current source with conduit_page_read first, and keep what the user didn't ask to change. Each publish adds "
     "a version; older ones stay readable. The page can keep the user's input with window.hermes.storage (get, set, "
     "remove and keys, each returning a Promise; values are any JSON, up to 256 KB a page); read it with conduit_page_data. "
+    "To let the user open a file from the page, call window.hermes.openFile(path) in a click handler: Conduit opens the "
+    "file in its own viewer, where it can be saved, and the page never gets its contents. path is the full path of a file "
+    "in this profile's Artifacts, as you gave it in MEDIA:; deliver the file in a reply first. It returns a Promise that rejects "
+    "with an Error whose message is not_listed, gone or unavailable, among others: show the user that. An older Conduit has no openFile, so check for it. "
     "A page can't send you messages. For a dashboard of figures, metrics or controls, pass card instead of html: "
     "the markup of one ui block, as you'd write it in a reply. It draws natively, its Data values are asked again "
     "whenever the user opens it, and what they set in it is in conduit_page_data as card-state. A page the user kept from a "
