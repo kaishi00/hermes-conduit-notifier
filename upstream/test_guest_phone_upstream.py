@@ -129,7 +129,13 @@ def test_only_what_the_writing_device_offers_is_asked(host: Host, mei: Guest) ->
         await sock.result("prompt.submit", _submit(chat, tool(what="calendar")))
         return (await sock.event(chat, "message.complete"))["payload"]["text"]
 
-    assert "only reads a guest's own phone" in host.socket(script)
+    heard, deadline = len(mei.got), time.monotonic() + 45
+    # The owner's chat can hold an older "not offered" for 30 s too (said, above): refused either way.
+    while "is not available in this session" in (text := host.socket(script)) and time.monotonic() < deadline:
+        time.sleep(5)
+    assert "only reads a guest's own phone" in text
+    mei.ask("guest.bots")
+    assert "guest.phone" not in [kind for kind, _ in mei.got[heard:]]
 
 
 def test_the_answer_comes_back_through_a_dashboard_that_reads_the_mailbox(host: Host, mei: Guest) -> None:
