@@ -1155,6 +1155,7 @@ def test_a_sync_keeps_the_time_after_travelling(home, hermes, travelling):
     _setup({"action": "set", "watch": given})
     travelling[0] = "Europe/Berlin"
     assert _setup({"action": "sync", "watches": [given]})["unchanged"]
+    assert _setup({"action": "sync", "watches": [{**BREAD, "at": "2026-10-12 08:00:30"}]})["unchanged"]
     assert _setup({"action": "sync", "watches": [{**BREAD, "at": "08:00"}]})["unchanged"]
     changed = _setup({"action": "sync", "watches": [{**BREAD, "at": "09:00"}]})
     assert changed["changed"] and "+02:00" in changed["changed"][0]["calls_at"]
@@ -1216,6 +1217,7 @@ def test_a_delay_is_said_on_the_hosts_clock_that_day(home, hermes, travelling, m
         monkeypatch.setattr(watches, "_host_now", now.astimezone)
         assert watches._parse_at("in 3h") == "2026-10-25T02:30:00+01:00"
         assert watches._parse_at("07:00") == "2026-10-25T07:00:00+01:00"
+        assert _setup({"action": "set", "watch": {**BREAD, "at": "in 3h", "hours": "00:00-03:00"}})["ok"]
     finally:
         monkeypatch.undo()
         time.tzset()

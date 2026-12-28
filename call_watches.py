@@ -734,7 +734,7 @@ def _watch(raw: Any) -> tuple[dict[str, Any], str | None]:
         between = _line(raw.get("hours"))
         if between and parse_hours(between) is None:
             return {}, "hours is local time as HH:MM-HH:MM, or leave it out."
-        if between and not in_hours(between, datetime.fromisoformat(at).astimezone(_now().tzinfo)):
+        if between and not in_hours(between, _user_time(datetime.fromisoformat(at).timestamp())):
             return {}, (f"{_at_text(at)} is outside the hours you gave ({_hours_text(between)}). Ask the user whether they "
                         "want the call then: if so, leave hours out.")
         return {"id": _line(raw.get("id")), "what": what, "how": how, "unless": unless, "for_minutes": 0,
@@ -769,8 +769,7 @@ def _parse_at(text: str) -> str | None:
         if match := _AT_IN.match(text):
             count, unit = int(match[1]), match[2].lower()
             seconds = count * (3600 if unit.startswith("h") else 60)
-            when = datetime.fromtimestamp(_now().timestamp() + seconds, None if _on_host_clock() else _now().tzinfo)
-            when = when.astimezone() if when.tzinfo is None else when
+            when = _user_time(_now().timestamp() + seconds)
         elif match := _AT_CLOCK.match(text):
             now = _now()
             today = datetime(now.year, now.month, now.day, int(match[1]), int(match[2]))
@@ -798,6 +797,12 @@ def _on_the_clock(when: datetime) -> datetime:
     return when.replace(tzinfo=zone).astimezone(timezone.utc).astimezone(zone)
 
 
+def _user_time(moment: float) -> datetime:
+    """``moment`` on the user's clock, as it shows that day."""
+    return (datetime.fromtimestamp(moment).astimezone() if _on_host_clock()
+            else datetime.fromtimestamp(moment, _now().tzinfo))
+
+
 def _on_host_clock() -> bool:
     """Whether the user's clock is the host's own, known only by its offset
     now: another day's may differ, so that day's is asked of the host."""
@@ -813,7 +818,7 @@ def _same_at(given: str, stored: str) -> bool:
     wall = datetime.fromisoformat(stored)
     if match := _AT_CLOCK.match(given):
         return (int(match[1]), int(match[2])) == (wall.hour, wall.minute)
-    when = datetime.fromisoformat(given)
+    when = datetime.fromisoformat(given).replace(second=0, microsecond=0)
     return (when == wall) if when.tzinfo is not None else (when == wall.replace(tzinfo=None))
 
 
