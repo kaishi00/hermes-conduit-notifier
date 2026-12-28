@@ -137,6 +137,11 @@ def test_a_reports_plain_line_counts_as_the_card_it_makes(live):
     card(live, topic="reminder", band="today", subject="reminder:r1", created_at=now)
     found = {"item_id": None, "kind": "reminder", "band": "today", "level": "screen", "subject": "reminder:r1"}
     assert due.count_with(live.store, UTC, now, picks=[found]) == 2
+    # Its card keeps no subject, so its kind says what it is.
+    assert due.count_with(live.store, UTC, now, picks=[{**found, "kind": "other"}]) == 1
+    # One about something closed since is about nothing remembered.
+    live.store.close_item(item, status="done", closed_by="test")
+    assert due.count_with(live.store, UTC, now, picks=[{**line, "band": "days"}]) == 1
 
 
 def test_a_card_rated_not_useful_stops_counting(live):
