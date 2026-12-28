@@ -211,12 +211,15 @@ def chase(home,store,chat,now):
     for ask in sent_out(store):
         try:found=silence(home,store,ask,now)
         except Exception:  # the other bot's work can't be read just now
-            log.debug("conduit_push: couldn't see where a sent request stands",exc_info=True);found=QUIET_S
+            log.warning("conduit_push: couldn't see where a sent request stands",exc_info=True)
+            found=ask.created_at,VAGUE_S,False,f"{t._ask_bot(ask)}'s work can't be read from here now"
         if found is None:continue
         if not isinstance(found,tuple) or on_hold(store,ask):
             waits.append(QUIET_S if isinstance(found,tuple) else found);continue
         since,limit,told,known=found;who=t._ask_bot(ask)
-        kept=store.get_meta(QUIET+ask.ref) or '';woke,times=json.loads(kept or '[0,0]')
+        kept=store.get_meta(QUIET+ask.ref) or ''
+        try:woke,times=json.loads(kept)
+        except (ValueError,TypeError):woke,times=0,0  # none yet, or one that can't be read, which the next wake replaces
         fresh=since>woke
         if not fresh and (told or store.get_meta(TOLD+ask.ref)):
             waits.append(QUIET_S);continue  # it may move again

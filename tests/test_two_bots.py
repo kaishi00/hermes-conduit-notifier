@@ -771,7 +771,7 @@ def test_a_sent_request_that_needs_no_look(runtime,on,home,hermes,bots,monkeypat
     clock[0]+=stall.STUCK_S+60;stall.check(home);assert not told  # told: the user heard it from Nahida's side
 
 
-@pytest.mark.parametrize('case',['far','unsure','unread','moved_on'])
+@pytest.mark.parametrize('case',['far','unsure','unread','moved_on','unreadable'])
 def test_where_it_cant_be_told_it_gets_hours(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock,case):
     if case=='unsure':
         assign(on,hermes)
@@ -780,10 +780,14 @@ def test_where_it_cant_be_told_it_gets_hours(runtime,on,home,hermes,bots,monkeyp
     else:(asked_and_dropped if case=='moved_on' else given)(runtime,on,hermes,bots,monkeypatch,nahida)
     if case=='far':monkeypatch.setattr(work.work_links,'parse_far',lambda bot:('link',bot))
     if case=='moved_on':nahida.update('W1',status='running',requested_by={'by':'coordinator','ask':'A9'})
+    if case=='unreadable':
+        monkeypatch.setattr(stall,'silence',lambda *a:1/0);on.set_meta(stall.QUIET+'A1','junk')
     if case=='unread':nahida.outbox_add('A1','line_ask',NAHIDA_CHAT,'- A1: ...')
     wakes.clear();clock[0]=stall.QUIET_S*2;assert stall.check(home)>0;work.flush_wakes();assert not mine(wakes)
     clock[0]=stall.VAGUE_S+60;stall.check(home);work.flush_wakes()
-    text,=mine(wakes);assert {'far':"can't be seen from here",'unsure':"hasn't said which",'unread':"hasn't read it yet",'moved_on':'gone on to other work'}[case] in text and not told
+    text,=mine(wakes);assert {'far':"can't be seen from here",'unsure':"hasn't said which",'unread':"hasn't read it yet",'moved_on':'gone on to other work','unreadable':"can't be read from here"}[case] in text and not told
+    clock[0]+=stall.STUCK_S+60;stall.check(home);assert not told
+    clock[0]+=stall.VAGUE_S;stall.check(home);assert len(told)==1
 
 
 @pytest.mark.parametrize('how',['done','failed','stopped'])

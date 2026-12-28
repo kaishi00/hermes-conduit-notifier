@@ -2372,7 +2372,8 @@ and every bot's own setting too:
   told (a bot on your other Hermes, or one that hasn't said which of its work
   is on it). It asks where the work stands and never sends it again by
   itself, since it may have been done; each further wake for the same ask
-  waits four times longer. An answer the other bot gave that never got back,
+  waits four times longer. If that wake changes nothing, you're told once,
+  15 minutes later, or four hours later where it can't be told. An answer the other bot gave that never got back,
   because Hermes stopped in between, is brought over. No model reads
   anything for this.
   Closing an ask unanswered tells the bot that asked. An answer holds up to
