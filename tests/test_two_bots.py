@@ -870,8 +870,9 @@ def test_an_answer_a_restart_cut_off_arrives_once(cut_answer,on,home,monkeypatch
     assert len(to_furina(on))==1 and len(got(on,wakes))==1  # into the workstream that asked
 
 
-def test_a_stopped_workstream_isnt_started_for_it(cut_answer,on,home,monkeypatch,wakes):
-    on.update('W1',status='interrupted');restart(monkeypatch,home,on)
+@pytest.mark.parametrize('status',['interrupted','stopped'])
+def test_a_stopped_workstream_isnt_started_for_it(cut_answer,on,home,monkeypatch,wakes,status):
+    on.update('W1',status=status);restart(monkeypatch,home,on)
     assert not to_furina(on) and len(got(on,wakes))==1
 
 

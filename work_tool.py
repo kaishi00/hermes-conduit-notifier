@@ -4424,11 +4424,11 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
                 needs = None  # ordinary Bot Chat and alerts below
         # Idle work takes a slot under the bot's limit, as a work_send does;
         # with none free, the answer goes to the Bot Chat instead.
-        # Interrupted work (a restart or the user stopped its turn) waits for the user: the answer goes
+        # Interrupted or stopped work (a restart or the user stopped its turn) waits for the user: the answer goes
         # to the Bot Chat rather than starting a turn nobody okayed.
         if needs is not None and needs.kind == "workstream" and needs.session_id and not needs.closed_at and (
                 route == "resume" or needs.status in _RUNNING_STATES
-                or (needs.status != "interrupted"
+                or (needs.status not in ("interrupted", "stopped")
                     and asker_store.reopen(needs.ref, running_limit=asker_store.max_running()))):
             text = ANSWER_INTO_WORK.format(bot=name, ref=theirs.ref, asker=asker, answer=answer)
             # An exact transport identity, not a claim that the answer is authoritative.

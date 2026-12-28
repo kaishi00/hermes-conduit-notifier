@@ -174,8 +174,8 @@ def settle(home,store,ask,row):
 
 
 def bring_over(home,store):
-    """After a restart, for every bot whatever its switches: each request the other side is over with and this one still waits
-    on, settled now rather than at the next look, which only the assignment runtime has."""
+    """After a restart, with or without the assignment runtime: each request the other side is over with and this one still waits
+    on, settled now rather than at the next look, which only that runtime has."""
     from . import work_links, work_tool as t
     for ask in sent_out(store):
         try:
@@ -186,7 +186,7 @@ def bring_over(home,store):
 
 
 def send_kept(home,store,now):
-    """Answers kept here but never sent on, a minute later: the other bot's own process wrote them and stopped, so no restart
+    """Answers kept here but never sent on, a minute old or more, at the next look: the other bot's own process wrote them and stopped, so no restart
     of this one looks, or a write failed. Seconds until the next look, or None."""
     from . import work_tool as t
     wait=None
