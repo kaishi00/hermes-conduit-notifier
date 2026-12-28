@@ -1825,6 +1825,14 @@ def test_a_change_hermes_own_loop_refused_goes_again(monkeypatch, no_retry_wait)
     assert follow_up(grant, "make it Sam")["outcome"] == "unconfirmed" and asked == ["rt-1"]
 
 
+def test_a_plugin_from_before_the_update_leaves_a_refused_change_unconfirmed(monkeypatch, no_retry_wait):
+    grant, server = running_job()
+    monkeypatch.setattr(api.core, "_gateway_runner", lambda: object())
+    monkeypatch.setattr(api.core, "_gateway_chats", lambda: types.SimpleNamespace())
+    server.results["session.redirect"] = {"status": "rejected", "execution_generation": 4}
+    assert follow_up(grant)["outcome"] == "unconfirmed"
+
+
 def test_a_change_or_unknown_kind_still_redirects():
     for kind in ("change", "pause", ""):
         grant, server = running_job()
