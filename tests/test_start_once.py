@@ -191,3 +191,25 @@ def test_a_refusal_does_not_enable_an_automatic_retry(on, hermes, monkeypatch):
     monkeypatch.setattr(work, "_model_title", lambda *_: LOGIN["title"])
     assert "W1" in work._hand_off(base.BOT_CHAT, "turn", "terminal")
     assert len(hermes.named("session.create")) == 1 and not hermes.named("prompt.submit")
+
+
+def test_a_start_refused_for_its_worktree_can_be_made_without_one(on, hermes, tmp_path):
+    """What the refusal itself says to do next."""
+    refused = call("work_start", {**LOGIN, "cwd": str(tmp_path), "worktree": True})
+    assert refused["error"] == "worktree" and "Start it without worktree" in refused["note"]
+    assert not hermes.calls and not on.get("W1").session_id
+    assert call("work_start", {**LOGIN, "cwd": str(tmp_path)})["ref"] == "W2"
+    assert on.get("W1").status == "failed" and len(hermes.named("prompt.submit")) == 1
+
+
+def test_a_request_whose_first_start_was_refused_is_worked_on_and_answered_once(bots, hermes, monkeypatch):
+    nahida = asked(bots, hermes, "Fix the login crash.")
+    as_bot(monkeypatch, bots, "nahida")
+    hermes.refuse["session.create"] = {"code": -32000, "message": "busy"}
+    assert call("work_start", {**LOGIN, "ask": "A1"}, session_id=NAHIDA_CHAT)["error"] == "hermes"
+    hermes.refuse.clear()
+    assert call("work_start", {**LOGIN, "ask": "A1"}, session_id=NAHIDA_CHAT)["ref"] == "W2"
+    assert {row.ref: (row.status, row.requested_by["ask"]) for row in workstreams(nahida)} == {
+        "W1": ("failed", "A1"), "W2": ("running", "A1")}
+    assert call("work_reply", {"ref": "A1", "text": "Fixed."}, session_id=NAHIDA_CHAT)["ok"]
+    assert call("work_reply", {"ref": "A1", "text": "Fixed."}, session_id=NAHIDA_CHAT)["error"] == "answered"
