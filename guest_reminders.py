@@ -750,23 +750,32 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
     for device in pushes:
         if f"push:{device.id}" in sent:
             continue
-        # As it stands for each: a push before this one can take a while, and someone answers meanwhile.
-        over = calls.outcome(delivery.id) if ring else None
-        if over == rings.WITHDRAWN or (device.id in ringing and over in (rings.ANSWERED, rings.DECLINED)):
-            note(**{f"push:{device.id}": 1})  # nothing left to say; a phone that can't ring still gets its reminder
-            continue
-        # Nobody answered in time: the reminder it is anyway, never a ring that's over.
-        rang = device.id in ringing and over is None
-        if guest_push.send_one(loop, guest.id, device, ring_event if rang else event):
-            note(**{f"push:{device.id}": 1})
-            if rang and (call := calls.get(delivery.id)) is not None and call.outcome is not None and call.device != device.id:
-                # Settled while this was on its way: whoever told the others may have been here first.
-                guest_push.send_one(loop, guest.id, device, rings.end_event(loop, calls, call, bot_name))
-        else:
-            finished = False
+        with calls.slot(delivery.reminder, device.id):
+            # As it stands for each: a push before this one can take a while, and someone answers meanwhile.
+            over = calls.outcome(delivery.id) if ring else None
+            if over == rings.WITHDRAWN or (device.id in ringing and over in (rings.ANSWERED, rings.DECLINED)):
+                note(**{f"push:{device.id}": 1})  # nothing left to say; a phone that can't ring still gets its reminder
+                continue
+            # Its minute is over: the reminder it is anyway, never a ring.
+            rang = device.id in ringing and over is None and loop.clock() < ring
+            replaced = calls.replace(delivery.reminder, delivery.due, device.id)
+            went = guest_push.send_one(loop, guest.id, device, ring_event if rang else event)
+            if went:
+                note(**{f"push:{device.id}": 1})
+            else:
+                finished = False
+            if went is False:
+                calls.put_back(replaced, device.id)
+            elif rang:
+                # No answer (None): it may ring there yet, so it's a ring like any other, to answer and to end.
+                calls.note(delivery.id, {f"late:{device.id}": None if went else int(loop.clock())})
+                if not went:
+                    note(**{f"maybe:{device.id}": 1})
+        if rang and (call := calls.get(delivery.id)) is not None:
+            rings.push_end(loop, calls, call, device, bot_name)  # settled while this was on its way
     showing = store.shows_on(guest.id)
     if not finished and "chat" not in sent and not any(
-            f"push:{d.id}" in sent or (d.id in showing and f"lane:{d.id}" in sent) for d in guest.devices):
+            f"push:{d.id}" in sent or f"maybe:{d.id}" in sent or (d.id in showing and f"lane:{d.id}" in sent) for d in guest.devices):
         store.not_out(delivery.id, sent)
     if finished:
         logger.info("A guest's reminder went to %d devices (%d by push)", len(guest.devices), len(pushes))

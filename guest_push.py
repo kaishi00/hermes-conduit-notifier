@@ -23,11 +23,14 @@ Stage 3 rotates no key: a device sends ``guest.push`` again for a new one.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import logging
+import socket
 import threading
+import urllib.error
 from typing import Any, Optional
 
-from . import client, events, guest_records, relay_urls
+from . import client, e2e, events, guest_records, relay_urls
 
 logger = logging.getLogger(__name__)
 
@@ -118,9 +121,10 @@ def _state(push: dict) -> dict:
             "e2e": push["e2e"]}
 
 
-def send_one(loop: Any, guest_id: str, device: guest_records.Device, event: dict) -> bool:
-    """Sends ``event`` to one device. False when it's worth sending again: the
-    relay didn't answer, or refused it for now."""
+def send_one(loop: Any, guest_id: str, device: guest_records.Device, event: dict) -> Optional[bool]:
+    """Sends ``event`` to one device. Worth sending again when it's False, it
+    didn't go, or None: nobody knows, for no answer came and it may show yet.
+    The relay sends one that went already only once."""
     state = _state(device.push)
     try:
         relay_urls.check_request_url(f"{state['relay_url'].rstrip('/')}/v1/events")
@@ -133,11 +137,21 @@ def send_one(loop: Any, guest_id: str, device: guest_records.Device, event: dict
             except Exception as error:  # noqa: BLE001 — the next refusal drops it then
                 logger.info("A refused guest pairing not dropped (%s)", type(error).__name__)
             return True
-        return False
+        # Something in front of the relay gave up on it, or the relay on Apple.
+        unknown = exc.status >= 500 and (not exc.from_relay or exc.detail == "apns_unreachable")
+        return None if unknown else False
     except Exception as exc:  # noqa: BLE001 — a push never fails the turn
         logger.info("A guest's push didn't go (%s)", type(exc).__name__)
-        return False
+        return None if _may_have_gone(exc) else False
     return True
+
+
+def _may_have_gone(exc: Exception) -> bool:
+    """Whether the relay may have it: the connection broke or ran out of time, but was never refused."""
+    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(exc, e2e.E2EError) or isinstance(cause, (ConnectionRefusedError, socket.gaierror)):
+        return False
+    return isinstance(cause, (OSError, http.client.HTTPException, ValueError)) or cause is not exc
 
 
 def forget(device: guest_records.Device) -> None:

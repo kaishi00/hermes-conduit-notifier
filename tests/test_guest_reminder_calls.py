@@ -444,6 +444,7 @@ def test_an_old_end_never_takes_a_newer_rings_place(loop, lane, records, relay, 
         connection.execute("INSERT INTO calls (id, reminder, guest, profile, identity, epoch, text, due, until) "
                            "VALUES (?,?,?,?,?,?,?,?,?)", (f"{old.reminder}.{old.due + 60}", old.reminder, old.guest, old.profile,
                                                           old.identity, old.epoch, old.text, old.due + 60, old.until + 60))
+    loop.reminders.calls.replace(old.reminder, old.due + 60, "dev-b")  # and its push went to that phone
     before = len(pushed(records, relay, "dev-b"))
     loop.reminders._told_at.clear()
     tick(loop)

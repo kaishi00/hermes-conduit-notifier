@@ -19,11 +19,13 @@ No turn, microphone, provider or chat is part of it. Only codes are logged.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
+import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from . import guest_protocol, guest_push, guest_records
 
@@ -35,6 +37,8 @@ GRACE_S = 10
 # How long the devices are told that it's over, and how long it's remembered for one that asks later.
 TELL_S = 600
 KEEP_S = 86400
+# A ringing push without an answer can still reach the phone this much later, over an end that went before it.
+LATE_S = 30
 ANSWERED, DECLINED, MISSED, WITHDRAWN = "answered", "declined", "missed", "withdrawn"
 _DID = {"answer": ANSWERED, "decline": DECLINED}
 _COLUMNS = "id, reminder, guest, profile, identity, epoch, text, due, until, outcome, device, told, over_at"
@@ -105,6 +109,27 @@ class Calls:
     def __init__(self, store: Any, granted: Callable[[Optional[guest_records.Guest], Any], bool]) -> None:
         self.store = store
         self.granted = granted
+        self._turn = threading.Condition()
+        self._busy: set[tuple[str, str]] = set()
+
+    @contextlib.contextmanager
+    def slot(self, reminder: str, device: str, *, wait: bool = True) -> Iterator[bool]:
+        """One push at a time for a reminder's place on a phone, where the last to come stays: an end never goes
+        while its ring is on the way, nor a ring after its end. False without ``wait`` when another is at it."""
+        key = (reminder, device)
+        with self._turn:
+            while wait and key in self._busy:
+                self._turn.wait()
+            mine = key not in self._busy
+            if mine:
+                self._busy.add(key)
+        try:
+            yield mine
+        finally:
+            if mine:
+                with self._turn:
+                    self._busy.discard(key)
+                    self._turn.notify_all()
 
     def get(self, call_id: str) -> Optional[Call]:
         with self.store._read() as connection:
@@ -113,17 +138,27 @@ class Calls:
         return _call(row) if row else None
 
     def outcome(self, call_id: str) -> Optional[str]:
-        """How it stands now: None while it rings, also for one whose minute is over but isn't marked yet: missed."""
+        """How it stands: None while an answer still counts, which is a little longer than it rings."""
         call = self.get(call_id)
         if call is None or call.outcome is not None:
             return call and call.outcome
-        return MISSED if self.store._now() >= call.until else None
+        return MISSED if self.store._now() > call.until + GRACE_S else None
 
-    def followed(self, call: Call) -> bool:
-        """Whether the same reminder rang again since: its push is in the place of this one's."""
-        with self.store._read() as connection:
-            return connection is not None and connection.execute(
-                "SELECT 1 FROM calls WHERE reminder=? AND due>?", (call.reminder, call.due)).fetchone() is not None
+    def replace(self, reminder: str, due: int, device: str) -> list[str]:
+        """A newer push of the reminder takes the place of its older rings on this phone, so their ends have nothing
+        left to say there. Answers which, for ``put_back`` when that push didn't go."""
+        replaced = []
+        with self.store._write() as connection:
+            for call_id, told in connection.execute("SELECT id, told FROM calls WHERE reminder=? AND due<?",
+                                                    (reminder, due)).fetchall():
+                if f"push:{device}" not in json.loads(told):
+                    self._merge(connection, call_id, {f"push:{device}": 1})
+                    replaced.append(call_id)
+        return replaced
+
+    def put_back(self, replaced: list[str], device: str) -> None:
+        for call_id in replaced:
+            self.note(call_id, {f"push:{device}": None, "all": None})
 
     def settle(self, guest: guest_records.Guest, device: str, call_id: str, did: str) -> tuple[str, Optional[Call]]:
         """The first device's answer or decline. ``ok`` with the call for that device, also when it asks again
@@ -170,16 +205,28 @@ class Calls:
                 "ORDER BY over_at LIMIT 50", (self.store._now() - TELL_S,)).fetchall()
         return [_call(row) for row in rows]
 
-    def note_told(self, call_id: str, told: dict) -> None:
+    def note(self, call_id: str, changes: dict, every: Optional[list[str]] = None) -> None:
+        """Notes what a device was told, beside what another thread notes (None takes one out). With ``every``, all
+        that had to go, it's done once each is there."""
         with self.store._write() as connection:
-            connection.execute("UPDATE calls SET told=? WHERE id=?", (json.dumps(told), call_id))
+            self._merge(connection, call_id, changes, every)
+
+    @staticmethod
+    def _merge(connection: sqlite3.Connection, call_id: str, changes: dict, every: Optional[list[str]] = None) -> None:
+        row = connection.execute("SELECT told FROM calls WHERE id=?", (call_id,)).fetchone()
+        if row is None:
+            return
+        told = {key: value for key, value in {**json.loads(row[0]), **changes}.items() if value is not None}
+        if every is not None and all(key in told for key in every):
+            told["all"] = 1
+        connection.execute("UPDATE calls SET told=? WHERE id=?", (json.dumps(told), call_id))
 
 
 def push_event(*, delivery_id: str, reminder: str, profile: str, bot_name: str, body: str, inbox: str, until: int,
-               chat: str = "", over: Optional[str] = None) -> dict:
+               chat: str = "", over: Optional[str] = None, again: bool = False) -> dict:
     """The push that rings, or the silent one that takes its place once it's over. The same slot, so one replaces
-    the other."""
-    turn = f"ring-over:{delivery_id}" if over else f"reminder:{delivery_id}"
+    the other. The relay sends each id once: an end that has to come a second time needs its own (``again``)."""
+    turn = f"ring-over:{delivery_id}{':again' if again else ''}" if over else f"reminder:{delivery_id}"
     event = guest_push.event_for("response.ready", turn_id=turn, chat_id=chat, bot=profile, bot_name=bot_name,
                                  title=bot_name, body=body, inbox=inbox,
                                  level="passive" if over else "time-sensitive", slot=f"guest-reminder:{reminder}")
@@ -187,40 +234,52 @@ def push_event(*, delivery_id: str, reminder: str, profile: str, bot_name: str, 
     return event
 
 
-def end_event(loop: Any, calls: Calls, call: Call, bot_name: str) -> dict:
+def end_event(loop: Any, calls: Calls, call: Call, bot_name: str, *, again: bool = False) -> dict:
     """The silent push that takes a ringing one's place. Its words only while the guest still has the bot."""
     over = (call.outcome or MISSED) if calls.granted(loop.records.get(call.guest), call) else WITHDRAWN
     return push_event(delivery_id=call.id, reminder=call.reminder, profile=call.profile, bot_name=bot_name,
                       body="This reminder was taken back." if over == WITHDRAWN else call.text,
-                      inbox=loop.lane.identity().inbox, until=call.until, over=over)
+                      inbox=loop.lane.identity().inbox, until=call.until, over=over, again=again)
+
+
+def push_end(loop: Any, calls: Calls, call: Call, device: guest_records.Device, bot_name: str, *, wait: bool = True) -> None:
+    """Takes a ring that's over off one phone. Nothing to do while it rings, for the phone that settled it, or once a
+    newer push has its place."""
+    with calls.slot(call.reminder, device.id, wait=wait) as mine:
+        now = calls.store._now()
+        found = calls.get(call.id) if mine else None
+        if found is None or found.outcome is None or found.device == device.id or f"push:{device.id}" in found.told:
+            return
+        # The ring went without an answer: it may come after this end, so one more goes when it can't any more.
+        settled_at, before = found.told.get(f"late:{device.id}", now - LATE_S) + LATE_S, f"end:{device.id}" in found.told
+        if before and now < settled_at:
+            return
+        if guest_push.send_one(loop, call.guest, device, end_event(loop, calls, found, bot_name, again=before)):
+            calls.note(call.id, {f"push:{device.id}": 1} if now >= settled_at else {f"end:{device.id}": now})
 
 
 def tell(loop: Any, calls: Calls, call: Call, bot_name: str) -> None:
     """Tells every device but the one that settled it. What went is noted, so another try sends only the rest."""
     guest = loop.records.get(call.guest)
-    told = dict(call.told)
     if guest is None or not guest.active:
-        calls.note_told(call.id, {**told, "all": 1})  # a guest who's gone has no devices to tell
+        calls.note(call.id, {"all": 1})  # a guest who's gone has no devices to tell
         return
     rings = calls.store.rings_on(guest)
-    event = end_event(loop, calls, call, bot_name)
-    body = guest_protocol.ring_over_body(call.id, event["ring"]["over"])
-    whole = True
+    body = guest_protocol.ring_over_body(call.id, end_event(loop, calls, call, bot_name)["ring"]["over"])
+    every = []
     others = [device for device in guest.devices if device.id != call.device and device.id in rings]
     # Every open app first: a push can wait on its relay, and they'd ring on meanwhile.
     for device in others:
-        if f"lane:{device.id}" not in told and (peer := loop.lane.peer(device.id)) is not None:
+        if f"lane:{device.id}" not in call.told and (peer := loop.lane.peer(device.id)) is not None:
+            every.append(f"lane:{device.id}")
             try:
                 loop.lane.send(peer, guest_protocol.RING_OVER, f"o.{call.id}", body)
-                told[f"lane:{device.id}"] = 1
+                calls.note(call.id, {f"lane:{device.id}": 1})
             except Exception as exc:  # noqa: BLE001 - the others still hear; this one is tried again
-                whole = False
                 logger.info("A reminder call's end not sent (%s)", getattr(exc, "code", type(exc).__name__))
     for device in others:
-        if f"push:{device.id}" not in told and isinstance(device.push, dict) and device.push.get("e2e"):
-            # One that rings since has taken this one's place on the phone, and stays.
-            if calls.followed(call) or guest_push.send_one(loop, guest.id, device, event):
-                told[f"push:{device.id}"] = 1
-            else:
-                whole = False
-    calls.note_told(call.id, {**told, **({"all": 1} if whole else {})})
+        if isinstance(device.push, dict) and device.push.get("e2e"):
+            every.append(f"push:{device.id}")
+            # Its ring still on the way keeps only this phone waiting: whoever sends that ends it right after.
+            push_end(loop, calls, call, device, bot_name, wait=False)
+    calls.note(call.id, {}, every)
