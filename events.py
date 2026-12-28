@@ -1395,7 +1395,8 @@ def confirm_text(preview: Any) -> str:
     there covers only what was shown (hermes-conduit issue 5409, and Eric's
     ruling on issue 3548). Unlike ``plain_text`` it drops nothing that means
     something: only headings' marks and bold's go, and a link keeps its
-    address. One with a block of code in it is shown exactly as written. Empty when a notification can't show it all: too long, or with a
+    address. One with a block of code in it is shown exactly as written.
+    Empty when a notification can't show it all: too long, or with a
     picture, a file, a card or HTML in it."""
     if not isinstance(preview, str):
         return ""
