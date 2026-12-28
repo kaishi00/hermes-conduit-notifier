@@ -136,20 +136,28 @@ def _picked(pulse_store: Any, row: dict, up: dict[int, dict], now: float,
     """The card a report's pick makes, None for none: it's held, or it
     changes one that's there, in ``up`` too (as
     pulse_learning.add_noticed_cards does)."""
-    subject = str(row.get("subject") or "")
-    if not subject and row.get("item_id") is not None:
-        subject = f"{pulse_picks.ITEM_SUBJECT}{row['item_id']}"
+    item_id = row.get("item_id")
+    item_id = pulse_store.current_item(item_id) if item_id is not None else None  # none once it closed
     pick = pulse_picks.loads(row.get("pick"))
-    action, target, _ = pulse_picks.resolve(pulse_store, pick or {}, subject, now, closing)
+    subject = str(row.get("subject") or "")
+    if not subject and item_id is not None:
+        subject = f"{pulse_picks.ITEM_SUBJECT}{item_id}"
+    if pick is None and item_id is None:
+        # A plain line about nothing remembered is always a card, one that keeps no subject.
+        action, target, subject = pulse_picks.NEW, None, ""
+    else:
+        action, target, _ = pulse_picks.resolve(pulse_store, pick or {}, subject, now, closing)
+        if pick is None and action == pulse_picks.UPDATE and not pulse_store.acted_at([target]):
+            action = pulse_picks.NEW  # a plain line comes up beside its older card, which folds into it
     if action == pulse_picks.UPDATE:
         card = up.get(target)
         if card is not None:
             card = {**card, **(pulse_picks.updated_card(card, pick, subject) if pick is not None else {})}
             if card["item_id"] is None and str(card["subject"] or "").startswith(pulse_picks.ITEM_SUBJECT):
-                card["item_id"] = row.get("item_id")
+                card["item_id"] = item_id
             up[target] = card
         return None
     if action != pulse_picks.NEW or row.get("level") == "brief":
         return None
-    return {"kind": store.NOTICED, "topic": row.get("kind"), "item_id": row.get("item_id"), "band": row.get("band"),
+    return {"kind": store.NOTICED, "topic": row.get("kind"), "item_id": item_id, "band": row.get("band"),
             "subject": subject}
