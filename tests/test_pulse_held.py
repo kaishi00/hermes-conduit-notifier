@@ -166,7 +166,7 @@ def test_leaving_the_place_brings_the_pick_up_in_a_turn_of_its_own(holding, monk
     # At its moment it's time-sensitive, and Sam's birthday shows no words on the Lock Screen.
     assert pulse.push_copy(SID, "t1", "Leaving work: pick up flowers for Wednesday.") == {
         "title_label": "pulse.noticed", "title": "Pulse noticed something", "body": "Pulse has something for you.",
-        "private": True, "level": "time-sensitive"}
+        "private": True, "level": "time-sensitive", "pulse_due": 0}
     # Its words are the card's once it's in.
     reply = "Leaving work: Sam turns 40 on Wednesday 28 October, and Bloom & Co on your way is open until 7."
     holding.db.message("user", text, display_kind="hidden")

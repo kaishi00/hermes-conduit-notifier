@@ -130,6 +130,7 @@ def push_event(
     feed: dict[str, Any] | None = None,
     level: str | None = None,
     private: bool = False,
+    pulse_due: int | None = None,
     slot: str = "",
     place: str = "",
 ) -> dict[str, Any]:
@@ -263,6 +264,12 @@ def push_event(
     # plaintext path drops it (client._sealed).
     if kind == "response.ready" and private is True:
         event["private"] = True
+    # `pulse_due` (a Pulse push): how many of Pulse's cards are urgent or due
+    # with this one (pulse_due.py), for the app icon's number. Only ever
+    # sealed, as `private` is.
+    if kind == "response.ready" and isinstance(pulse_due, int) and not isinstance(pulse_due, bool) \
+            and 0 <= pulse_due <= 1000:
+        event["pulse_due"] = pulse_due
     # `slot` (#1579): which notification on the phone this one replaces,
     # when that isn't the chat's (a scheduled job's runs, a conduit_notify
     # key). Hashed, so the relay sees which pushes share one and nothing of

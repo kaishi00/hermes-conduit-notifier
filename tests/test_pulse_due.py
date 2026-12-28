@@ -1,0 +1,113 @@
+"""Which of Pulse's cards count as urgent or due (pulse_due), for the app
+icon's number (notifier issue 2086)."""
+
+import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from test_pulse import SID, ROOT, _load, control, pulse
+from test_pulse_followup import check_now, commitment, followup, live, llm_saying, promise  # noqa: F401
+
+due = _load("conduit_push.pulse_due", ROOT / "pulse_due.py")
+UTC = pulse.report.zone_for("UTC")
+NOW = datetime(2026, 10, 27, 15, tzinfo=timezone.utc).timestamp()
+
+
+def card(live, **fields):
+    return live.store.add_card({"kind": "noticed", "level": "screen", "topic": "commitment", "news": "News",
+                                "created_at": NOW, **fields})
+
+
+def about(live, day, **fields):
+    at = datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()
+    item = commitment(live, f"The user will do it by {day}.", due=day, due_at=at, words=f"I'll do it by {day}")
+    return card(live, item_id=item, **fields)
+
+
+def counted(live, now=NOW):
+    return set(due.due_cards(live.store, UTC, now))
+
+
+def test_a_card_about_something_due_today_or_overdue_counts(live):
+    today, late = about(live, "2026-10-27"), about(live, "2026-10-20")
+    timed, ahead = about(live, "2026-10-27T18:00"), about(live, "2026-10-28")
+    assert counted(live) == {today, late, timed}
+    assert counted(live, NOW + 86400) == {today, late, timed, ahead}  # its day came
+
+
+def test_the_day_is_the_users(live):
+    ahead = about(live, "2026-10-28")
+    tokyo = pulse.report.zone_for("Asia/Tokyo")  # already the 28th there
+    assert set(due.due_cards(live.store, tokyo, NOW)) == {ahead}
+
+
+def test_routine_cards_dont_count(live):
+    card(live, item_id=commitment(live))  # remembered, with no day
+    card(live, topic="interest", band="soon")
+    card(live, topic="date", band="soon")  # an event on the calendar
+    card(live, topic="other", band="overdue")
+    card(live, topic="reminder", band="days")
+    card(live, kind="report", topic="", band="soon")
+    card(live, kind="brief", topic="")
+    assert counted(live) == set()
+    reminder = card(live, topic="reminder", band="soon")
+    assert counted(live) == {reminder}
+
+
+def test_a_card_stops_counting_once_its_handled_or_while_its_held(live):
+    done, away, acted = (about(live, "2026-10-27") for _ in range(3))
+    held = about(live, "2026-10-27", level="brief")
+    assert counted(live) == {done, away, acted}
+    assert set(due.due_cards(live.store, UTC, NOW, brought=[held])) == {done, away, acted, held}
+    pulse.learning.done(live.store, done, True, now=NOW)
+    pulse.learning.dismiss(live.store, away, True, now=NOW)
+    live.store.act_on_card(acted, now=NOW + 1, check_at=NOW + 600)
+    assert counted(live) == set()
+
+
+@pytest.mark.parametrize("urgent", [True, False])
+def test_an_urgent_follow_up_counts_from_its_push_until_its_done(live, monkeypatch, urgent):
+    monkeypatch.setattr(pulse.hours, "busy", lambda home, now: None)
+    now = time.time()
+    item_id = promise(live)
+    check_now(live, llm_saying(decision="tell", news="It's done.", why="the chat says so", when="any", urgent=urgent),
+              now=now + followup.FIRST_CHECK_S + 1)
+    row = live.store.followup(item_id)
+    assert (followup.followup_timing(row).get("urgent") is True) is urgent
+    # The push says so before its card is made...
+    assert pulse._push_due({"kind": pulse.FOLLOWUP, "item_id": f"0000beef-f{item_id}"}) == {"pulse_due": int(urgent)}
+    # ...and the card once it's told says the same, never a second one.
+    followup._told(live.store, live.store.item(item_id), row, now, "push", live.home)
+    assert len(due.due_cards(live.store, UTC, now)) == int(urgent)
+    assert pulse._push_due({"kind": pulse.FOLLOWUP, "item_id": f"0000beef-f{item_id}"}) == {"pulse_due": int(urgent)}
+    assert control.feed(live.store, live.home)["due"] == int(urgent)
+
+
+def test_a_reports_push_counts_what_it_brings_up_once(live):
+    known = about(live, "2026-10-27")
+    item = live.store.card(known)["item_id"]
+    picks = [{"item_id": item, "kind": "commitment", "band": "soon", "level": "push"},  # its card is up already
+             {"item_id": None, "kind": "reminder", "band": "today", "level": "screen"},
+             {"item_id": None, "kind": "reminder", "band": "today", "level": "brief"},  # held
+             {"item_id": None, "kind": "interest", "band": "undated", "level": "push"}]
+    assert due.count_with(live.store, UTC, NOW, picks=picks) == 2
+
+
+def test_the_morning_briefs_push_counts_the_held_cards_it_brings(live):
+    today = datetime.now(timezone.utc)
+    held = about(live, today.date().isoformat(), level="brief")
+    about(live, (today - timedelta(days=1)).date().isoformat(), level="brief")
+    live.store.set("time_zone", "UTC")
+    live.store.set(pulse.brief.PENDING, {"item_id": "b1", "ids": [held]})
+    assert pulse._push_due({"kind": pulse.BRIEF, "item_id": "b1"}) == {"pulse_due": 1}
+    assert pulse._push_due({"kind": pulse.BRIEF, "item_id": "b2"}) == {"pulse_due": 0}
+
+
+def test_a_push_goes_without_the_count_when_the_store_cant_be_read(live, monkeypatch):
+    def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(pulse, "open_store", locked)
+    assert pulse._push_due({"kind": pulse.BRIEF, "item_id": "b1"}) == {}

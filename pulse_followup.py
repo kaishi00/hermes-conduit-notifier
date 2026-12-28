@@ -1842,7 +1842,9 @@ def _told(pulse_store: store.PulseStore, item: dict, followup: dict, now: float,
     turn that told it looked up (pulse_tools labels)."""
     attrs = item_attrs(item, now)
     why = followup["why"].rstrip()
-    note = held_note(followup_timing(followup) if timing is None else timing, loudness)
+    timing = followup_timing(followup) if timing is None else timing
+    urgent = any(timing.get(key) for key in ("urgent", "cant_wait", "moment"))
+    note = held_note(timing, loudness)
     if note:
         why = f"{why}{'' if not why or why[-1] in '.!?…' else '.'} {note}".strip()
     # The week-old ask names what it's about; the follow-up row keeps STALE_NEWS as its mark.
@@ -1871,7 +1873,9 @@ def _told(pulse_store: store.PulseStore, item: dict, followup: dict, now: float,
                                 decision=({"push": "told", "screen": "shown", "brief": "held"}.get(loudness, "shown")
                                           if told else "closed"),
                                 news=followup["news"], why=followup["why"], checks=followup["checks"],
-                                next_check_at=None, now=now)
+                                next_check_at=None, now=now,
+                                # Its card is urgent for as long as it's up (pulse_due).
+                                timing={"urgent": True} if urgent else None)
 
 
 def settle(pulse_store: store.PulseStore, now: float, home: Optional[Path] = None) -> None:

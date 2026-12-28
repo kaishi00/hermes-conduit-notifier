@@ -737,8 +737,9 @@ def _sealed(event: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     # and fails closed like any other.
     if state.get("e2e") is None or event.get("type") in ("plugin.hello", "notifications.clear"):
         # Whether a Pulse push is private is for the phone, sealed: in
-        # plaintext its body is already the private copy (pulse_push).
-        plain = {key: value for key, value in event.items() if key != "private"}
+        # plaintext its body is already the private copy (pulse_push). So is
+        # how many of its cards are due (pulse_due).
+        plain = {key: value for key, value in event.items() if key not in ("private", "pulse_due")}
         # An approval's command travels only sealed (hermes-conduit issue
         # 3548): in plaintext the relay and APNs would read it, and its sha
         # could be checked against guessed commands.

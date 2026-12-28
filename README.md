@@ -6429,6 +6429,14 @@ keeps it.
   /pulse` with `"private_pushes"`; `GET /pulse` says `"private_pushes"`.
   Capability `pulse_private`. With end-to-end encryption, the sealed push
   says `private`, for Conduit to write that line in its own language.
+- **What's urgent or due.** With end-to-end encryption, each Pulse push says
+  `pulse_due` inside the seal: how many cards on the Pulse screen are urgent,
+  due today or overdue once it lands, for Conduit's Urgent and due only
+  badge. That's a card about something remembered whose day has come, a
+  follow-up that couldn't wait, and a to-do Pulse found that was due within a
+  day; one done, put away, being done or held for the brief doesn't count,
+  nor do the brief, a report's news, birthdays and calendar events. `GET
+  /pulse/feed` says the same number as `due`. Capability `pulse_due`.
 - `hermes conduit-push pulse status` says whether private reminders are
   hidden, and how many time-sensitive pushes went today.
 

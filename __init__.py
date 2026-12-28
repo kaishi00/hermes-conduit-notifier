@@ -1289,6 +1289,7 @@ def _post_llm_call(**kwargs: Any) -> None:
         count=copy.get("count"),
         level=copy.get("level"),
         private=copy.get("private") is True,
+        pulse_due=copy.get("pulse_due"),
         room={"id": room[0]} if room else None,
         slot=slot,
         place=where,

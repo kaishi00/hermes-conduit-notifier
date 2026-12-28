@@ -71,7 +71,7 @@ from . import pulse_ledger as ledger
 from . import pulse_memory as memory
 from . import pulse_places as places
 from . import pulse_prep as prep
-from . import pulse_picks
+from . import pulse_due, pulse_picks
 from . import pulse_prefs as prefs
 from . import pulse_proposals as proposals
 from . import pulse_push as push
@@ -432,7 +432,8 @@ def push_copy(session_id: str, turn_id: Any, response: Any) -> dict[str, Any]:
     that came up as a push (``_pushed_picks``), one after another, without
     the numbers, kinds and remembered-item refs that are for the cards, and
     ``count`` says how many there are (two or more). Then how it goes
-    (``_push_how``): its "level", and a private one's "private" and body.
+    (``_push_how``): its "level", and a private one's "private" and body;
+    and how many cards are urgent or due with it (``_push_due``).
     When a Pulse turn's attempt or a report's picks can't be read here
     (``pushes`` read them a moment before), it fails closed as ``_push_how``
     does: it says only that Pulse has something, with no level."""
@@ -455,7 +456,7 @@ def push_copy(session_id: str, turn_id: Any, response: Any) -> dict[str, Any]:
         copy = {"title_label": label, "title": title,
                 "body": brief.summary_line(response, _pushed_brief_items(attempt)) if kind == BRIEF else response}
     if attempt:
-        return {**copy, **_push_how(attempt, copy["body"], picks or [])}
+        return {**copy, **_push_how(attempt, copy["body"], picks or []), **_push_due(attempt)}
     if is_pulse_turn(session_id, turn_id):  # what it is can't be read, so its words stay home
         return _unread_copy()
     return copy
@@ -484,10 +485,7 @@ def _push_how(attempt: dict, body: str, picks: list[dict]) -> dict[str, Any]:
         timing: dict[str, Any] = {}
         item = card = None
         if attempt["kind"] == FOLLOWUP:
-            _, _, number = str(attempt["item_id"] or "").rpartition("-f")
-            item = pulse_store.item(int(number)) if number.isdigit() else None
-            row = pulse_store.followup(item["id"]) if item else None
-            timing = followup.followup_timing(row) if row else {}
+            item, timing = _attempt_followup(pulse_store, attempt)
         elif attempt["kind"] == MOMENT:
             card = places.attempt_card(pulse_store, str(attempt["item_id"] or ""))
         level = push.level(pulse_store, moment=attempt["kind"] == MOMENT or bool(timing.get("moment")),
@@ -507,6 +505,34 @@ def _push_how(attempt: dict, body: str, picks: list[dict]) -> dict[str, Any]:
                    or any(push.private_row(None, pick) for pick in picks))
     how = {"level": level} if level else {}
     return {**how, "private": True, "body": push.PRIVATE_BODY} if private and hide else how
+
+
+def _attempt_followup(pulse_store: store.PulseStore, attempt: dict) -> tuple[Optional[dict], dict[str, Any]]:
+    """A follow-up attempt's item and its timing as it went out."""
+    _, _, number = str(attempt["item_id"] or "").rpartition("-f")
+    item = pulse_store.item(int(number)) if number.isdigit() else None
+    row = pulse_store.followup(item["id"]) if item else None
+    return item, followup.followup_timing(row) if row else {}
+
+
+def _push_due(attempt: dict) -> dict[str, int]:
+    """How many cards are urgent or due once this push has landed
+    (pulse_due), its "pulse_due", for the app icon's number while Conduit
+    isn't running; nothing when that can't be read, which leaves the number."""
+    try:
+        pulse_store = open_store()
+        now = time.time()
+        zone = report_zone(pulse_store, Path(get_hermes_home()), now)
+        item, timing = _attempt_followup(pulse_store, attempt) if attempt["kind"] == FOLLOWUP else (None, {})
+        picks = (_run_picks(pulse_store, attempt) or []) if attempt["kind"] == REPORT else []
+        pending = pulse_store.get(brief.PENDING) if attempt["kind"] == BRIEF else None
+        brought = pending.get("ids") or [] if isinstance(pending, dict) \
+            and pending.get("item_id") == attempt["item_id"] else []
+        return {"pulse_due": pulse_due.count_with(pulse_store, zone, now, item=item, timing=timing, picks=picks,
+                                            brought=brought)}
+    except Exception:  # noqa: BLE001 — never breaks the hook: the push goes without it
+        logger.debug("conduit_push: Pulse couldn't count what's due", exc_info=True)
+        return {}
 
 
 def pre_tool_call(session_id: str, turn_id: Any, tool_name: Any = None,

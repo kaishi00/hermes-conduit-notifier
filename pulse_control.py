@@ -15,7 +15,7 @@ from . import pulse_ahead, pulse_claims, pulse_hours, pulse_places, pulse_propos
 from . import pulse_host as host
 from . import pulse_access, pulse_prefs
 from . import pulse_report
-from . import pulse_picks
+from . import pulse_due, pulse_picks
 
 RECENT = 5
 ITEMS = 200
@@ -620,7 +620,9 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
                          subject=card.get("subject") or "", updated_at=card.get("updated_at"))
         entries.append(entry)
     return {"cards": entries,
-            "unseen": pulse_store.unseen_cards(without=without), "levels": pulse_learning.levels(pulse_store),
+            "unseen": pulse_store.unseen_cards(without=without),
+            # How many are urgent or due (pulse_due), for the app icon's number.
+            "due": len(pulse_due.due_cards(pulse_store, zone, now, cards=cards)), "levels": pulse_learning.levels(pulse_store),
             "home_chat_id": chat.chat_id if chat else "",
             # The profile Pulse runs in, whose chats it reads: Conduit makes,
             # hides and opens Pulse's chat there (issue 1681).

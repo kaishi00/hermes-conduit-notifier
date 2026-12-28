@@ -646,6 +646,15 @@ def test_a_pulse_push_says_how_many_things_it_brings():
 
 
 
+def test_a_pulse_push_says_how_many_cards_are_due():
+    assert push_event("response.ready", identifier="response:1", pulse_due=0)["pulse_due"] == 0
+    for count in (-1, 1001, True, "3", None):
+        assert "pulse_due" not in push_event("response.ready", identifier="response:1", pulse_due=count)
+    event = push_event("response.ready", identifier="response:1", pulse_due=3)
+    assert event["pulse_due"] == 3 and "pulse_due" not in redact_event(event)
+    assert "pulse_due" not in push_event("approval.needed", identifier="approval:1", pulse_due=3)
+
+
 def test_a_pulse_push_says_how_much_it_may_interrupt_and_whether_its_private():
     event = push_event("response.ready", identifier="response:1", title_label="pulse.followup",
                        body="Pulse has something for you.", level="time-sensitive", private=True)
