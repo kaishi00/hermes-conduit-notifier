@@ -2244,7 +2244,7 @@ def test_on_a_read_back_server_new_words_let_the_fast_model_go_with_its_fallback
 
 
 def test_on_a_read_back_server_talking_over_the_fallback_lets_its_hermes_turn_go(client, hermes, server, front):
-    front.answers = [503]
+    front.answers = [503, [{"content": "Okay."}]]
     server.upstream = upstream = ReadBackUpstream()
     with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
         _agent_on_read_back(ws, upstream)
@@ -2256,11 +2256,14 @@ def test_on_a_read_back_server_talking_over_the_fallback_lets_its_hermes_turn_go
         upstream.push({"type": "input_audio_buffer.speech_started", "item_id": "item2"})
         done, _ = _next(ws, "response.done")
         assert done["response"]["status"] == "cancelled"
+        upstream.hold = False
         _heard(upstream, "Stop")
         cancel, _ = _next(ws, "conduit.turn.cancel")
         assert cancel["turn_id"] == turn["turn_id"]
+        # The words get their own answer.
+        _next(ws, "response.done")
         _finish(ws)
-    assert upstream.spoken() == [api.local_live_agent.LOCAL_LIVE_FRONT_UNREACHABLE_REPLY]
+    assert upstream.spoken() == [api.local_live_agent.LOCAL_LIVE_FRONT_UNREACHABLE_REPLY, "Okay."]
 
 
 def test_on_a_read_back_server_words_over_an_open_phone_turn_let_it_go(client, hermes, server, front):
