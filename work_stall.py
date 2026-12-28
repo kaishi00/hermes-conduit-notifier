@@ -155,15 +155,8 @@ def claim(store,key):
 
 
 def heard(store,ask):
-    """When the bot it was sent to last said where it stands."""
-    bot=(ask.executor or {}).get('bot') or ''
-    with store._db(write=False) as con:
-        # Its line in a work update, the same from the other Hermes (which names the request by its title), or a note into the workstream that asked.
-        said=con.execute("SELECT max(created_at) FROM outbox WHERE created_at>=? AND (kind='line_tell' AND ref=? AND (instr(text,?)=1 OR instr(text,?)>0) "
-                         "OR kind='answer' AND instr(text,?)>0)",
-                         (ask.created_at,bot,f'- {ask.ref}: ',f'“{ask.title}”, still open',f' is still on {ask.ref}, the ask ')).fetchone()[0]
-        beat=con.execute('SELECT received_at FROM routine_heartbeats WHERE ask_id=?',(ask.ask_id,)).fetchone()
-    return max(ask.created_at,said or 0,beat[0] if beat else 0)
+    """When the bot it was sent to last said where it stands (Store.ask_heard)."""
+    return max(ask.created_at,float(store.get_meta(work_store.HEARD+ask.ask_id) or 0))
 
 
 def settle(home,store,ask,row):
@@ -184,7 +177,7 @@ def settle(home,store,ask,row):
 
 def silence(home,store,ask,now):
     """(since when nothing has come of a request this bot sent, how long that may last, whether the user was told of it over
-    there, what's known). None while something is on it, or once it's settled."""
+    there, what's known). Only the seconds until the next look while something is on it; None once it's settled."""
     from . import work_links, work_tool as t
     bot=(ask.executor or {}).get('bot');said=heard(store,ask);who=t._ask_bot(ask)
     if work_links.parse_far(bot):
@@ -193,17 +186,20 @@ def silence(home,store,ask,now):
     row=theirs.by_ask(ask.ask_id,'ask_in') if theirs else None
     if row is None:return said,QUIET_S,False,f"{who} has no record of it now, so no answer will come by itself"
     if row.closed_at or row.status not in work_store.ACTIVE:
-        if now-max(row.updated_at,row.closed_at or 0)<AGAIN_S:return None  # on its way
+        if now-max(row.updated_at,row.closed_at or 0)<AGAIN_S:return AGAIN_S  # on its way
         settle(home,store,ask,row);return None
     told=bool(theirs.get_meta(TOLD+row.ref));chat=t._bot_chat_of(there)
     unread=[r['created_at'] for r in theirs.outbox_pending() if r['kind']=='line_ask' and r['ref']==row.ref]
     if unread:return max(said,min(unread)),VAGUE_S,told,f"{who}'s Bot Chat hasn't read it yet"
-    if chat and t._coordinator_busy(there,chat):return None
-    w=lane(theirs,row);since=idle_since(theirs,row)
+    if chat and t._coordinator_busy(there,chat):return IDLE_S
+    w=lane(theirs,row)
+    if w and moved_on(theirs,w,row):  # what it does now, or did last, says nothing about this one
+        return max(said,json.loads(theirs.get_meta(GIVEN+row.ref))['at']),VAGUE_S,told,f"its {w.ref}, which was given it, has gone on to other work"
+    since=idle_since(theirs,row)
     if since is None:
-        if w is not None:return None
+        if w is not None:return QUIET_S
         return max(said,row.updated_at),VAGUE_S,told,f"{who} hasn't said which of its work, if any, is on it"
-    if on_job(theirs,w) and now-since<JOB_S:return None
+    if on_job(theirs,w) and now-since<JOB_S:return QUIET_S
     return max(since,said),QUIET_S,told,f"nothing is working on it there now (it's {row.ref} there)"
 
 
@@ -213,12 +209,12 @@ def chase(home,store,chat,now):
     from . import work_tool as t, work_routes
     waits=[];stuck=[]
     for ask in sent_out(store):
-        if on_hold(store,ask):continue
         try:found=silence(home,store,ask,now)
         except Exception:  # the other bot's work can't be read just now
-            log.debug("conduit_push: couldn't see where a sent request stands",exc_info=True);found=None
-        if found is None:
-            waits.append(QUIET_S);continue
+            log.debug("conduit_push: couldn't see where a sent request stands",exc_info=True);found=QUIET_S
+        if found is None:continue
+        if not isinstance(found,tuple) or on_hold(store,ask):
+            waits.append(QUIET_S if isinstance(found,tuple) else found);continue
         since,limit,told,known=found;who=t._ask_bot(ask)
         kept=store.get_meta(QUIET+ask.ref) or '';woke,times=json.loads(kept or '[0,0]')
         fresh=since>woke
@@ -241,9 +237,11 @@ def chase(home,store,chat,now):
             stuck.append((ask,who))
     if stuck:  # one notification, however many
         ask,who=stuck[0];refs=', '.join(a.ref for a,_ in stuck)
-        work_routes.alert(store,chat,'unanswered:'+ask.ref+':'+str(ask.created_at),
+        sent=work_routes.alert(store,chat,'unanswered:'+ask.ref+':'+str(ask.created_at),
                           f"{who} hasn't answered a request" if len(stuck)==1 else f"{len(stuck)} requests to other bots have no answer",
                           f"{refs} {'is' if len(stuck)==1 else 'are'} still open, and nothing has come of {'it' if len(stuck)==1 else 'them'}.",anyway=True)
+        if sent=='not-queued':  # nothing went out: the next look tries again
+            with store._db() as con:con.executemany('DELETE FROM meta WHERE key=?',[(TOLD+a.ref,) for a,_ in stuck])
     return waits
 
 

@@ -4285,6 +4285,7 @@ def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text:
             logger.warning("conduit_push: could not save routine progress; sending normally", exc_info=True)
     else:
         _supersede_routine(work_store.Store(asker_home), ask.ask_id)
+        _ask_heard(work_store.Store(asker_home), ask.ask_id)
     # Only actual deliveries count. Linked notes still count: older peers wake immediately.
     name = _bot_name(home)
     # A note, which needs no answer: named for this bot, so the asking Bot
@@ -4347,6 +4348,13 @@ def _supersede_routine(store: work_store.Store, ask_id: str) -> None:
         logger.debug("conduit_push: could not retire earlier routine progress", exc_info=True)
 
 
+def _ask_heard(store: work_store.Store, ask_id: str) -> None:
+    try:
+        store.ask_heard(ask_id)
+    except Exception:  # noqa: BLE001 — never block the message on it
+        logger.debug("conduit_push: could not keep when an ask was heard of", exc_info=True)
+
+
 def _progress_ask(home: Path, link_id: str, body: dict) -> bool:
     """Whether a Link progress note is handled here (stale or buffered).
     Unrecognized progress shapes always take the ordinary delivery path."""
@@ -4363,6 +4371,7 @@ def _progress_ask(home: Path, link_id: str, body: dict) -> bool:
         store.routine_progress(asked.ask_id, peer)
         return True  # stored, or overtaken by a close while obtaining the write lock
     _supersede_routine(store, asked.ask_id)
+    _ask_heard(store, asked.ask_id)
     return False
 
 
@@ -8861,6 +8870,8 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         store.set_workstream_model(picked)
     if "coordination" in body:
         store.set_coordination(body["coordination"])
+        # Its looks stopped while it was off. Its own copy looks after it.
+        getattr(copy_for(home) or sys.modules[__name__], 'work_stall', work_stall).watch(home)
     if 'impact_route' in body:store.set_meta('impact_route',body['impact_route'])
     if "managed_work_host" in body:
         # Conduit's own ask (2.8.0 and later): a choice already made stands.

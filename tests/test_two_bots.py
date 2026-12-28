@@ -729,6 +729,22 @@ def test_a_new_sign_of_life_starts_the_wait_again_and_longer(runtime,on,home,her
     clock[0]+=stall.QUIET_S*3;assert look()==2 and not told
 
 
+def test_still_working_counts_after_it_was_read(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida);clock[0]=stall.QUIET_S+60;stall.check(home);work.flush_wakes();assert len(mine(wakes))==1
+    clock[0]+=60;monkeypatch.setattr(store_mod.time,'time',stall.time.time);assert on.routine_progress(on.get('A1').ask_id,'nahida')
+    on.routine_seen(on.routine_pending());assert not on.routine_pending()
+    clock[0]+=stall.STUCK_S;stall.check(home);work.flush_wakes();assert not told and len(mine(wakes))==1
+
+
+def test_a_notification_that_wasnt_taken_goes_at_the_next_look(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida);clock[0]=stall.QUIET_S+60;stall.check(home);work.flush_wakes()
+    kept=[];routes=__import__('conduit_push.work_routes',fromlist=['x'])
+    monkeypatch.setattr(routes,'alert',lambda *a,**k:kept.append(a) or ('not-queued' if len(kept)==1 else 'accepted'))
+    clock[0]+=stall.STUCK_S+60
+    for _ in range(3):stall.check(home)
+    assert len(kept)==2
+
+
 def test_word_on_another_request_is_no_sign_of_life(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
     asked_and_dropped(runtime,on,hermes,bots,monkeypatch,nahida);ask('And the free space?')
     clock[0]=stall.QUIET_S-60
@@ -751,22 +767,23 @@ def test_a_sent_request_that_needs_no_look(runtime,on,home,hermes,bots,monkeypat
     if case=='told':nahida.set_meta(stall.TOLD+'A1','1')
     work.flush_wakes();wakes.clear();clock[0]=stall.QUIET_S+60
     looks=stall.check(home);work.flush_wakes()
-    assert len(mine(wakes))==(case=='told') and (looks is None)==(case in ('answered','closed','left_alone','off'))
+    assert len(mine(wakes))==(case=='told') and (looks is None)==(case in ('answered','closed','off'))
     clock[0]+=stall.STUCK_S+60;stall.check(home);assert not told  # told: the user heard it from Nahida's side
 
 
-@pytest.mark.parametrize('case',['far','unsure','unread'])
+@pytest.mark.parametrize('case',['far','unsure','unread','moved_on'])
 def test_where_it_cant_be_told_it_gets_hours(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock,case):
     if case=='unsure':
         assign(on,hermes)
         with monkeypatch.context() as m:as_bot(m,bots,'nahida');lane(nahida,runtime);nahida.update('W1',status='running')  # work of its own
         ask()
-    else:given(runtime,on,hermes,bots,monkeypatch,nahida)
+    else:(asked_and_dropped if case=='moved_on' else given)(runtime,on,hermes,bots,monkeypatch,nahida)
     if case=='far':monkeypatch.setattr(work.work_links,'parse_far',lambda bot:('link',bot))
+    if case=='moved_on':nahida.update('W1',status='running',requested_by={'by':'coordinator','ask':'A9'})
     if case=='unread':nahida.outbox_add('A1','line_ask',NAHIDA_CHAT,'- A1: ...')
     wakes.clear();clock[0]=stall.QUIET_S*2;assert stall.check(home)>0;work.flush_wakes();assert not mine(wakes)
     clock[0]=stall.VAGUE_S+60;stall.check(home);work.flush_wakes()
-    text,=mine(wakes);assert {'far':"can't be seen from here",'unsure':"hasn't said which",'unread':"hasn't read it yet"}[case] in text and not told
+    text,=mine(wakes);assert {'far':"can't be seen from here",'unsure':"hasn't said which",'unread':"hasn't read it yet",'moved_on':'gone on to other work'}[case] in text and not told
 
 
 @pytest.mark.parametrize('how',['done','failed','stopped'])
@@ -794,3 +811,8 @@ def test_several_left_open_are_one_notification(runtime,on,home,hermes,bots,monk
 def test_sending_a_request_arms_a_look_for_the_answer(runtime,on,home,hermes,bots,monkeypatch,wakes,nahida):
     assign(on,hermes);armed=[];monkeypatch.setattr(stall,'watch',lambda h,*a:armed.append(h));ask()
     assert home in armed and bots['nahida'] in armed
+
+
+def test_turning_coordination_back_on_arms_a_look(on,home,monkeypatch):
+    armed=[];monkeypatch.setattr(stall,'watch',lambda h,*a:armed.append(h))
+    work.app_set_settings(home,{'coordination':'ask'});assert armed==[home]
