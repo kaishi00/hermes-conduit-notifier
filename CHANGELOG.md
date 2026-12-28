@@ -15,6 +15,22 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.353.3 (2026-12-28)
+
+### Fixes
+
+- A call watch's allowed hours follow your phone's time zone instead of your
+  Hermes host's, so a watch still calls at the right hours when you travel.
+  Watches that wait for a time are told your phone's time too.
+- New call watches and place rules on Hermes 1.x get the tools their runs need.
+  Before, a run could have no way to check or to call, so it stayed quiet. If a
+  watch or rule never called, ask your bot to set it again.
+- Setting up a call watch or place rule no longer fails on a host whose guard
+  plugin refuses tool calls that belong to no turn.
+- Removing a guest's Apple Watch, or setting up a new one, no longer stops a reply that's running on their iPhone.
+- A guest's Apple Watch switch request that arrived twice could end the Watch they had just let in.
+- Starting the same task twice in Chinese, Japanese, Russian or another script that isn't Latin made two workstreams. The bot is now pointed to the first one, as in English.
+
 ## 0.353.2 (2026-12-28)
 
 ### Fixes
