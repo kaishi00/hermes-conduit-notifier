@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.357.6 (2026-12-28)
+
+### Fixes
+
+- A workstream kept saying "Bot will check" when its report was saved but may never have reached the Bot Chat. The
+  plugin now tells that from a busy chat, which still gets its usual retry. The next Conduit app updates show it as
+  "Delivery unconfirmed".
+
 ## 0.357.5 (2026-12-28)
 
 ### Fixes
