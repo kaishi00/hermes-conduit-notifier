@@ -1089,8 +1089,7 @@ def on_watch(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", r
             else:
                 made = invite_link(loop.root, guest.name, guest.mode, guest.bots, guest_id=guest.id,
                                    owner=request.get("owner"), loop=loop, parent=peer.id)
-                if known is not None:
-                    loop.sweep_invites_soon()  # the new one took its place
+                loop.sweep_invites_soon()  # it took the place of any before it, one from before a restart included
                 if loop.watch_asked.get(peer.id) != request["req"]:
                     loop.records.cancel_invite(made["invite"]["id"])
                     loop.sweep_invites_soon()
