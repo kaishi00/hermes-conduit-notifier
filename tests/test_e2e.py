@@ -646,7 +646,7 @@ def test_a_pulse_replys_level_rides_beside_the_envelope_and_private_only_inside(
     sent = _capture(monkeypatch, state)
     client.send_now(event)
     assert (sent[0]["level"], sent[0]["body"]) == ("time-sensitive", "Pulse has something for you.")
-    assert "private" not in sent[0]
+    assert "private" not in sent[0] and "pulse_due" not in sent[0]
 
 # --- Key rotation --------------------------------------------------------------
 

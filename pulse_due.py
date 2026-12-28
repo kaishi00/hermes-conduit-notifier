@@ -140,7 +140,12 @@ def _picked(pulse_store: Any, row: dict, up: dict[int, dict], now: float,
     if not subject and row.get("item_id") is not None:
         subject = f"{pulse_picks.ITEM_SUBJECT}{row['item_id']}"
     pick = pulse_picks.loads(row.get("pick"))
-    action, target, _ = pulse_picks.resolve(pulse_store, pick or {}, subject, now, closing)
+    if pick is None and row.get("item_id") is None:
+        action, target = pulse_picks.NEW, None  # a plain line about nothing remembered is always a card
+    else:
+        action, target, _ = pulse_picks.resolve(pulse_store, pick or {}, subject, now, closing)
+        if pick is None and action == pulse_picks.UPDATE and not pulse_store.acted_at([target]):
+            action = pulse_picks.NEW  # a plain line comes up beside its older card, which folds into it
     if action == pulse_picks.UPDATE:
         card = up.get(target)
         if card is not None:

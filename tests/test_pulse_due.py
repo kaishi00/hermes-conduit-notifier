@@ -99,7 +99,8 @@ def test_a_reports_push_counts_what_it_brings_up_once(live):
 def test_a_reports_push_doesnt_count_an_update_as_a_second_card(live):
     now = time.time()
     card(live, topic="reminder", band="today", subject="reminder:r1", created_at=now)
-    pick = {"item_id": None, "kind": "reminder", "band": "today", "level": "push", "subject": "reminder:r1"}
+    pick = {"item_id": None, "kind": "reminder", "band": "today", "level": "push", "subject": "reminder:r1",
+            "pick": pulse.pulse_picks.dumps({"shape": "note"})}
     assert due.count_with(live.store, UTC, now, picks=[pick]) == 1
     assert due.count_with(live.store, UTC, now, picks=[{**pick, "subject": "reminder:r2"}]) == 2
 
@@ -121,6 +122,21 @@ def test_a_reports_update_counts_the_card_as_it_leaves_it(live):
     assert due.count_with(live.store, UTC, now, picks=[update(plain, f"item:{today}")]) == 2
     # ...or an event on the calendar.
     assert due.count_with(live.store, UTC, now, picks=[update(reminder, "event:e1:2026-10-27")]) == 0
+
+
+def test_a_reports_plain_line_counts_as_the_card_it_makes(live):
+    now = time.time()
+    today = datetime.now(timezone.utc).date().isoformat()
+    resting = about(live, today, created_at=now - 3 * 86400)
+    item = live.store.card(resting)["item_id"]
+    line = {"item_id": item, "kind": "commitment", "band": "today", "level": "screen"}
+    assert due.count_with(live.store, UTC, now, picks=[line]) == 1  # one thing, one card
+    pulse.learning.dismiss(live.store, resting, True, now=now, rest_until=now + 86400)
+    assert due.count_with(live.store, UTC, now) == 0
+    assert due.count_with(live.store, UTC, now, picks=[line]) == 1  # new, whatever rests
+    card(live, topic="reminder", band="today", subject="reminder:r1", created_at=now)
+    found = {"item_id": None, "kind": "reminder", "band": "today", "level": "screen", "subject": "reminder:r1"}
+    assert due.count_with(live.store, UTC, now, picks=[found]) == 2
 
 
 def test_a_card_rated_not_useful_stops_counting(live):
