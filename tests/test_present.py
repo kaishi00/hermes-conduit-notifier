@@ -684,12 +684,16 @@ def test_a_notification_shows_all_of_what_approve_covers():
     # What carries meaning stays: a struck price, a link's address, an operator.
     for kept in ("Pay ~~$500~~ $50", "[Docs](https://evil.example)", "2**3**4", "a < b"):
         assert text(kept) == kept
-    fenced = "```sh\n# keep\n**x**\n```"
-    assert text(fenced) == fenced
+    # Code is shown exactly as written, its blank lines too.
+    for code in ("```sh\n# keep\n**x**\n\n\n\ny\n```", "Say ` **urgent** ` now", "Run:\n\n    # a **b** c", "`` **x** ``",
+                 "`a\n **b** c`"):
+        assert text(code) == code
     for unshown in ("x" * 601, "![Cart](https://a.example/c.png)", "MEDIA:/tmp/a.png", "<div>hi</div>",
-                    "Pay <s>$500</s> $50", "```ui\n{}\n```", "", None):
+                    "Pay <s>$500</s> $50", "```ui\n{}\n```", "", None,
+                    "![Cart][c]\n\n[c]: https://a.example/c.png", 'Buy this: <img src="https://a.example/c.png">'):
         assert text(unshown) == ""
     assert events_module.push_confirm("p", "Buy?", "x" * 601) == {"id": "p"}
+    assert events_module.push_confirm("p", "Send MEDIA:/tmp/a.png", "Hi") == {"id": "p"}
 
 
 def test_every_wake_for_a_kept_prompt_carries_what_answers_it(tmp_path, monkeypatch):
