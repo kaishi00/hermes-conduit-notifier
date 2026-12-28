@@ -4385,12 +4385,16 @@ def _ask_answered(store: work_store.Store, asked: work_store.Work, answer: str) 
                         outbox=None if asked.closed_at else (due, work_store.ANSWER_DUE, "", "")), due
 
 
+# The outbox id of the word that an ask ended without an answer: said however long Hermes was down, as nothing else says it.
+_OVER = "over-"
+
+
 def _ask_over(home: Path, store: work_store.Store, ask: work_store.Work, line: str,
               only_if: tuple[str, ...] = ("waiting",), **fields: Any) -> Optional[work_store.Work]:
     """An ask that ends without an answer: its row, and the line its Bot Chat hears, kept in one write, so a restart
     between them can't leave it ended with nobody told. None when it had already ended."""
     chat = "" if ask.closed_at else _bot_chat_of(home) or ask.coordinator
-    item = f"out-{uuid.uuid4().hex[:16]}"
+    item = f"{_OVER}{uuid.uuid4().hex[:16]}"
     stored = store.update(ask.ref, only_if=only_if, outbox=(item, "line", chat, line) if chat else None, **fields)
     if stored is not None and chat:
         _queue_wake(home, chat, line, item=item)
@@ -4403,18 +4407,19 @@ def deliver_due(home: Path, store: work_store.Store, row: dict) -> None:
     if ask is None or ask.status != "done" or ask.closed_at:
         store.outbox_done(row["id"], "dropped")
         return
-    _deliver_answer(home, store, ask, _ask_bot(ask), ask.last_result, row["id"])
+    _deliver_answer(home, store, ask, _ask_bot(ask), ask.last_result, row["id"], bool(row["target"]))
 
 
 def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: work_store.Work, name: str,
-                    answer: str, due: str) -> str:
+                    answer: str, due: str, to_chat: bool = False) -> str:
     """The answer to an ask, where the ask said it goes: queued into the
     asking bot's workstream that needed it, or to the asking Bot Chat.
     ``due``: its row from _ask_answered, settled as the delivery's own row is
-    written, so it goes once whoever finds it."""
+    written, so it goes once whoever finds it. ``to_chat``: its workstream
+    refused it already."""
     asker = _bot_name(asker_home)
     target = (theirs.reply_to or {})
-    if target.get("to") == "work":
+    if target.get("to") == "work" and not to_chat:
         needs = asker_store.get(target.get("ref"))
         route = None
         if work_passive.enabled(asker_home):
@@ -4439,8 +4444,9 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
                 item = asker_store.outbox_add(needs.ref, "answer", needs.session_id, text, item=item, due=due)
             else:
                 item = asker_store.outbox_add(needs.ref, "answer", needs.session_id, text, due=due)
-            if not item:  # another copy of the plugin has it: the slot taken for it goes back
-                if needs.status not in _RUNNING_STATES:
+            if not item:  # another copy of the plugin has it: the slot taken here goes back, unless it delivers in there
+                if needs.status not in _RUNNING_STATES and not any(
+                        row["created_at"] >= theirs.updated_at for row in asker_store.outbox_rows(needs.ref, "answer")):
                     asker_store.update(needs.ref, status=needs.status, only_if=("running",))
                 return f"{asker}'s {needs.ref}"
             try:
@@ -5727,7 +5733,7 @@ def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broke
     if row["kind"] == work_store.ANSWER_DUE:
         deliver_due(home, store, row)  # however old: nothing of it has gone anywhere
         return
-    if row["created_at"] < oldest and not (work_runtime.enabled(home) and row['kind']=='line'
+    if row["created_at"] < oldest and not row["id"].startswith(_OVER) and not (work_runtime.enabled(home) and row['kind']=='line'
                                             and row['id'].startswith(('result-','blocked-'))):
         # Old, but it may have arrived before the process that sent it died: an open question goes by that.
         arrived = (work_runtime.enabled(home) and row["kind"] in ("send", "user_send") and row["target"]
@@ -10652,6 +10658,8 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
         except Exception:  # noqa: BLE001 — the digest still carries the work
             logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
             item = ""
+    if due and not item:
+        return  # still due: sent now, it would go again when its row is found
     with _wake_lock:
         if _line_tracked(home, item):
             return  # replayed and handed on both: one copy of the line

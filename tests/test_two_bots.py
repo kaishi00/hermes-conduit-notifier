@@ -900,8 +900,28 @@ def test_an_answer_its_workstream_refuses_is_never_between_two_writes(cut_answer
     with monkeypatch.context() as m:
         m.setattr(work.work_broker.Broker,'send',lambda *a,**k:1/0);m.setattr(work,'_queue_wake',cut)
         with pytest.raises(Cut):restart(m,home,on)
-    on.update('W1',status='interrupted');restart(monkeypatch,home,on)
-    assert len([t for s,t in wakes if s==BOT_CHAT and '11 seconds.' in t])==1
+    restart(monkeypatch,home,on)  # W1 could take it now, but it was on its way to the Bot Chat
+    assert not to_furina(on) and len([t for s,t in wakes if s==BOT_CHAT and '11 seconds.' in t])==1
+
+
+def test_two_copies_at_once_leave_the_workstream_running(cut_answer,on,home,monkeypatch,wakes):
+    row,=[r for r in on.outbox_pending() if r['kind']==store_mod.ANSWER_DUE];on.update('W1',status='done')
+    add=store_mod.Store.outbox_add;other=[]
+    def late(self,ref,kind,*a,**k):  # the other copy sends it just before this one writes
+        if not other and kind=='answer':other.append(add(self,ref,kind,on.get('W1').session_id,'x answered A1, the ask ','',due=row['id']))
+        return add(self,ref,kind,*a,**k)
+    monkeypatch.setattr(store_mod.Store,'outbox_add',late);work.deliver_due(home,on,row);work.flush_wakes()
+    assert bool(other)==(not work.work_passive.enabled(home) or on.coordination()=='auto')
+    if other:assert on.get('W1').status=='running' and not got(on,wakes)
+    else:assert len(got(on,wakes))==1  # a done one goes to the Bot Chat here
+
+
+def test_an_answer_that_cant_be_written_down_isnt_sent_twice(cut_answer,on,home,monkeypatch,wakes):
+    on.update('W1',status='interrupted')
+    with monkeypatch.context() as m:
+        m.setattr(store_mod.Store,'outbox_add',lambda *a,**k:1/0);restart(m,home,on)
+    assert not got(on,wakes)
+    restart(monkeypatch,home,on);assert len(got(on,wakes))==1
 
 
 @pytest.mark.parametrize('how',['done','stopped'])
@@ -919,5 +939,6 @@ def test_a_request_closed_as_hermes_stopped_is_still_told(runtime,on,home,hermes
         as_bot(m,bots,'nahida');m.setattr(work,'_queue_wake',cut)
         with pytest.raises(Cut):call('work_close',{'ref':'A1'},NAHIDA_CHAT)
     assert on.get('A1').status=='stopped' and not wakes
+    with on._db() as con:con.execute("UPDATE outbox SET created_at=created_at-86400 WHERE outcome=''")  # down overnight
     restart(monkeypatch,home,on)
     assert len([t for s,t in wakes if s==BOT_CHAT and 'closed your ask' in t])==1
