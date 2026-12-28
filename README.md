@@ -4702,7 +4702,8 @@ Hermes can ask on your phone with the `conduit_present` tool:
   prompt's `id`, `title` and whole preview as `text`. Approve needs
   end-to-end encryption, Show in notifications on Full previews, and a
   preview of at most 600 characters with no picture, file, card or HTML in
-  it, so the notification shows all of what it covers; any other sealed one
+  it (code is shown exactly as written), so the notification shows all of
+  what it covers; any other sealed one
   offers Reject and Review, and a pairing without encryption offers neither.
   The answer goes to `POST /api/plugins/conduit_push/present/answer?profile=`:
   `{"installation_id", "id", "outcome": "confirmed|declined"}` answers

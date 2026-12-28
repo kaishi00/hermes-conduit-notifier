@@ -1375,13 +1375,14 @@ def plain_text(value: Any) -> str:
 # The longest confirm prompt a push shows whole: an approval's command's limit.
 MAX_PUSH_CONFIRM_CHARS = 600
 _CONFIRM_STRONG = re.compile(r"(?<!\S)\*\*(?=\S)([^*`]+?)(?<=\S)\*\*(?=[\s.,:;!?]|$)")
-# Any picture or tag, in code too: a false match only sends the user to the panel.
+# Any picture or tag outside a block of code: a false match only sends the user to the panel.
 _CONFIRM_UNSHOWN = re.compile(r"!\[|</?[a-zA-Z][^<>]*>|<!--")
 
 
-def _confirm_shows(line: str) -> bool:
-    return not (media_free(line) != line or _CONFIRM_UNSHOWN.search(line) or _UI_FENCE.match(line)
-                or _PAGE_START.match(line))
+def _confirm_shows(line: str, code: bool = False) -> bool:
+    if media_free(line) != line or _UI_FENCE.match(line):
+        return False
+    return code or not (_CONFIRM_UNSHOWN.search(line) or _PAGE_START.match(line))
 
 
 def _confirm_line(line: str) -> str:
@@ -1395,13 +1396,22 @@ def confirm_text(preview: Any) -> str:
     there covers only what was shown (hermes-conduit issue 5409, and Eric's
     ruling on issue 3548). Unlike ``plain_text`` it drops nothing that means
     something: only headings' marks and bold's go, and a link keeps its
-    address. One with a block of code in it is shown exactly as written. Empty when a notification can't show it all: too long, or with a
+    address. One with a block of code in it is shown exactly as written.
+    Empty when a notification can't show it all: too long, or with a
     picture, a file, a card or HTML in it."""
     if not isinstance(preview, str):
         return ""
     lines = preview.strip().splitlines()
-    if not all(map(_confirm_shows, lines)):
-        return ""
+    fence = ""
+    for line in lines:
+        if not _confirm_shows(line, code=bool(fence)):
+            return ""
+        mark = _FENCE.match(line)
+        if mark and not fence:
+            # A line with its own closing ticks is a span, not a fence.
+            fence = mark[1] if "`" not in line.strip().lstrip("`") else ""
+        elif fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+            fence = ""
     text = "\n".join(lines)
     # Code: a fence or a span of several backticks, an indented line, or a span over several lines.
     if not ("``" in text or "~~~" in text or any(re.match(r" {4}| {0,3}\t", line) or line.count("`") % 2 for line in lines)):
