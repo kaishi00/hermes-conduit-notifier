@@ -60,7 +60,7 @@ def test_a_card_stops_counting_once_its_handled_or_while_its_held(live):
     done, away, acted = (about(live, "2026-10-27") for _ in range(3))
     held = about(live, "2026-10-27", level="brief")
     assert counted(live) == {done, away, acted}
-    assert set(due.due_cards(live.store, UTC, NOW, brought=[held])) == {done, away, acted, held}
+    assert due.count_with(live.store, UTC, NOW, brought=[held]) == 4
     pulse.learning.done(live.store, done, True, now=NOW)
     pulse.learning.dismiss(live.store, away, True, now=NOW)
     live.store.act_on_card(acted, now=NOW + 1, check_at=NOW + 600)
@@ -102,6 +102,53 @@ def test_a_reports_push_doesnt_count_an_update_as_a_second_card(live):
     pick = {"item_id": None, "kind": "reminder", "band": "today", "level": "push", "subject": "reminder:r1"}
     assert due.count_with(live.store, UTC, now, picks=[pick]) == 1
     assert due.count_with(live.store, UTC, now, picks=[{**pick, "subject": "reminder:r2"}]) == 2
+
+
+def test_a_reports_update_counts_the_card_as_it_leaves_it(live):
+    now = time.time()
+    today = commitment(live, "The user will do it today.", due=datetime.now(timezone.utc).date().isoformat(), due_at=now,
+                       words="I'll do it today")
+    plain = card(live, topic="other", band="undated", created_at=now)
+    reminder = card(live, topic="reminder", band="today", created_at=now)
+    assert counted(live, now) == {reminder}
+
+    def update(target, subject):
+        look = {"shape": "note", "incident": {"card": pulse.pulse_picks.card_id_text(target)}}
+        return {"item_id": None, "kind": "other", "band": "undated", "level": "screen", "subject": subject,
+                "pick": pulse.pulse_picks.dumps(look)}
+
+    # A card with no subject takes the pick's: something due now...
+    assert due.count_with(live.store, UTC, now, picks=[update(plain, f"item:{today}")]) == 2
+    # ...or an event on the calendar.
+    assert due.count_with(live.store, UTC, now, picks=[update(reminder, "event:e1:2026-10-27")]) == 0
+
+
+def test_a_card_rated_not_useful_stops_counting(live):
+    rated, early = about(live, "2026-10-27"), about(live, "2026-10-27")
+    pulse.learning.rate(live.store, rated, "down", "too_late", now=NOW)
+    pulse.learning.rate(live.store, early, "down", pulse.store.WRONG_TIME, now=NOW)
+    assert counted(live) == {early}
+    item = live.store.item(live.store.card(rated)["item_id"])
+    assert due.count_with(live.store, UTC, NOW, item=item, timing={}) == 2  # its follow-up's card counts again
+
+
+def test_what_a_card_is_about_says_whether_it_counts(live):
+    item = commitment(live, "The user will do it.", due="2026-10-27", due_at=NOW, words="I'll do it")
+    tied = card(live, topic="other", band="undated", subject=f"item:{item}")
+    reminder = card(live, topic="other", band="today", subject="reminder:r1")
+    assert counted(live) == {tied, reminder}
+
+
+def test_a_follow_up_about_something_moved_meanwhile_goes_by_its_new_day(live):
+    old = live.store.item(live.store.card(about(live, "2026-10-27"))["item_id"])
+    live.store.move_item(old["id"], due="2026-11-03", due_at=NOW + 7 * 86400, text="Later", now=NOW)
+    assert due.count_with(live.store, UTC, NOW, item=old, timing={"urgent": True}) == 0
+
+
+def test_a_place_reached_for_a_card_done_meanwhile_adds_nothing(live):
+    held = card(live, topic="reminder", band="soon", level=pulse.store.MOMENT)
+    pulse.learning.done(live.store, held, True, now=NOW)
+    assert due.count_with(live.store, UTC, NOW, place=live.store.card(held)) == 0
 
 
 def test_a_places_push_counts_the_reminder_it_brings_up(live):

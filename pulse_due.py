@@ -2,7 +2,7 @@
 under Conduit's "Urgent and due only" (notifier issue 2086).
 
 A card counts while it's up on the Pulse screen, until the user (or Pulse)
-marks it done, puts it away or taps Do it, when either
+marks it done, puts it away, rates it not useful or taps Do it, when either
 
 - the remembered thing it's about is due today or overdue, in the user's
   time zone,
@@ -20,8 +20,9 @@ model. The feed gives the count ("due"), and so does each Pulse push
 from __future__ import annotations
 
 from datetime import datetime, tzinfo
-from typing import Any, Collection, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
+from . import pulse_candidates as candidates
 from . import pulse_followup as followup
 from . import pulse_learning as learning
 from . import pulse_picks
@@ -35,9 +36,12 @@ TO_DO = ("commitment", "promise", "follow-up", "reminder", "intention", "deadlin
 TOLD = ("told", "shown", "held")
 
 
-def _item(pulse_store: Any, item_id: Any) -> Optional[dict]:
-    """The remembered thing as it stands now: itself, or what replaced it,
-    one already reminded about included (the calendar can still move it)."""
+def _item(pulse_store: Any, item_id: Any, subject: Any = "") -> Optional[dict]:
+    """The remembered thing a card is about, by its id or, on a card with
+    none, its subject, as it stands now: itself, or what replaced it, one
+    already reminded about included (the calendar can still move it)."""
+    if item_id is None and str(subject or "").startswith(pulse_picks.ITEM_SUBJECT):
+        item_id = pulse_picks.ref_id(str(subject)[len(pulse_picks.ITEM_SUBJECT):])
     if not isinstance(item_id, int) or isinstance(item_id, bool):
         return None
     item = pulse_store.item(item_id)
@@ -61,13 +65,16 @@ def cant_wait(timing: dict[str, Any]) -> bool:
     return timing.get("urgent") is True or timing.get("cant_wait") is True or bool(timing.get("moment"))
 
 
-def _counts(pulse_store: Any, item_id: Any, kind: Any, band: Any, subject: Any, zone: tzinfo,
-            now: float) -> tuple[bool, Optional[int]]:
-    """Whether a card or a report's pick counts, and the thing it's about."""
-    item = _item(pulse_store, item_id)
+def _counts(pulse_store: Any, card: Mapping[str, Any], zone: tzinfo, now: float) -> tuple[bool, Optional[int]]:
+    """Whether a card counts, and the remembered thing it's about."""
+    subject = str(card.get("subject") or "")
+    item = _item(pulse_store, card.get("item_id"), subject)
     if item is None:
-        event = str(subject or "").startswith(pulse_picks.CALENDAR_CARD_SUBJECT)  # whatever kind the model called it
-        return kind in TO_DO and band in prefs.TIMELY and not event, None
+        # What it's about says so first, whatever kind the model called it.
+        kind = followup.FOLLOWUP if card.get("kind") == followup.FOLLOWUP else card.get("topic")
+        to_do = subject.startswith(candidates.REMINDER) or (
+            kind in TO_DO and not subject.startswith(pulse_picks.CALENDAR_CARD_SUBJECT))
+        return to_do and card.get("band") in prefs.TIMELY, None
     if item_due(item, zone, now):
         return True, item["id"]
     # Only news the user was told: a check still ahead, or on its way, is about the next card.
@@ -76,61 +83,73 @@ def _counts(pulse_store: Any, item_id: Any, kind: Any, band: Any, subject: Any, 
             and cant_wait(followup.followup_timing(row))), item["id"]
 
 
-def due_cards(pulse_store: Any, zone: tzinfo, now: float, *, cards: Optional[Sequence[dict]] = None,
-              brought: Collection[int] = ()) -> dict[int, Optional[int]]:
-    """The cards that count, each with the remembered thing it's about.
-    ``cards``: the feed's, when it has read them. ``brought``: cards held for
-    the brief that's going out now, which count as up."""
-    if cards is None:
-        cards = pulse_store.cards(learning.CARDS, without=(proposals.PROPOSAL,))
+def _up(pulse_store: Any, cards: Sequence[dict], brought: Collection[int] = ()) -> list[dict]:
+    """Those of ``cards`` that are up and not handled yet."""
     up = [card for card in cards
           if card["kind"] in (followup.FOLLOWUP, store.NOTICED) and card["dismissed_at"] is None
-          and (card["level"] != "brief" or card["briefed_at"] is not None or card["id"] in brought)]
+          and (card["level"] != "brief" or card["briefed_at"] is not None or card["id"] in brought)
+          # Rated not useful: closed to Pulse too (store.open_cards_for_item).
+          and not (card["rating"] == "down" and card["reason"] != store.WRONG_TIME)]
     ids = [card["id"] for card in up]
     settled = {**pulse_store.done_marks(ids), **pulse_store.acted_at(ids)}
-    found = {}
-    for card in up:
-        if card["id"] in settled:
-            continue
-        kind = followup.FOLLOWUP if card["kind"] == followup.FOLLOWUP else card["topic"]
-        counts, about = _counts(pulse_store, card["item_id"], kind, card["band"], card["subject"], zone, now)
-        if counts:
-            found[card["id"]] = about
-    return found
+    return [card for card in up if card["id"] not in settled]
+
+
+def due_cards(pulse_store: Any, zone: tzinfo, now: float, *, cards: Optional[Sequence[dict]] = None) -> list[int]:
+    """The ids of the cards that count. ``cards``: the feed's, when it has read them."""
+    if cards is None:
+        cards = pulse_store.cards(learning.CARDS, without=(proposals.PROPOSAL,))
+    return [card["id"] for card in _up(pulse_store, cards) if _counts(pulse_store, card, zone, now)[0]]
 
 
 def count_with(pulse_store: Any, zone: tzinfo, now: float, *, item: Optional[dict] = None,
                timing: Optional[dict[str, Any]] = None, picks: Sequence[dict] = (), closing: Collection[int] = (),
                place: Optional[dict] = None, brought: Collection[int] = ()) -> int:
     """How many count once the push being sent has landed: its card is only
-    made, changed or closed after it's delivered. ``item`` and ``timing``: a
-    follow-up's. ``picks``: a report's (candidate rows), those held for the
-    brief left out, and ``closing`` the cards its list closes; one that
-    updates a card leaves it counting as it did (pulse_picks.resolve).
-    ``place``: the card a place brings up."""
-    up = {card: about for card, about in due_cards(pulse_store, zone, now, brought=brought).items()
-          if card not in closing}
-    about = {item_id for item_id in up.values() if item_id is not None}
-    count = len(up)
-    if item is not None and item["id"] not in about and (item_due(item, zone, now) or cant_wait(timing or {})):
-        count += 1
-    new = [pick for pick in picks if pick.get("level") != "brief" and _makes_card(pulse_store, pick, now, closing)]
+    made, changed or closed after it's delivered, so this counts the cards
+    as they'll be then. ``item`` and ``timing``: a follow-up's. ``picks``: a
+    report's (candidate rows), and ``closing`` the cards its list closes.
+    ``place``: the card a place brings up. ``brought``: the held cards the
+    morning brief going out brings."""
+    cards = pulse_store.cards(learning.CARDS, without=(proposals.PROPOSAL,))
+    up = {card["id"]: card for card in _up(pulse_store, cards, brought) if card["id"] not in closing}
+    new: list[Mapping[str, Any]] = []
+    for row in picks:
+        card = _picked(pulse_store, row, up, now, closing)
+        if card is not None:
+            new.append(card)
     if place is not None and place["level"] == store.MOMENT:
-        new.append({**place, "kind": place["topic"]})
-    for row in new:
-        counts, item_id = _counts(pulse_store, row.get("item_id"), row.get("kind"), row.get("band"),
-                                  row.get("subject"), zone, now)
-        if counts and (item_id is None or item_id not in about):
-            count += 1
-            about.add(item_id)
-    return count
+        new += _up(pulse_store, [place])
+    found = [_counts(pulse_store, card, zone, now) for card in [*up.values(), *new]]
+    if item is not None:
+        current = _item(pulse_store, item["id"]) or item
+        # Told about something replaced meanwhile, its card is about what replaced it.
+        urgent = current["id"] == item["id"] and cant_wait(timing or {})
+        found.append((urgent or item_due(current, zone, now), current["id"]))
+    # A remembered thing has one card (pulse_learning.fold_item_cards).
+    return (sum(counts for counts, about in found if about is None)
+            + len({about for counts, about in found if counts and about is not None}))
 
 
-def _makes_card(pulse_store: Any, row: dict, now: float, closing: Collection[int]) -> bool:
-    """Whether a report's pick becomes a card of its own, rather than a
-    change to one that's there (pulse_learning.add_noticed_cards)."""
+def _picked(pulse_store: Any, row: dict, up: dict[int, dict], now: float,
+            closing: Collection[int]) -> Optional[dict[str, Any]]:
+    """The card a report's pick makes, None for none: it's held, or it
+    changes one that's there, in ``up`` too (as
+    pulse_learning.add_noticed_cards does)."""
     subject = str(row.get("subject") or "")
     if not subject and row.get("item_id") is not None:
         subject = f"{pulse_picks.ITEM_SUBJECT}{row['item_id']}"
     pick = pulse_picks.loads(row.get("pick"))
-    return pulse_picks.resolve(pulse_store, pick or {}, subject, now, closing)[0] == pulse_picks.NEW
+    action, target, _ = pulse_picks.resolve(pulse_store, pick or {}, subject, now, closing)
+    if action == pulse_picks.UPDATE:
+        card = up.get(target)
+        if card is not None:
+            card = {**card, **(pulse_picks.updated_card(card, pick, subject) if pick is not None else {})}
+            if card["item_id"] is None and str(card["subject"] or "").startswith(pulse_picks.ITEM_SUBJECT):
+                card["item_id"] = row.get("item_id")
+            up[target] = card
+        return None
+    if action != pulse_picks.NEW or row.get("level") == "brief":
+        return None
+    return {"kind": store.NOTICED, "topic": row.get("kind"), "item_id": row.get("item_id"), "band": row.get("band"),
+            "subject": subject}
