@@ -3,6 +3,7 @@ unread dots of every Conduit on this Hermes (bots_read_store)."""
 
 from __future__ import annotations
 
+import time
 from typing import Any, Callable, Dict
 
 from fastapi import HTTPException, Request, Response
@@ -27,13 +28,16 @@ def _store() -> Any:
 
 def read_bots_read() -> Dict[str, Any]:
     _, store = _store()
-    return store.read()
+    try:
+        return store.read()
+    except OSError:
+        raise core.TokenError(503, "The read marks can't be read right now")
 
 
-def save_bots_read(body: Any) -> Dict[str, Any]:
+def save_bots_read(body: Any, received: float) -> Dict[str, Any]:
     module, store = _store()
     try:
-        return store.note(body)
+        return store.note(body, received)
     except module.BotsReadError as exc:
         raise core.TokenError(400, str(exc))
     except OSError:
@@ -63,5 +67,6 @@ async def get_bots_read(request: Request, response: Response) -> Dict[str, Any]:
 async def post_bots_read(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     core._owner_only(request, "What the user has read")
+    received = time.time()
     body = await core._read_json_body(request, BOTS_READ_MAX_BODY_BYTES)
-    return await _route(lambda: save_bots_read(body))
+    return await _route(lambda: save_bots_read(body, received))

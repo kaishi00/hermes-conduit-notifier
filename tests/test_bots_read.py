@@ -59,6 +59,11 @@ def test_a_read_only_moves_forward(store):
     assert store.note({"bots": {"atlas": 0}, "rooms": {"r": 13}}) == {"bots": {"atlas": 1_000_010.0}, "rooms": {"r": 13}}
 
 
+def test_a_read_counts_back_from_when_its_request_came_in(store):
+    # A reply posted while the request waited isn't read by it.
+    assert store.note({"bots": {"atlas": 5}}, now=999_900.0)["bots"] == {"atlas": 999_895.0}
+
+
 def test_one_bots_read_leaves_the_others(store):
     store.note({"bots": {"atlas": 0}})
     store.note({"rooms": {"r": 1}})
@@ -103,6 +108,9 @@ def test_an_unreadable_file_is_not_overwritten(store, monkeypatch):
     monkeypatch.setattr(type(store.path), "read_text", unreadable)
     with pytest.raises(OSError):
         store.note({"bots": {"nova": 0}})
+    # Nor taken for a host where nothing was read.
+    with pytest.raises(OSError):
+        store.read()
     monkeypatch.undo()
     assert store.path.read_bytes() == saved
 
@@ -128,6 +136,15 @@ def test_a_read_on_one_device_is_read_on_another_whatever_its_profile(http, tmp_
     read = http.get(f"{BASE}/bots/read").json()
     assert read == saved.json() and read["ok"] is True and read["rooms"] == {"r": 7} and set(read["bots"]) == {"atlas"}
     assert (tmp_path / reads.FILE_NAME).is_file()
+
+
+def test_marks_that_cant_be_read_are_said_to_be(http, monkeypatch):
+    def unreadable(self):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(sys.modules[type(api.bots_read._store()[1]).__module__].BotsReadStore, "_load", unreadable)
+    assert http.get(f"{BASE}/bots/read").status_code == 503
+    assert http.post(f"{BASE}/bots/read", json={"rooms": {"r": 7}}).status_code == 503
 
 
 def test_the_routes_refuse_a_bad_body_and_another_principals_ticket(http, monkeypatch):

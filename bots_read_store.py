@@ -87,17 +87,13 @@ class BotsReadStore:
 
     # --- reading and writing the file ---------------------------------------
 
-    def _load(self, for_write: bool = False) -> dict[str, Any]:
+    def _load(self) -> dict[str, Any]:
         """The file's marks; a missing or garbled file reads as none. One
-        that's there but can't be read raises when it's read for a write, so
-        one read never replaces every other."""
+        that's there but can't be read raises, so it's never taken for one
+        with no marks, nor replaced by the next read alone."""
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError, RecursionError):
-            state = None
-        except OSError:
-            if for_write:
-                raise
             state = None
         state = state if isinstance(state, dict) else {}
         bots = state.get("bots") if isinstance(state.get("bots"), dict) else {}
@@ -112,7 +108,8 @@ class BotsReadStore:
     @contextmanager
     def _locked(self) -> Iterator[dict[str, Any]]:
         """Load, let the caller change, then save, under a lock file: two
-        dashboards of one Hermes may write at once."""
+        dashboards of one Hermes may write at once. A plain read takes it
+        too, since Windows won't replace a file someone has open."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self.path.with_name(f".{self.path.name}.lock")
         with _lock, open(lock_path, "a+b") as handle, _exclusive(handle):
@@ -120,7 +117,7 @@ class BotsReadStore:
                 os.chmod(lock_path, 0o600)
             except OSError:
                 pass
-            state = self._load(for_write=True)
+            state = self._load()
             before = json.dumps(state, sort_keys=True)
             yield state
             if json.dumps(state, sort_keys=True) != before:
@@ -151,12 +148,15 @@ class BotsReadStore:
 
     def read(self) -> dict[str, Any]:
         """``{"bots": {profile: epoch seconds}, "rooms": {room id: seq}}``."""
-        return self._answer(self._load())
+        with self._locked() as state:
+            return self._answer(state)
 
-    def note(self, body: Any) -> dict[str, Any]:
+    def note(self, body: Any, now: float | None = None) -> dict[str, Any]:
         """Folds in what a device read, and answers every mark as ``read``
         does. ``bots`` gives the seconds since each Bot Chat was read,
-        ``rooms`` the newest event shown."""
+        ``rooms`` the newest event shown. ``now`` is when the request came
+        in, which the seconds count back from: what's posted while it waits
+        its turn isn't read."""
         if not isinstance(body, dict):
             raise BotsReadError("Expected a JSON object")
         bots = _entries(body, "bots", lambda age: _number(age, MAX_AT),
@@ -165,7 +165,7 @@ class BotsReadStore:
         if not bots and not rooms:
             return self.read()
         with self._locked() as state:
-            now = float(self.clock())
+            now = float(self.clock() if now is None else now)
             for name, age in bots.items():
                 key = name.lower()
                 state["bots"][key] = max(state["bots"].get(key, 0), now - age, 0)
