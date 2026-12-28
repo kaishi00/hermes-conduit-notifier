@@ -265,6 +265,9 @@ def test_an_invite_no_longer_kept_leaves_no_sender_behind(host, tmp_path, mailbo
     _invited(host, phone, "watch-0001")
     second = _invited(host, phone, "watch-0002")["invite"]
     assert senders() == {second}
+    host.watch_invites.clear()  # as after a restart
+    third = _invited(host, phone, "watch-0005")["invite"]
+    assert senders() == {third}
     _answer(host, phone, {"req": "watch-0003", "do": "remove"})
     assert senders() == set()
     _invited(host, phone, "watch-0004")
