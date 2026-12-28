@@ -1,3 +1,3 @@
 ### Fixes
 
-- When two profiles have a chat with the same ID, a voice message sent as a reply ends can no longer be retried or held back based on the other profile's agent.
+- When two profiles have a chat with the same ID, words sent into a running reply (a voice message, an update to a workstream or a Watch follow-up) no longer arrive more than once, or stay unsent, because of the other profile's agent.

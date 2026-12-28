@@ -249,7 +249,7 @@ def _loop_target(connection: Any, params: dict) -> Optional[_LoopTarget]:
         if live is not None and isinstance(mode, str) and mode and mode != "codex_app_server":
             return _LoopTarget(authority, live, agent, profile, epoch, generation, mode)
     except Exception:  # noqa: BLE001 — unknown: the words may already be there
-        pass
+        logger.warning("Conduit: couldn't read which agent a chat's words went to", exc_info=True)
     return None
 
 
