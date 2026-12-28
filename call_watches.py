@@ -653,7 +653,8 @@ def _replace(cronjob: Callable[..., str], job: dict[str, Any], config: dict[str,
         stopped = _call(cronjob, action="pause", job_id=job_id)
         if not stopped.get("success"):
             _call(cronjob, action="remove", job_id=job_id)
-            return {}, f"The watch is paused, and its new job couldn't be: {stopped.get('error') or 'unknown error'}."
+            return {}, ("The watch is still paused, as it was: the job to replace it couldn't be paused "
+                        f"({stopped.get('error') or 'unknown error'}), so it was removed.")
     removed = _call(cronjob, action="remove", job_id=old)
     if not removed.get("success"):
         # Never two of the same watch: the old one stays as it was.
@@ -815,7 +816,7 @@ def _same_at(given: str, stored: str) -> bool:
     same clock time and date, as far as it says them."""
     if not given or _AT_IN.match(given):
         return False
-    wall = datetime.fromisoformat(stored)
+    wall = datetime.fromisoformat(stored).replace(second=0, microsecond=0)
     if match := _AT_CLOCK.match(given):
         return (int(match[1]), int(match[2])) == (wall.hour, wall.minute)
     when = datetime.fromisoformat(given).replace(second=0, microsecond=0)
@@ -1569,7 +1570,9 @@ def _stored_config(value: Any) -> dict[str, Any] | None:
         return None
     del config["id"]
     if config["at"]:
-        # What it was given as, not the moment that became.
+        # The moment its job is set for, a delay's seconds included, where
+        # _watch reads a date to the minute. And what it was given as.
+        config["at"] = datetime.fromisoformat(_line(value.get("at"))).isoformat()
         config["at_as_given"] = _line(value.get("at_as_given")) or config["at"]
     return config
 

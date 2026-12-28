@@ -1161,6 +1161,15 @@ def test_a_sync_keeps_the_time_after_travelling(home, hermes, travelling):
     assert changed["changed"] and "+02:00" in changed["changed"][0]["calls_at"]
 
 
+def test_a_delay_is_kept_to_the_second_its_job_is_set_for(home, hermes, travelling, monkeypatch):
+    now = watches._clock()
+    monkeypatch.setattr(watches, "_clock", lambda: now + 47)
+    _setup({"action": "set", "watch": {**BREAD, "at": "in 20m"}})
+    [config] = watches._store().configs().values()
+    assert config["at"] == "2026-10-11T21:20:47+09:00"
+    assert _setup({"action": "sync", "watches": [{**BREAD, "at": "2026-10-11T21:20"}]})["unchanged"]
+
+
 def test_a_sync_reads_a_delay_as_given(home, hermes, travelling):
     _setup({"action": "set", "watch": {**BREAD, "at": "in 20m"}})
     assert _setup({"action": "sync", "watches": [{**BREAD, "at": "in 20m"}]})["unchanged"]
