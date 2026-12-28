@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.360.2 (2026-12-28)
+
+### Fixes
+
+- When two profiles have a chat with the same ID, words sent into a running reply (a voice message, an update to a workstream or a Watch follow-up) no longer arrive more than once, or stay unsent, because of the other profile's agent.
+
 ## 0.360.1 (2026-12-28)
 
 ### Security
