@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.355.0 (2026-12-28)
+
+### New and improved
+
+- Ask your bot to call you at a time ("call me at 16:54", "call me in 20
+  minutes") and it rings usually within two minutes of it, on your phone's
+  clock. Before, it rang at the watch's next check, up to 10 minutes late.
+
 ## 0.354.1 (2026-12-28)
 
 ### Fixes
