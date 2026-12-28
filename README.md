@@ -2233,7 +2233,9 @@ and every bot's own setting too:
   both name (not when the two are known to be in different repositories or
   folders), tasks that share most of their words (work that is running or
   settled in the last six hours), or three shared words with work that
-  finished in the last two hours (the next step of its job). A match is
+  finished in the last two hours (the next step of its job). Words count in any
+  script; Chinese, Japanese and others written without spaces go by each two
+  neighbouring characters. A match is
   refused with the workstreams and why (`similar_work`), so the Bot Chat
   sends the work there with `work_send`; `new: true` starts it anyway. Two
   starts at the same moment are held against each other too, so one task
@@ -4444,7 +4446,14 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   another. `sync` takes every watch the What's worth a call note describes
   (Conduit's "Have Hermes watch for this"): it changes and adds watches to
   match and lists the ones the note no longer mentions, which Hermes asks
-  about before removing. With calls off, or Call when I ask off, no watch is
+  about before removing. `hours` are the user's own, in the time zone their
+  phone last shared (Hermes' clock when it shares none), and a watch's run is
+  told the phone's time when the host's differs, so both follow them when
+  they travel (notifier#2083). A new watch or place rule names the toolsets
+  scheduled jobs are allowed (`platform_toolsets.cron`) plus Conduit's, since
+  Hermes 1.x gives a job that names none only its look-up tools; one set up
+  before that and still quiet is fixed by setting it again.
+  With calls off, or Call when I ask off, no watch is
   set up (listing and removing still work), since its call could never ring
   (0.249.0).
 - **A watch's runs:** each run checks and calls `conduit_watch_report` with
@@ -7278,7 +7287,8 @@ start from then on:
 A guest can't change the bot's model or settings, and can't use its slash
 commands. In a guest's chat the bot can't use Conduit's tools that act for you
 (your phone, calls, notifications, rooms); it can still show cards, mark
-the chat done and set that guest's own reminders. When the bot asks before doing
+the chat done, set that guest's own reminders and, if they allow it, read that
+guest's own phone. When the bot asks before doing
 something in a guest's chat, the guest is asked, not you: Allow once, Always
 allow or Deny. Always allow is kept for that guest on that bot only, never
 added to the bot's own list, and you can clear it. You can give a guest a
@@ -7378,11 +7388,26 @@ only the Watch. If you remove only the Watch, the guest can turn it on again
 while their iPhone still has access. Reminders come to the iPhone, never to the
 Watch alone.
 
+A guest can let a bot read their own iPhone or iPad (a Conduit update is
+needed): their calendar, their open reminders in Apple's Reminders app, and
+where they are. All three are off until the guest turns one on, per bot, on
+that device; you can't turn them on, and the bot never gets your phone instead.
+It only reads. When a guest asks the bot something that needs it, only the
+device they wrote on is asked, and it checks the guest's choice again each time.
+Location is asked for each time unless they choose Always allow, and in a chat
+others can see they're asked first. What the bot reads comes to this
+computer and to the AI model the bot uses, and it stays in the chat like
+anything else in it, so you can read it here, in a Private chat too. Conduit
+itself keeps an answer only until the bot takes it (`conduit-guests/phone.db`).
+Stop, a revoke, or taking the bot away ends a request that's still waiting, and
+sharing the bot again starts with everything off.
+
 Revoking a guest ends them on every device at once: a reply they're waiting
 on stops, their reminders go, and nothing they send is answered after. Their Private chats stay
 (still Private) unless you ask for them to go too. Removing one of their
-devices keeps the guest, but stops any reply they're waiting on, on their
-other devices too. Leaving, from the guest's side, is the same as a revoke
+devices keeps the guest and stops the replies that device asked for; one
+they asked for on another device goes on (just after a restart, those can stop
+too). Leaving, from the guest's side, is the same as a revoke
 that keeps their chats.
 
 ```bash
@@ -7463,7 +7488,8 @@ Reminders on the lane: a welcome and a `guest.bots` reply name `reminders` in
 bot's scheduled jobs by name and time. A reminder that comes round goes to each
 of their devices as `guest.reminder`. `guest.send`, `guest.classic`,
 `guest.live.turn` and `guest.reminders` may carry the device's time zone (`zone`), which is what "at five" means. The bot's
-tool is `conduit_reminders`; it works only in a guest's turn.
+tool is `conduit_reminders`; it works only in a guest's turn. So does
+`conduit_guest_phone`, which reads that guest's own phone.
 
 If you rename or delete a bot, open Multiplayer > Guests. Remove the missing
 bot from each affected guest. If it was their only bot, explicitly add a ready

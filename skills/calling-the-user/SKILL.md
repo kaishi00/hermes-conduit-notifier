@@ -52,10 +52,12 @@ watch:
   watch, so setting it again changes it instead of adding another.
 - `how`: how a run checks it on its own: the command, address or page, and
   what counts as happening. If you don't know (which address, which page),
-  ask the user first.
+  ask the user first. For a time, write its date and time zone too ("it's
+  2026-10-11 16:54 Europe/Berlin or later").
 - `for_minutes`: how long it must keep happening before the call (0 calls on
   the first check that sees it).
-- `hours`: when calls are allowed, as HH:MM-HH:MM, if the user limited it.
+- `hours`: when calls are allowed, as HH:MM-HH:MM in the user's own time
+  zone (their phone's, wherever they are), if the user limited it.
 - `unless`: any other limit, in the user's words.
 - `once`: true for something that comes once and then stays true: a time
   ("call me at 12:46"), results being certified, a parcel arriving. The

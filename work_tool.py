@@ -63,6 +63,7 @@ import sys
 import threading
 import time
 import types
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional
 import uuid
@@ -195,6 +196,8 @@ DIGEST_HEARD_ITEMS = 6
 READ_MESSAGES = 12
 READ_MESSAGE_CHARS = 1500
 LOOKALIKE = 0.5
+# Of the pairs of characters two titles without spaces share: every word is several, so chance shares more of them.
+LOOKALIKE_PAIRS = 0.7
 LOOKALIKE_RECENT_S = 600.0
 # Related work (Eric 2026-11-10: "identify work that can potentially belong
 # in a related workstream"): a new task is also held against what each open
@@ -11398,10 +11401,12 @@ def _related(store: work_store.Store, title: str, instructions: str, cwd: str) -
         same_place = bool(here and _flat(here) == _flat(_folder(work)) and not apart)
         need = RELATED_WORDS_HERE if same_place else RELATED_WORDS
         words = ", ".join(sorted(shared, key=lambda word: (-len(word), word))[:4])
-        if len(shared) >= need and len(shared) / max(1, min(len(task), len(theirs))) >= RELATED_SHARE:
+        # Two neighbouring characters are less than a word, and chance shares some between any two long texts.
+        whole = len(shared - _pairs(shared))
+        if whole + (len(shared) - whole) // 2 >= need and len(shared) / max(1, min(len(task), len(theirs))) >= RELATED_SHARE:
             found.append((2, -work.updated_at, work,
                           f"its task shares {words}" + (", in the same folder" if same_place else "")))
-        elif (work.status in _REPORTED and not apart and len(shared) >= FOLLOW_ON_WORDS
+        elif (work.status in _REPORTED and not apart and whole >= FOLLOW_ON_WORDS
               and (ended := _ended_at(store, work)) >= now - FOLLOW_ON_S):
             # Idle, with the job's context: the next step of it goes there.
             verb = "finished" if work.status in ("ready", "done", "failed") else "stopped"
@@ -11415,11 +11420,29 @@ def _related(store: work_store.Store, title: str, instructions: str, cwd: str) -
 _SHORT_WORDS = frozenset("on in to of is it up at be do as or if by an my we so no me us am go".split())
 
 
+# Scripts written without spaces between words: Chinese and Japanese, Thai, Lao, Burmese and Khmer. The Thai to
+# Khmer blocks hold their vowel signs too, which \w leaves out; their digits stay out, so a number is one word.
+_UNSPACED = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff\u0e00-\u0e4f\u0e5a-\u0ecf\u0eda-\u0eff\u1000-\u103f\u104a-\u108f\u109a-\u109f\u1780-\u17df\u17ea-\u17ff"
+_UNSPACED_RUN = re.compile(f"[{_UNSPACED}]+")
+# A letter or a digit of any other script. India's write their vowels as marks (U+0964 and
+# U+0965 are full stops), Hebrew and Arabic may.
+_WORD = re.compile(r"(?:[^\W_]|[\u0300-\u036f\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0900-\u0963\u0966-\u0dff])+(?:\.[0-9]+)*")
+
+
 def _words(value: Any) -> set[str]:
+    """The words two texts are compared by, in any script. Text written without spaces counts by each two
+    neighbouring characters (``_pairs``)."""
+    text = unicodedata.normalize("NFC", str(value or "").lower())
+    runs = _UNSPACED_RUN.findall(text)
+    pairs = {run[at:at + 2] for run in runs for at in range(max(1, len(run) - 1))}
     # A version stays one word ("3.12"), so 3.11 and 3.12 differ.
-    return {word for word in re.findall(r"[a-z0-9]+(?:\.[0-9]+)*", str(value or "").lower())
-            if (len(word) > 2 or word[0].isdigit() or (len(word) == 2 and word not in _SHORT_WORDS))
-            and word not in _COMMON}
+    return pairs | {word for word in _WORD.findall(_UNSPACED_RUN.sub(" ", text))
+                    if (len(word) > 2 or word[0].isdigit() or (len(word) == 2 and word not in _SHORT_WORDS))
+                    and word not in _COMMON}
+
+
+def _pairs(words: set[str]) -> set[str]:
+    return {word for word in words if _UNSPACED_RUN.fullmatch(word)}
 
 
 def _similar(a: set[str], b: set[str]) -> bool:
@@ -11435,7 +11458,8 @@ def _similar(a: set[str], b: set[str]) -> bool:
     shared = len(a & b)
     if len(a) == len(b) == 1:
         return shared == 1  # the same one-word title
-    return shared >= 2 and shared / min(len(a), len(b)) >= LOOKALIKE
+    need = LOOKALIKE_PAIRS if _pairs(a & b) else LOOKALIKE
+    return shared >= 2 and shared / min(len(a), len(b)) >= need
 
 
 def _cut(value: Any, limit: int) -> str:

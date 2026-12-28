@@ -157,6 +157,8 @@ def add(pulse_store: Any, home: Path, *, what: Any, when: Any = None, source: st
         "profile": profile, "chat_id": chat_id, "message_id": int(message_id or 0), "kind": followup.COMMITMENT,
         "text": text, "evidence": said or text, "due": due, "due_at": due_at, "mentioned_at": now,
         "asked": source}, next_check_at=at, now=now)
+    if at - now <= 2 * pulse.TICK_S:
+        pulse.wake()  # due before the loop would look again
     return {"id": item_id, "text": text, "due": due, "due_at": due_at, "at": at,
             "at_local": datetime.fromtimestamp(at, zone).strftime("%A %d %B, %H:%M")}
 

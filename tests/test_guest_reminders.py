@@ -803,3 +803,15 @@ def test_a_reminder_request_is_checked():
     for bad in ({"do": "run"}, {"do": "pause"}, {"do": "delete", "id": "../x"}):
         with pytest.raises(Exception):
             parse(**bad)
+
+
+def test_a_watch_is_never_told_of_a_reminder_its_iphone_is(loop, lane, records, relay, store, clock):
+    guest = add_guest(records, "dev-a")
+    invite, secret = records.invite("Ann", "shared", ("laifu",), guest_id=guest.id, parent="dev-a")
+    records.join(invite.id, secret, records_module.Device("dev-w", "Apple Watch", 0, 0))
+    for device in ("dev-a", "dev-w"):  # both have opened their list
+        assert ask(loop, lane, device, zone=NY)["ok"]
+    keep(store, records.get(guest.id))
+    fire(loop, clock, "2026-12-26T17:00")
+    assert [row["text"] for row in told(lane, "dev-a")] == ["Pick up the kids"]
+    assert told(lane, "dev-w") == []

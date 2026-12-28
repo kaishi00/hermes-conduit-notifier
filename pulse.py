@@ -176,6 +176,10 @@ _SLOT = "_conduit_push_pulse_slot_registry"
 _me = __name__
 _memory_thread: Optional[threading.Thread] = None
 _report_thread: Optional[threading.Thread] = None
+_reminders_thread: Optional[threading.Thread] = None
+# When the next reminder with a time of its own is due, if that's before the
+# next tick would come: the loop wakes then (_pause).
+_next_reminder_at: Optional[float] = None
 # Whether Hermes took the plugin's auxiliary task, so memory calls can name it.
 _memory_task = False
 
@@ -701,8 +705,16 @@ def _run(stopped: threading.Event) -> None:
             tick()
         except Exception:  # noqa: BLE001 — the loop must outlive a bad tick
             logger.warning("conduit_push: Pulse tick failed", exc_info=True)
-        _wake.wait(TICK_S)
+        _wake.wait(_pause(time.time()))
     _leave_slot()
+
+
+def _pause(now: float) -> float:
+    """How long the loop waits for its next tick: TICK_S, or until a
+    reminder due before then."""
+    if _next_reminder_at is None:
+        return TICK_S
+    return min(TICK_S, max(0.1, _next_reminder_at - now))
 
 
 def _hosts_chats() -> bool:
@@ -796,6 +808,8 @@ def tick(now: Optional[float] = None) -> None:
     a probe or the report if one is due. With Pulse off, a turn it sent
     before is still followed to its end, so the Pulse chat's hold
     (_held_home_turn) ends with it, and nothing else runs."""
+    global _next_reminder_at
+    _next_reminder_at = None
     if _ctx is None or not turns_marked or not _hosts_chats():
         _say_no_host()
         return
@@ -889,6 +903,7 @@ def tick(now: Optional[float] = None) -> None:
     # turn is in, or back to waiting; one no moment reached in time goes there too.
     places.settle_picks(pulse_store, home, now)
     places.release_picks(pulse_store, now)
+    _maybe_reminders(pulse_store, home, now)
     _maybe_memory(pulse_store, home, now)
     # One new turn per tick: a probe first, then a follow-up, a held pick, the brief, then the report.
     if not _maybe_probe(pulse_store, home, now) and not _maybe_followup(pulse_store, home, now) \
@@ -1456,6 +1471,58 @@ def _maybe_brief(pulse_store: store.PulseStore, home: Path, now: float) -> bool:
     return True
 
 
+def _maybe_reminders(pulse_store: store.PulseStore, home: Path, now: float) -> None:
+    """Starts the checks of reminders with a time of their own as they come
+    due, on a thread of their own: neither MEMORY_EVERY_S nor a memory run
+    still reading chats makes "remind me in 2 minutes" late (notifier issue
+    2084)."""
+    global _reminders_thread, _next_reminder_at
+    if not pulse_store.get("memory") or not pulse_store.get("followups"):
+        return
+    due, _next_reminder_at = followup.reminders_due(pulse_store, now, 2 * TICK_S)  # the tick itself takes a while
+    if not due or (_reminders_thread is not None and _reminders_thread.is_alive()):
+        return
+    day = datetime.fromtimestamp(now, report_zone(pulse_store, home, now)).strftime("%Y-%m-%d")
+    used, cap = _spent_today(pulse_store, "followup", day)
+    if used >= cap:
+        return  # `pulse status` says so
+    chat, problem = home_chat(pulse_store, home)
+    _log_problem(problem)
+    if chat is None:
+        return
+    _reminders_thread = threading.Thread(target=_reminders_run, args=(home, chat.chat_id, now, due, _stop),
+                                         name="conduit-pulse-reminders", daemon=True)
+    _reminders_thread.start()
+
+
+def _reminders_run(home: Path, home_chat_id: str, now: float, due: Sequence[int], stopped: threading.Event) -> None:
+    """Checks the reminders in ``due`` (_maybe_reminders), on the follow-up budget."""
+    try:
+        now = max(now, time.time())
+        pulse_store = open_store(home)
+        zone = report_zone(pulse_store, home)
+        day = datetime.fromtimestamp(now, zone).strftime("%Y-%m-%d")
+        used, cap = _spent_today(pulse_store, "followup", day)
+        # After days with Hermes off, one a week late isn't reminded of (_memory_run).
+        pulse_store.expire_items(due_before=now - memory.EXPIRE_S, now=now)
+        checked: dict[str, int] = {}
+        try:
+            followup.run(pulse_store, home,
+                         functools.partial(_memory_llm, purpose="pulse follow-up", route=lent_route(home, home_chat_id)),
+                         zone=zone, now=now,
+                         still_leader=lambda: (not stopped.is_set() and _leads(pulse_store)
+                                               and bool(pulse_store.get("followups"))),
+                         budget=cap - used, done=checked, only=due)
+        finally:
+            if checked:
+                wake()  # what they decided to tell goes now, not at the next tick
+            _count_checks(pulse_store, checked)
+            if checked.get("tokens"):
+                pulse_store.add_daily_tokens("followup_today", day, checked["tokens"])
+    except Exception:  # noqa: BLE001 — still due, so the next tick tries again
+        logger.warning("conduit_push: Pulse reminder checks failed", exc_info=True)
+
+
 def _maybe_memory(pulse_store: store.PulseStore, home: Path, now: float) -> None:
     """Starts a memory run on its own thread when one is due and none is
     running. Memory starts from the first time it runs: older chats wait
@@ -1663,12 +1730,14 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
                 followup.schedule(pulse_store, now, zone)
                 followup.check_all_now(pulse_store, now)
                 followup.check_watches_now(pulse_store, now)
+                wake()  # a reminder just scheduled may be due already (_maybe_reminders)
                 try:
                     followup.run(pulse_store, home, functools.partial(ask, purpose="pulse follow-up"), zone=zone, now=now,
                                  still_leader=lambda: (not stopped.is_set() and _leads(pulse_store)
                                                        and bool(pulse_store.get("followups"))),
-                                 budget=follow_cap - follow_used, done=checked)
+                                 budget=follow_cap - follow_used, done=checked, skip=followup.has_its_time)
                 finally:
+                    wake()  # what they decided to tell goes now
                     _count_checks(pulse_store, checked)
             if founds:
                 try:
@@ -1701,12 +1770,16 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
         logger.warning("conduit_push: Pulse memory run failed", exc_info=True)
 
 
+_usage_lock = threading.Lock()
+
+
 def _count_checks(pulse_store: store.PulseStore, checked: dict[str, int]) -> None:
     if checked.get("checks") or checked.get("failed"):
-        usage = pulse_store.get("followup_usage")
-        usage = usage if isinstance(usage, dict) else {}
-        pulse_store.set("followup_usage", {key: int(usage.get(key, 0) or 0) + checked.get(key, 0)
-                                          for key in ("checks", "tokens", "failed")})
+        with _usage_lock:  # the memory run and the reminders' run both count here
+            usage = pulse_store.get("followup_usage")
+            usage = usage if isinstance(usage, dict) else {}
+            pulse_store.set("followup_usage", {key: int(usage.get(key, 0) or 0) + checked.get(key, 0)
+                                              for key in ("checks", "tokens", "failed")})
 
 
 def _spent_today(pulse_store: store.PulseStore, name: str, day: str) -> tuple[int, int]:

@@ -34,9 +34,10 @@ import re
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from zoneinfo import ZoneInfo
 
 from hermes_constants import get_hermes_home
 
@@ -95,7 +96,8 @@ _WATCH_FIELDS: dict[str, Any] = {
     "how": {
         "type": "string",
         "description": ("How a run checks it, on its own: the command, address or page, and what counts as "
-                        "happening (\"ping 192.168.1.10; down when none of 3 pings answer\")."),
+                        "happening (\"ping 192.168.1.10; down when none of 3 pings answer\"). For a time, write its date "
+                        "and time zone too (\"it's 2026-10-11 16:54 Europe/Berlin or later\")."),
     },
     "for_minutes": {
         "type": "integer",
@@ -104,7 +106,7 @@ _WATCH_FIELDS: dict[str, Any] = {
     },
     "hours": {
         "type": "string",
-        "description": ("When calls are allowed, local time, as HH:MM-HH:MM: \"09:00-24:00\" for \"never before "
+        "description": ("When calls are allowed, the user's local time wherever they are, as HH:MM-HH:MM: \"09:00-24:00\" for \"never before "
                         "9 am\", \"08:00-22:00\" for \"not at night\". Leave it out for any time."),
     },
     "unless": {
@@ -268,13 +270,41 @@ def _cronjob(session_id: Any = None, task_id: Any = None) -> Callable[..., str] 
     return cronjob
 
 
+def _phone_zone() -> tzinfo | None:
+    """The time zone the user's phone is in, if Conduit shares one."""
+    try:
+        from . import pulse_report
+        name = pulse_report.phone_zone(Path(get_hermes_home()))
+        return ZoneInfo(name) if name else None
+    except Exception:  # noqa: BLE001 — unknown to this host: its own time instead
+        return None
+
+
 def _now() -> datetime:
-    """The time in Hermes's configured zone, else the host's."""
+    """The time where the user is: their phone's zone (hours are theirs, and
+    they may be travelling, notifier#2083), else Hermes's."""
+    zone = _phone_zone()
+    return datetime.fromtimestamp(_clock(), zone) if zone is not None else _host_now()
+
+
+def _host_now() -> datetime:
+    """The time in Hermes's configured zone, else the host's: the clock its
+    chats and runs go by."""
     try:
         from hermes_time import now
         return now()
     except Exception:  # noqa: BLE001
         return datetime.now().astimezone()
+
+
+def _clock_note() -> str | None:
+    """Both clocks, when the user's phone and Hermes are on different times;
+    else None. A time in a watch is the user's."""
+    host, phone = _host_now(), _now()
+    if host.utcoffset() == phone.utcoffset():
+        return None
+    return (f"The user's phone is in {phone.tzinfo}, where it's now {phone:%A %Y-%m-%d %H:%M}. This host's clock says "
+            f"{host:%A %Y-%m-%d %H:%M}.")
 
 
 def _clock() -> float:
@@ -391,7 +421,7 @@ def _set(cronjob: Callable[..., str], raw: Any) -> dict[str, Any]:
         return {"ok": False, "error": "invalid", "note": problem}
     lead = {"created": "The watch is set up.", "changed": "The watch is changed.",
             "unchanged": "The watch was already like this."}[result["result"]]
-    return {"ok": True, **result, "note": _tell(lead)}
+    return {"ok": True, **result, "note": _tell(lead + _time_check())}
 
 
 def _sync(cronjob: Callable[..., str], raw: Any) -> dict[str, Any]:
@@ -438,7 +468,7 @@ def _sync(cronjob: Callable[..., str], raw: Any) -> dict[str, Any]:
     if left:
         note += (" The note no longer mentions the watches in not_in_note; they may have been set up in a chat. "
                  "Name them and ask whether to stop them. Remove one only after a yes.")
-    return {"ok": True, **done, "not_in_note": left, "note": _tell(note)}
+    return {"ok": True, **done, "not_in_note": left, "note": _tell(note + _time_check())}
 
 
 def _remove(cronjob: Callable[..., str], raw_id: Any) -> dict[str, Any]:
@@ -643,6 +673,12 @@ def _indented(text: str) -> str:
     return "\n      ".join(text.splitlines())
 
 
+def _time_check() -> str:
+    clocks = _clock_note()
+    return (f" {clocks} If a watch waits for a time, its how has to give the date and time on the user's phone, with "
+            "that time zone: if it was worked out from this host's clock, set it again first." if clocks else "")
+
+
 def _tell(lead: str) -> str:
     """What the model tells the user after a change, with the setting that
     has to be on for any of it to ring."""
@@ -652,30 +688,80 @@ def _tell(lead: str) -> str:
             "spoken). They can ask you to change or stop a watch any time.")
 
 
+_NO_MCP = "no_mcp"
+
+
+def _pins_unnamed() -> bool:
+    """Whether this Hermes gives a chat's job that names no toolsets only its
+    look-up ones (cronjob_consent.pin_notify_only, Hermes 1.x). An older one
+    gives it cron's, and follows later changes to them."""
+    try:
+        from tools import cronjob_consent
+    except Exception:  # noqa: BLE001
+        return False
+    return hasattr(cronjob_consent, "pin_notify_only")
+
+
+def _defaulted(job: dict[str, Any]) -> bool:
+    """Whether the job's toolsets are the ones Hermes gave it, not a choice
+    (cron.jobs_normalize.TOOLSETS_DEFAULTED; the job list doesn't say)."""
+    try:
+        from cron.jobs import get_job
+        return (get_job(str(job.get("job_id"))) or {}).get("enabled_toolsets_defaulted") is True
+    except Exception:  # noqa: BLE001 — can't tell: kept as a choice
+        return False
+
+
 def _toolsets_with_conduit(job: dict[str, Any] | None) -> list[str] | None:
-    """The toolsets a watch's job needs so its runs get this plugin's, or
-    None when they already do (or it can't be told)."""
-    own = (job or {}).get("enabled_toolsets")
+    """The toolsets a job needs so its runs get this plugin's, or None when
+    they already do (or it can't be told).
+
+    On Hermes 1.x a new job (``None``) always names them: one that names none
+    gets only look-up toolsets there, so its runs had neither the report nor
+    a terminal to check with, and never called (notifier#2083)."""
+    if job is None and _pins_unnamed():
+        cron = _cron_toolsets()
+        return None if cron is None else _plus_conduit(cron)
+    job = job or {}
+    own = job.get("enabled_toolsets")
     if isinstance(own, list):
-        return None if TOOLSET in own else [*own, TOOLSET]
+        if TOOLSET in own:
+            return None
+        if _defaulted(job):
+            # Hermes's own default, not a choice of the user's: as a new job.
+            return _plus_conduit(_cron_toolsets() or own)
+        return [*own, TOOLSET]
     cron = _cron_toolsets()
-    return None if cron is None else [*cron, TOOLSET]
+    return None if cron is None or TOOLSET in cron else _plus_conduit(cron)
+
+
+def _plus_conduit(toolsets: list[str]) -> list[str]:
+    return toolsets if TOOLSET in toolsets else [*toolsets, TOOLSET]
 
 
 def _cron_toolsets() -> list[str] | None:
-    """The toolsets a job without its own list runs with (the cron
-    platform's), when they leave this plugin's out; else None. Uses Hermes's
-    own helpers (hermes_cli.tools_config, as of hermes-agent c5733167): if
-    they change, this answers None and jobs keep cron's toolsets."""
+    """The toolsets the user lets scheduled jobs use (the cron platform's),
+    as a job's own list. Uses Hermes's own helpers (hermes_cli.tools_config,
+    as of hermes-agent c5733167): if they change, this answers None and jobs
+    keep what Hermes gives them."""
     try:
         from hermes_cli.config import load_config
         from hermes_cli.tools_config import _get_platform_tools, _get_plugin_toolset_keys
         if TOOLSET not in _get_plugin_toolset_keys():
             return None  # Hermes hasn't seen this plugin's toolset: it can't say
-        tools = _get_platform_tools(load_config(), "cron")
+        config = load_config()
+        tools = sorted(_get_platform_tools(config, "cron"))
+        chosen = (config.get("platform_toolsets") or {}).get("cron")
+        servers = config.get("mcp_servers") or {}
     except Exception:  # noqa: BLE001
         return None
-    return None if TOOLSET in tools else sorted(tools)
+    # A job's own list gets every MCP server unless it says no_mcp or names
+    # one, a turned-off one included: say here what the cron platform says.
+    if isinstance(chosen, list):
+        if (not chosen or _NO_MCP in chosen) and _NO_MCP not in tools:
+            tools.append(_NO_MCP)
+        tools += [name for name in map(str, chosen) if name not in tools and name.removeprefix("mcp-") in servers]
+    return tools
 
 
 def _summary(job_id: str, config: dict[str, Any], state: Any = None) -> dict[str, Any]:
@@ -944,14 +1030,27 @@ RUN_NOTE = (f"Report before you reply. If {REPORT_TOOL} isn't among your tools, 
 
 
 def run_note(session_id: Any, task_id: Any = None) -> str | None:
-    """For a run of a watch whose job still carries an older prompt (set up
-    before PROMPT_VERSION): puts the current prompt on the job for its next
-    runs, and returns what this run, started on the old one, needs to know.
-    None for every other turn."""
+    """What a run of a watch needs to know beyond its prompt: the time where
+    the user is, when Hermes's clock says another (notifier#2083), and how to
+    report, when its job still carries an older prompt. None for every other
+    turn."""
     job_id = _cron_job_of(session_id, task_id)
     if job_id is None:
         return None
     store = _store()
+    if job_id not in store.configs():
+        return None
+    clocks = _clock_note()
+    if clocks:
+        clocks += (" A time in this watch that names a time zone is in that zone; one that names none is the time on "
+                   "the user's phone.")
+    return "\n\n".join(note for note in (_refreshed_prompt(store, job_id), clocks) if note) or None
+
+
+def _refreshed_prompt(store: "WatchStore", job_id: str) -> str | None:
+    """For a watch set up before PROMPT_VERSION: puts the current prompt on
+    the job for its next runs, and returns what this run, started on the old
+    one, needs to know. Else None."""
     if job_id not in store.stale_prompts():
         return None
     cronjob = _cronjob()

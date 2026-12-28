@@ -351,11 +351,13 @@ def test_a_watch_that_drops_and_comes_back_finds_the_same_call(way):
 
 def test_a_watch_that_stays_away_ends_the_call(way, monkeypatch):
     monkeypatch.setattr(watch, "AWAY_S", 0.2)
-    _, _, socket = talking(way)
+    carrier, _, socket = talking(way)
     time.sleep(0.4)
     assert not way.lost.is_set(), "it's there"
     socket.put(bytes([0, audio.WATCH_AUDIO_NOTICE_GONE]))
-    assert way.lost.wait(5) and Helper.made[0].closed
+    assert way.lost.wait(5)
+    # Said first, so what's billed ends at once. The sound's own closing comes after, and is waited for here.
+    assert carrier._done.wait(5) and Helper.made[0].closed
 
 
 def test_the_helper_stopping_ends_the_call(way):
