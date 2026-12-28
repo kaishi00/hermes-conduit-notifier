@@ -19,8 +19,10 @@ turns = sys.modules["conduit_push.guest_turns"]
 
 
 @pytest.fixture(autouse=True)
-def no_hermes(monkeypatch):
-    monkeypatch.setattr(files, "_validator", lambda: None)
+def no_hermes(monkeypatch, root):
+    # No Hermes here: a stand-in that would send what's in the Hermes root.
+    kept = os.path.realpath(root) + os.sep
+    monkeypatch.setattr(files, "_validator", lambda: lambda path: path if path.startswith(kept) else None)
 
 
 @pytest.fixture
@@ -94,7 +96,7 @@ def test_a_reply_with_a_media_tag_pages_with_an_offer(loop, lane, api, records, 
 def test_a_reply_naming_a_file_it_may_not_have_shows_no_offer(loop, lane, api, records, root):
     guest = add_guest(records, "dev-a")
     chat = _guest_chat(loop, guest)
-    outside = root.parent / "outside.txt"  # no profile's cache, and no Hermes here to vouch for it
+    outside = root.parent / "outside.txt"  # Hermes wouldn't send it
     outside.write_text("private")
     api.messages[chat] = [{"id": 2, "role": "assistant", "content": f"See MEDIA:{outside}", "timestamp": 2}]
     message = _page(loop, lane, chat)["data"]["messages"][-1]

@@ -234,7 +234,9 @@ notes:
   guest lane media paths: >-
     guest_files asks gateway.platforms.base.validate_media_delivery_path whether a file a guest is shown (a
     reply's MEDIA: path) is one Hermes would deliver as media; only then does the guest lane offer it for
-    fetching. Without it, only a profile's cache folder and guest uploads are offered.
+    fetching, and it asks again at each fetch. Without it, only guest uploads and bots' pictures are offered. In
+    Hermes' storage the file must also be in one of the bot's media folders: guest_files.MEDIA_FOLDERS, the same
+    names as that module's _MEDIA_DELIVERY_CACHE_SUBDIRS (upstream/test_guest_files_upstream.py compares them).
   guest lane voice words: >-
     guest_voice transcribes a guest's voice message the guest's device sent no words for, with
     speech.transcription.transcriber.transcribe_audio (an older Hermes: tools.transcription_tools); a result
@@ -383,8 +385,10 @@ notes:
     Bot Chat is on another (feature map: "Bot workstreams"). upstream/test_bot_work.py checks it against a
     real authority.
   words a running turn refused: >-
-    gateway_chats.refusal_kept_nothing reads which agent refused a session.redirect or session.steer (the
-    session authority's adopted[session_id], else the runner's resident agent) and its api_mode. Hermes' own
+    gateway_chats._loop_target follows AuthorityConnection.serving_connection for session.redirect and
+    session.steer. It checks the same authority, epoch, session, generation (executing, or returned and
+    still adopted) and agent (adopted, else _runs_own_agent and agent as in steer_agent) and its api_mode
+    across dispatch. Hermes' own
     loop (agent.interrupt_control's redirect) refuses before it keeps anything, so work_broker and watch_jobs
     send the words again; a codex_app_server turn may have taken them. A rename makes a voice message sent as
     a reply ends come back as maybe sent (notifier issue 2112). upstream/test_redirect_refusal.py runs both.

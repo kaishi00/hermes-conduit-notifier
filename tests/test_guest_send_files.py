@@ -224,7 +224,8 @@ def test_a_file_window_is_sent_off_the_reading_thread(loop, lane, api, records, 
     import time
     guest = add_guest(records, "dev-a")
     loop.ledger.add_chat(ledger_module.Chat("c_file", "laifu", guest.id, "private", 1))
-    path = loop.root / "profiles" / "laifu" / "cache" / "report.pdf"
+    monkeypatch.setattr(files, "_validator", lambda: lambda path: path)  # no Hermes here: one that would send it
+    path = loop.root / "profiles" / "laifu" / "cache" / "documents" / "report.pdf"
     path.parent.mkdir(parents=True)
     path.write_bytes(b"%PDF" + os.urandom(protocol.CHUNK_BYTES * 2))
     entry = loop.files.offer(guest, str(path), chat=loop.ledger.chat("c_file"), chat_id="c_file", bot="laifu")

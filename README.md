@@ -7446,6 +7446,11 @@ pictures and files its reply names, its cards, and each bot's own picture. A
 guest can fetch only a file shown to them in a chat they can see: never one in
 the guest records (`conduit-guests/`), never one Hermes wouldn't send as an
 attachment, and another guest's upload only in a Shared chat it was sent in.
+From your Hermes folder they get only the media of the bot in that chat: its
+`cache` folder's `images`, `audio`, `videos`, `documents`, `screenshots` and
+`generated`. Each fetch checks this again, also for a file shown earlier. If
+Hermes' own attachment check can't be asked, guests get only their uploads and
+the bots' pictures.
 
 A guest's phone can get notifications of their own (with the
 Conduit update): a reply, a reply that failed, or a question for them. Their
