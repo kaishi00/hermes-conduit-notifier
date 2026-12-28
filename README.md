@@ -2233,7 +2233,9 @@ and every bot's own setting too:
   both name (not when the two are known to be in different repositories or
   folders), tasks that share most of their words (work that is running or
   settled in the last six hours), or three shared words with work that
-  finished in the last two hours (the next step of its job). A match is
+  finished in the last two hours (the next step of its job). Words count in any
+  script; Chinese, Japanese and others written without spaces go by each two
+  neighbouring characters. A match is
   refused with the workstreams and why (`similar_work`), so the Bot Chat
   sends the work there with `work_send`; `new: true` starts it anyway. Two
   starts at the same moment are held against each other too, so one task
@@ -7381,8 +7383,9 @@ Watch alone.
 Revoking a guest ends them on every device at once: a reply they're waiting
 on stops, their reminders go, and nothing they send is answered after. Their Private chats stay
 (still Private) unless you ask for them to go too. Removing one of their
-devices keeps the guest, but stops any reply they're waiting on, on their
-other devices too. Leaving, from the guest's side, is the same as a revoke
+devices keeps the guest and stops the replies that device asked for; one
+they asked for on another device goes on (just after a restart, those can stop
+too). Leaving, from the guest's side, is the same as a revoke
 that keeps their chats.
 
 ```bash

@@ -125,3 +125,29 @@ def test_a_start_that_never_got_a_chat_leaves_the_task_free_to_start_again(on, h
     work.flush_wakes()  # the Bot Chat hears of the first one, in a turn that isn't a start
     briefs = [params for _, params, _ in hermes.named("prompt.submit") if params.get("display_kind") != "hidden"]
     assert on.capacity()["held"] == 1 and len(briefs) == len(hermes.named("session.create")) == 1
+
+
+@pytest.mark.parametrize("title, instructions, other, elsewhere", [
+    ("修复登录崩溃", "找出输入密码后页面崩溃的原因", "整理季度账单", "把每月的发票移到新的表格里"),
+    ("ログイン画面を修正", "パスワード入力後に落ちる原因を調べる", "請求書の書き出し", "毎月の請求を新しい表に移す"),
+    ("Починить вход", "Выясни, почему страница падает после пароля", "Выгрузка счетов", "Перенеси счета в новую таблицу"),
+    ("แก้หน้าเข้าสู่ระบบ", "หาสาเหตุที่หน้าเว็บล่มหลังใส่รหัสผ่าน", "ส่งออกใบแจ้งหนี้", "ย้ายใบแจ้งหนี้รายเดือนไปตารางใหม่"),
+    ("लॉगिन क्रैश ठीक करो", "पासवर्ड के बाद पेज क्यों बंद होता है", "बिल निर्यात", "मासिक चालान नई शीट में डालो"),
+])
+def test_a_task_in_any_script_is_known_again(on, hermes, title, instructions, other, elsewhere):
+    task = {"title": title, "instructions": instructions}
+    assert call("work_start", task)["ok"]
+    again = call("work_start", task)
+    assert again["error"] == "similar_work" and again["similar"][0]["ref"] == "W1"
+    assert call("work_start", {"title": other, "instructions": elsewhere})["ok"]
+
+
+def test_titles_without_spaces_that_share_only_the_kind_of_job_are_two_tasks():
+    def alike(a, b):
+        return work._similar(work._words(a), work._words(b))
+
+    assert alike("修复登录页面崩溃", "修复登录页面的崩溃")
+    assert not alike("修复登录页面崩溃", "修复支付页面崩溃")
+    assert not alike("修复端口 8080 崩溃", "修复端口 9090 崩溃")
+    # A long brief shares a few neighbouring characters with any other: no reason to call one the next step of the other.
+    assert work._words("Fix the login page in v3.12") == {"fix", "login", "page", "v3.12"}
