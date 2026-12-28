@@ -38,6 +38,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,6 +49,10 @@ from . import hidden_silence
 logger = logging.getLogger(__name__)
 
 RPC_TIMEOUT_S = 30.0
+# A redirect Hermes' agent refused between two requests goes again after this
+# long: a tool or the next request takes it, or the turn has ended by then.
+REDIRECT_RETRY_S = 0.3
+REDIRECT_ATTEMPTS = 3
 CALL_TIMEOUT_S = 45.0
 # Hermes answers a submit another surface refused with this code, and says
 # why in data.reason: SESSION_NOT_OWNED (another window holds the chat),
@@ -635,7 +640,7 @@ class Broker:
                 answer = call("session.steer", {"session_id": runtime_id, "text": text})
                 if str(answer.get("status") or "").lower() != "rejected":
                     return "steered", tip
-                self._check_undelivered(answer)
+                self._check_undelivered(answer, runtime_id)
             except BrokerError as error:
                 if not error.unsupported:
                     raise
@@ -643,10 +648,14 @@ class Broker:
             return own_turn()
         if running:
             try:
-                answer = call("session.redirect", {"session_id": runtime_id, "text": text})
-                status = str(answer.get("status") or "")
-                if status == "rejected":
-                    self._check_undelivered(answer)
+                for attempt in range(REDIRECT_ATTEMPTS):
+                    if attempt:
+                        time.sleep(REDIRECT_RETRY_S)
+                    answer = call("session.redirect", {"session_id": runtime_id, "text": text})
+                    status = str(answer.get("status") or "")
+                    # Only a live agent's refusal is worth another try.
+                    if status != "rejected" or not self._check_undelivered(answer, runtime_id):
+                        break
             except BrokerError as error:
                 if not error.unsupported:
                     raise
@@ -655,16 +664,22 @@ class Broker:
                 return status, tip
         return own_turn()
 
-    @staticmethod
-    def _check_undelivered(answer: dict) -> None:
+    def _check_undelivered(self, answer: dict, runtime_id: str) -> bool:
         """Raises unless a rejected steer or redirect is known not to have
-        reached the turn. The authority can refuse one after delivering it,
-        and only its ``delivered: false`` rules that out; the TUI gateway's
-        refusal, which carries none of the authority's fields, never did
-        (as watch_jobs reads them)."""
-        if answer.get("delivered") is not False and (
+        reached the turn. The authority can refuse one after delivering it:
+        its ``delivered: false`` rules that out, and so does the agent that
+        refused when it's Hermes' own loop (gateway_chats.refusal_kept_nothing,
+        notifier issue 2112). The TUI gateway's refusal, which carries none of
+        the authority's fields, never did (as watch_jobs reads them). Answers
+        whether a live agent refused it, so the turn may take it in a moment."""
+        if answer.get("delivered") is False or not (
                 "execution_generation" in answer or "authority_epoch" in answer or answer.get("delivered") is True):
-            raise BrokerError("Hermes couldn't say whether the running turn took the words", reason=OWNER_UNCONFIRMED)
+            return False
+        if answer.get("delivered") is not True and on_authority(self.api):
+            from . import gateway_chats
+            if gateway_chats.refusal_kept_nothing(runtime_id):
+                return True
+        raise BrokerError("Hermes couldn't say whether the running turn took the words", reason=OWNER_UNCONFIRMED)
 
     def end_bypass(self, session_id: str) -> None:
         """Turns a session's own approval bypass off between turns (the

@@ -190,6 +190,29 @@ def authority_agent(session_id: Any) -> Optional[tuple]:
     return (authority, agent) if agent is not None else None
 
 
+def refusal_kept_nothing(session_id: Any) -> bool:
+    """Whether a steer or redirect the chat's live agent refused is known to
+    have left nothing behind, so the words can go again. Hermes answers one
+    without ``delivered: false``, since a Codex app-server turn can take words
+    its answer was too late to confirm. Hermes' own loop refuses before it
+    keeps anything: between two requests, or as the reply ends (notifier issue
+    2112). False when the agent can't be read."""
+    try:
+        found = authority_session(session_id)
+        if found is None:
+            return False
+        # The agent the running turn took on, else the one the chat has loaded.
+        agent = (getattr(found[1], "adopted", None) or {}).get(session_id, (None, None))[1]
+        if agent is None:
+            loaded = authority_agent(session_id)
+            agent = loaded[1] if loaded is not None else None
+    except Exception:  # noqa: BLE001 — unread: the words may be there
+        logger.warning("Conduit: couldn't read which agent refused a chat's words", exc_info=True)
+        return False
+    mode = getattr(agent, "api_mode", None)
+    return isinstance(mode, str) and bool(mode) and mode != "codex_app_server"
+
+
 def chat_model(session_id: Any) -> Optional[dict]:
     """The model the chat's next turn runs on, where a session authority in
     this process hosts it: {"model", "provider", "base_url", "api_mode"

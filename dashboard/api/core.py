@@ -899,6 +899,10 @@ def _authority_agent(session_id: Any) -> Optional[tuple]:
     return _gateway_chats().authority_agent(session_id) if _gateway_runner() is not None else None
 
 
+def _refusal_kept_nothing(session_id: Any) -> bool:
+    return _gateway_runner() is not None and _gateway_chats().refusal_kept_nothing(session_id)
+
+
 def _authority_scope(authority: Any) -> Any:
     return _gateway_chats().authority_scope(authority)
 
