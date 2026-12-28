@@ -974,6 +974,25 @@ def test_words_refused_as_the_reply_ends_start_the_next_turn(tmp_path, monkeypat
     assert api.requests[-1]["params"]["submission_id"] == "m1" and receipt["admission_id"] == "a1"
 
 
+@pytest.mark.parametrize("api_mode", ["chat_completions", "codex_app_server"])
+def test_words_refused_after_the_agent_returned_but_before_the_turn_settled(tmp_path, monkeypatch, api_mode):
+    """Hermes takes a turn off ``executing`` when its agent returns, and saves the reply after that. An older one
+    (v1.0.8) still hands a redirect to the adopted agent then, and its refusal says nothing about delivery."""
+    from conduit_push import work_broker
+
+    _refusing_agent(monkeypatch, api_mode)
+    gateway_chats.runner().session_authority.executing.clear()
+    broker, api = _redirects(tmp_path, monkeypatch, _LIVE_REFUSAL, "ended")
+    if api_mode == "codex_app_server":
+        with pytest.raises(work_broker.BrokerError) as raised:
+            broker.send("w1", "the words")
+        assert raised.value.uncertain and _sent(api) == [("session.redirect", "the words")]
+    else:
+        assert broker.send("w1", "the words") == ("queued", "w1")
+        assert _sent(api)[-1] == ("prompt.submit", "the words")
+        assert [method for method, _ in _sent(api)].count("prompt.submit") == 1
+
+
 def test_words_refused_between_two_requests_still_reach_the_running_turn(tmp_path, monkeypatch):
     _refusing_agent(monkeypatch, "anthropic_messages")
     broker, api = _redirects(tmp_path, monkeypatch, _LIVE_REFUSAL, {"status": "redirected"})
@@ -1038,6 +1057,7 @@ def test_only_the_profile_that_refused_the_words_matters(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("change", [
     "unknown profile", "no agent", "only cached", "retired", "new authority", "new session", "new agent",
     "new generation", "new epoch", "wrong adoption", "wrong epoch", "wrong generation", "no epoch", "no fences",
+    "returned, not adopted", "returned, wrong adoption",
 ])
 def test_a_refusal_needs_the_same_proven_turn_across_dispatch(tmp_path, monkeypatch, change):
     from conduit_push import work_broker
@@ -1048,7 +1068,11 @@ def test_a_refusal_needs_the_same_proven_turn_across_dispatch(tmp_path, monkeypa
         target.profile_id = None
     if change == "only cached":
         target._runs_own_agent = lambda ref: False
-    if change == "wrong adoption":
+    if change.startswith("returned"):
+        target.executing.clear()
+    if change == "returned, not adopted":
+        target.adopted.clear()  # its running slot may already be the next turn's
+    if change in ("wrong adoption", "returned, wrong adoption"):
         target.adopted["w1"] = (3, target.adopted["w1"][1])
 
     def answer(frame):

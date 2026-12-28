@@ -20,6 +20,7 @@ import asyncio, importlib.util, json, sys, threading, types
 from agent.interrupt_control import InterruptControlMixin
 from gateway.session_busy_controls import correct
 from gateway.session_contract import SessionRef
+from gateway.session_controls import AuthorityConnection
 
 spec = importlib.util.spec_from_file_location("gateway_chats", sys.argv[1])
 chats = importlib.util.module_from_spec(spec)
@@ -50,7 +51,7 @@ def refused(api_mode):
     async def dispatch(request):
         return {"result": await correct(connection, SessionRef("/home", "s"), request["params"], verb="redirect")}
     connection.dispatch = dispatch
-    connection.serving_connection = lambda params: connection
+    connection.serving_connection = types.MethodType(AuthorityConnection.serving_connection, connection)
     link = chats._AuthorityLink(None, None)
     link.connection = connection
     params = {"session_id": "s", "text": "words", "execution_generation": 4}

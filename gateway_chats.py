@@ -219,7 +219,10 @@ def _loop_target(connection: Any, params: dict) -> Optional[_LoopTarget]:
     """The exact running agent this control addresses, if it uses Hermes' own loop.
     Session ids, epochs and generation numbers can all coincide across profiles.
     Follow dispatch's profile selection and steer_agent's running slot, never a
-    process-wide search or a cached agent on its own."""
+    process-wide search or a cached agent on its own. A turn whose agent has
+    returned leaves ``executing`` before Hermes settles it. Until then a control
+    still reaches the agent it adopted, and an older Hermes answers without
+    ``delivered: false``: the end of a reply notifier issue 2112 is about."""
     try:
         sid, generation = params["session_id"], params["execution_generation"]
         authority = connection.serving_connection(params).authority
@@ -227,13 +230,15 @@ def _loop_target(connection: Any, params: dict) -> Optional[_LoopTarget]:
         running = authority.executing.get(sid)
         if (not isinstance(profile, str) or not profile or getattr(authority, "retired", False)
                 or type(epoch) is not int or type(generation) is not int
-                or type(running) is not int or running != generation):
+                or (running is not None and (type(running) is not int or running != generation))):
             return None
         live = authority.sessions[sid]
         if sid in authority.adopted:
             adopted, agent = authority.adopted[sid]
             if type(adopted) is not int or adopted != generation:
                 return None
+        elif running is None:
+            return None
         else:
             ref = SimpleNamespace(session_id=sid, profile_id=profile)
             with authority_scope(authority):
