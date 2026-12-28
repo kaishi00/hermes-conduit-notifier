@@ -36,6 +36,24 @@ def pending(store,w):
         return bool(a and a['state']=='blocked' and rt.current(con,a) and a['turn']==w.turn_at)
 
 
+def report_key(w):
+    """Identify a saved report without matching words supplied by the worker. Pinning can change updated_at, and
+    condensing its chat session_id."""
+    return 'report-'+rt.token(w.ref,w.created_at,w.reopened_at,w.coordinator,w.turn_at,w.last_result)+'-'
+
+
+def delivery_unconfirmed(store,w):
+    # A busy Bot Chat leaves the line pending. A terminal 'refused' can also mean a submit timed out, and one
+    # Hermes was stopped too long to send 'expired': say only that delivery wasn't confirmed. Never replay on
+    # the strength of this presentation hint.
+    rows=store._read("SELECT outcome,created_at FROM outbox WHERE id GLOB ? AND ref=? AND kind='line' AND target=? LIMIT 2",
+                     (report_key(w)+'*',w.ref,w.coordinator))
+    if len(rows)!=1 or rows[0]['outcome'] not in ('refused','expired'):return False
+    # Its wait ran out since, and the bot was told so, or is about to be: it does have something to check.
+    return not store._read("SELECT 1 FROM outbox WHERE ref=? AND kind='line' AND target=? AND created_at>? "
+                           "AND outcome NOT IN ('refused','expired') LIMIT 1",(w.ref,w.coordinator,rows[0]['created_at']))
+
+
 def close(store,w):
     """An explicit administrative close fences a blocked assignment; it isn't a successful result."""
     with store._db() as con:

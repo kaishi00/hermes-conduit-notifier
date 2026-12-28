@@ -153,3 +153,63 @@ def test_titles_without_spaces_that_share_only_the_kind_of_job_are_two_tasks():
     assert work._words("كَتَبَ الرسالة") == {"كَتَبَ", "الرسالة"}
     # A long brief shares a few neighbouring characters with any other: no reason to call one the next step of the other.
     assert work._words("Fix the login page in v3.12") == {"fix", "login", "page", "v3.12"}
+
+
+def test_a_refused_start_without_a_chat_does_not_block_a_retry(on, hermes, monkeypatch):
+    hermes.refuse["session.create"] = {"code": -32000, "message": "busy"}
+    assert call("work_start", LOGIN)["error"] == "hermes"
+    failed = on.get("W1")
+    assert failed.status == "failed" and not failed.session_id
+    assert call("work_send", {"ref": "W1", "text": "Try again."})["error"] == "not_now"
+    assert not hermes.named("prompt.submit")
+
+    hermes.refuse.clear()
+    out = together(monkeypatch, LOGIN, LOGIN)
+    assert [reply["ref"] for reply in out if reply["ok"]] == ["W2"], out
+    refused, = [reply for reply in out if not reply["ok"]]
+    assert refused["error"] == "similar_work" and [row["ref"] for row in refused["similar"]] == ["W2"]
+    assert on.get("W1") == failed
+    assert len(hermes.named("session.create")) == 2 and len(hermes.named("prompt.submit")) == 1
+
+
+def test_a_refused_brief_still_offers_the_chat_it_got(on, hermes):
+    hermes.refuse["prompt.submit"] = {"code": -32000, "message": "busy"}
+    assert call("work_start", LOGIN)["error"] == "hermes"
+    failed = on.get("W1")
+    assert failed.status == "failed" and failed.session_id
+    hermes.refuse.clear()
+    refused = call("work_start", LOGIN)
+    assert refused["error"] == "similar_work" and refused["similar"][0]["ref"] == "W1"
+    assert len(hermes.named("session.create")) == 1
+
+
+def test_a_refusal_does_not_enable_an_automatic_retry(on, hermes, monkeypatch):
+    hermes.refuse["session.create"] = {"code": -32000, "message": "busy"}
+    assert call("work_start", LOGIN)["error"] == "hermes"
+    hermes.refuse.clear()
+    monkeypatch.setitem(work._asks, (base.BOT_CHAT, "turn"), LOGIN["instructions"])
+    monkeypatch.setattr(work, "_model_title", lambda *_: LOGIN["title"])
+    assert "W1" in work._hand_off(base.BOT_CHAT, "turn", "terminal")
+    assert len(hermes.named("session.create")) == 1 and not hermes.named("prompt.submit")
+
+
+def test_a_start_refused_for_its_worktree_can_be_made_without_one(on, hermes, tmp_path):
+    """What the refusal itself says to do next."""
+    refused = call("work_start", {**LOGIN, "cwd": str(tmp_path), "worktree": True})
+    assert refused["error"] == "worktree" and "Start it without worktree" in refused["note"]
+    assert not hermes.calls and not on.get("W1").session_id
+    assert call("work_start", {**LOGIN, "cwd": str(tmp_path)})["ref"] == "W2"
+    assert on.get("W1").status == "failed" and len(hermes.named("prompt.submit")) == 1
+
+
+def test_a_request_whose_first_start_was_refused_is_worked_on_and_answered_once(bots, hermes, monkeypatch):
+    nahida = asked(bots, hermes, "Fix the login crash.")
+    as_bot(monkeypatch, bots, "nahida")
+    hermes.refuse["session.create"] = {"code": -32000, "message": "busy"}
+    assert call("work_start", {**LOGIN, "ask": "A1"}, session_id=NAHIDA_CHAT)["error"] == "hermes"
+    hermes.refuse.clear()
+    assert call("work_start", {**LOGIN, "ask": "A1"}, session_id=NAHIDA_CHAT)["ref"] == "W2"
+    assert {row.ref: (row.status, row.requested_by["ask"]) for row in workstreams(nahida)} == {
+        "W1": ("failed", "A1"), "W2": ("running", "A1")}
+    assert call("work_reply", {"ref": "A1", "text": "Fixed."}, session_id=NAHIDA_CHAT)["ok"]
+    assert call("work_reply", {"ref": "A1", "text": "Fixed."}, session_id=NAHIDA_CHAT)["error"] == "answered"
