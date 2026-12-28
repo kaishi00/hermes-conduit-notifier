@@ -1770,6 +1770,7 @@ routes:
   - GET /plugin-catalog
   - GET /predict
   - POST /predict
+  - POST /present/answer
   - POST /present/exchange
   - GET /profiles/avatars
   - GET /profiles/plugin

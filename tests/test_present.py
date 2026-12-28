@@ -622,3 +622,110 @@ def test_the_wake_shows_the_cleaned_first_line(tool_home, pushes):
 def test_ids_with_a_trailing_newline_are_refused(pattern):
     assert getattr(store_module, pattern).match("a" * 8)
     assert getattr(store_module, pattern).match("a" * 8 + "\n") is None
+
+
+# --- Answered from its notification (hermes-conduit issue 5409) -------------------
+
+
+def _answer(store, prompt_id, outcome="confirmed", installation=PHONE):
+    return store.answer_pushed({"installation_id": installation, "id": prompt_id, "outcome": outcome})
+
+
+def test_a_prompt_is_answered_once_from_its_notification(store):
+    _exchange(store)
+    prompt = _confirm(store)
+    assert store.pushed(prompt["id"]) == {
+        "title": "Send to Mei?", "preview": "**To:** Mei\nRunning 10 minutes late, sorry!"}
+    assert _answer(store, prompt["id"]) == "answered"
+    assert store.get(prompt["id"])["status"] == "confirmed"
+    assert store.pushed(prompt["id"]) is None and _exchange(store) == {"prompts": []}
+    # Its reply was lost and it's sent again; a changed mind or another device is too late.
+    assert _answer(store, prompt["id"]) == "answered"
+    assert _answer(store, prompt["id"], "declined") == "not_waiting"
+    assert _answer(store, prompt["id"], installation=IPAD) == "not_waiting"
+    # The agent hears it as it hears a tap on the panel.
+    assert [item["status"] for item in store.unreported_outcomes()] == ["confirmed"]
+
+
+def test_a_finished_or_unknown_prompt_takes_no_answer_from_its_notification(store, clock):
+    _exchange(store)
+    cancelled, expired = _confirm(store), _confirm(store, ttl_minutes=1)
+    store.cancel(cancelled["id"])
+    clock.now += 61
+    for prompt_id in (cancelled["id"], expired["id"], "unknown-prompt"):
+        assert _answer(store, prompt_id) == "not_waiting"
+    assert store.get(expired["id"])["status"] == "expired"
+
+
+def test_a_prompt_with_more_than_yes_and_no_is_answered_on_its_panel(store):
+    store.exchange({"installation_id": PHONE, "features": ["maps-navigate", "room-asks", "pc-asks"]})
+    go = _confirm(store, maps={"to": "Pike Place", "mode": "walking"})
+    room, _ = store.ask_room("Share my address?", "1 Main St", room_id="room-1", room_name="Trip", session_id="s1")
+    computer = store.ask_pc("Control Asuka?", "This chat", pc={"computer": "pc-1", "request": "r-1"})
+    for prompt in (go, room, computer):
+        assert store.pushed(prompt["id"]) is None
+        assert _answer(store, prompt["id"]) == "not_waiting"
+        assert store.get(prompt["id"])["status"] == "waiting"
+
+
+@pytest.mark.parametrize("body", [
+    None, {"id": "prompt-0001", "outcome": "confirmed"},
+    {"installation_id": PHONE, "id": "x", "outcome": "confirmed"},
+    {"installation_id": PHONE, "id": "prompt-0001", "outcome": "edit"},
+])
+def test_a_malformed_notification_answer_is_refused(store, body):
+    with pytest.raises(PresentError):
+        store.answer_pushed(body)
+
+
+def test_a_notification_shows_all_of_what_approve_covers():
+    text = events_module.confirm_text
+    assert text("## Merge\n\n\n\n**Tool:** `github.merge`\n- repo: a*b*c") == "Merge\n\nTool: `github.merge`\n- repo: a*b*c"
+    # What carries meaning stays: a struck price, a link's address, an operator.
+    for kept in ("Pay ~~$500~~ $50", "[Docs](https://evil.example)", "2**3**4", "a < b"):
+        assert text(kept) == kept
+    # Code is shown exactly as written, its blank lines too.
+    for code in ("```sh\n# keep\n**x**\n\n\n\ny\n```", "Say ` **urgent** ` now", "Run:\n\n    # a **b** c", "`` **x** ``",
+                 "`a\n **b** c`"):
+        assert text(code) == code
+    for unshown in ("x" * 601, "![Cart](https://a.example/c.png)", "MEDIA:/tmp/a.png", "<div>hi</div>",
+                    "Pay <s>$500</s> $50", "```ui\n{}\n```", "", None,
+                    "![Cart][c]\n\n[c]: https://a.example/c.png", 'Buy this: <img src="https://a.example/c.png">'):
+        assert text(unshown) == ""
+    assert events_module.push_confirm("p", "Buy?", "x" * 601) == {"id": "p"}
+    assert events_module.push_confirm("p", "Send MEDIA:/tmp/a.png", "Hi") == {"id": "p"}
+
+
+def test_every_wake_for_a_kept_prompt_carries_what_answers_it(tmp_path, monkeypatch):
+    # The reporter's plugin keeps the prompt and wakes the phone itself.
+    client = tool.client
+    monkeypatch.setattr(client, "get_hermes_home", lambda: tmp_path)
+    store = PresentStore(tmp_path)
+    _exchange(store)
+    prompt = _confirm(store, title="Allow github.merge?", preview="**Tool:** github.merge")
+
+    def wake(identifier, **fields):
+        return client._with_confirm(events_module.push_event("phone.changes", identifier=identifier, **fields))
+
+    assert wake(f"present:{prompt['id']}", mode="alert", title="Other words")["confirm"] == {
+        "id": prompt["id"], "title": "Allow github.merge?", "text": "Tool: github.merge"}
+    assert "confirm" not in wake(f"present:{prompt['id']}", mode="background")
+    assert "confirm" not in wake("present:unknown-prompt", mode="alert")
+    assert "confirm" not in wake("phone:change-1", mode="alert")
+
+
+def test_the_answer_route_answers_the_prompts_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(api.core, "_calls_home", lambda: tmp_path)
+    store = PresentStore(tmp_path)
+    _exchange(store)
+    prompt = _confirm(store)
+    app = FastAPI()
+    app.include_router(api.router, prefix=BASE)
+    http = TestClient(app)
+    body = {"installation_id": PHONE, "id": prompt["id"], "outcome": "declined"}
+    answered = http.post(f"{BASE}/present/answer", json=body)
+    assert answered.status_code == 200 and answered.json() == {"ok": True, "status": "answered"}
+    assert answered.headers["cache-control"] == "no-store"
+    assert store.get(prompt["id"])["status"] == "declined"
+    assert http.post(f"{BASE}/present/answer", json={**body, "outcome": "confirmed"}).json()["status"] == "not_waiting"
+    assert http.post(f"{BASE}/present/answer", json={**body, "outcome": "edit"}).status_code == 400

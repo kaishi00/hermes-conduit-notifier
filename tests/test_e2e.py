@@ -1420,6 +1420,43 @@ def test_a_command_too_big_for_the_push_leaves_the_card_without_it(monkeypatch):
     assert "command" not in inner["decision"] and "command_sha" not in inner["decision"]
 
 
+def _confirm_event(text="Tool: github.merge\nRepo: conduit"):
+    return {
+        "event_id": "present:prompt-0001", "type": "phone.changes", "plugin_version": "9.9.9",
+        "plugin_capabilities": ["e2e-v1"], "profile": "coder", "mode": "alert",
+        "title": "Allow github.merge?", "body": "Tool: github.merge",
+        "confirm": {"id": "prompt-0001", "title": "Allow github.merge?", "text": text},
+    }
+
+
+def _opened(outgoing):
+    return e2e.open_event(outgoing, _keys(), installation_id=INSTALLATION, gateway_id=GATEWAY)
+
+
+def test_a_confirm_prompt_travels_only_sealed():
+    # hermes-conduit issue 5409.
+    sealed = client.build_outgoing(_confirm_event(), _state())
+    assert "prompt-0001" not in json.dumps(sealed) and "conduit" not in json.dumps(sealed["type"])
+    assert _opened(sealed)["confirm"] == _confirm_event()["confirm"]
+    plain = _state()
+    plain.pop("e2e")
+    assert "confirm" not in client.build_outgoing(_confirm_event(), plain)
+    redacted = client.build_outgoing(_confirm_event(), _state(redact_content=True, redact_key="k" * 64))
+    assert _opened(redacted)["confirm"] == {"id": "prompt-0001"}
+
+
+def test_a_confirm_prompt_too_big_for_the_push_keeps_its_id(monkeypatch):
+    event = _confirm_event(os.urandom(300).hex())
+    bare = {**event, "confirm": {"id": "prompt-0001"}}
+
+    def size(sealing):
+        return len(e2e.seal_event(sealing, _keys(), installation_id=INSTALLATION, gateway_id=GATEWAY)["e2e"]["ct"])
+
+    monkeypatch.setattr(e2e, "MAX_CT_CHARS", (size(bare) + size(event)) // 2)
+    inner = _opened(e2e.seal_event(event, _keys(), installation_id=INSTALLATION, gateway_id=GATEWAY))
+    assert inner["confirm"] == {"id": "prompt-0001"} and inner["body"] == "Tool: github.merge"
+
+
 FEED = {"id": "f_0123456789ab", "report": "r_0123456789abcdef", "name": "Backups", "severity": "critical"}
 
 

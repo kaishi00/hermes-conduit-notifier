@@ -36,8 +36,8 @@ except ImportError:  # everything but Windows
 
 from hermes_constants import get_hermes_home
 
-from . import cron_push_outcomes, e2e, link_status
-from .events import PLUGIN_VERSION, redact_event
+from . import cron_push_outcomes, e2e, link_status, present_store
+from .events import PLUGIN_VERSION, push_confirm, redact_event
 from . import push_proxy
 from .keep_alive import KeepAliveHTTPSHandler
 from .relay_urls import check_claim_base, check_request_url, is_https, paired_relay_url, replaced_pairing_query
@@ -551,6 +551,7 @@ def enqueue(event: dict[str, Any]) -> bool:
         if _quietly_watched(event):
             _outcome(cron_push_outcomes.held, event, "failed", "plugin_stopped")
         return False
+    event = _with_confirm(event)
     # Every device the profile is paired with gets it (hermes-conduit#2758),
     # each through its own pairing; MAIN_ONLY events only the main one. A
     # caller already inside one device's pairing (for_device) sends to it.
@@ -599,6 +600,25 @@ def enqueue(event: dict[str, Any]) -> bool:
             _start_worker_locked()
         accepted = True
     return accepted
+
+
+def _with_confirm(event: dict[str, Any]) -> dict[str, Any]:
+    """A confirm prompt's wake (``phone.changes``, ``present:<id>``) with what
+    its notification needs to answer it. Added here, so every caller gets it:
+    conduit_present, and a plugin that keeps a prompt with
+    ``PresentStore.confirm`` and wakes the phone itself (hermes-conduit issue
+    5409). Never fails the wake."""
+    identifier = event.get("event_id")
+    if event.get("type") != "phone.changes" or event.get("mode") != "alert" \
+            or not isinstance(identifier, str) or not identifier.startswith("present:"):
+        return event
+    prompt_id = identifier.removeprefix("present:")
+    try:
+        prompt = present_store.PresentStore(get_hermes_home()).pushed(prompt_id)
+        return {**event, "confirm": push_confirm(prompt_id, prompt["title"], prompt["preview"])} if prompt else event
+    except Exception:  # noqa: BLE001 — the wake still goes, its panel answers
+        logger.warning("conduit_push: a confirm prompt's notification goes without its buttons", exc_info=True)
+        return event
 
 
 def _quietly_watched(event: dict[str, Any]) -> bool:
@@ -738,8 +758,9 @@ def _sealed(event: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
     if state.get("e2e") is None or event.get("type") in ("plugin.hello", "notifications.clear"):
         # Whether a Pulse push is private is for the phone, sealed: in
         # plaintext its body is already the private copy (pulse_push). So is
-        # how many of its cards are due (pulse_due).
-        plain = {key: value for key, value in event.items() if key not in ("private", "pulse_due")}
+        # how many of its cards are due (pulse_due). What a confirm prompt
+        # asks travels only sealed, as an approval's command does.
+        plain = {key: value for key, value in event.items() if key not in ("private", "pulse_due", "confirm")}
         # An approval's command travels only sealed (hermes-conduit issue
         # 3548): in plaintext the relay and APNs would read it, and its sha
         # could be checked against guessed commands.
