@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.357.2 (2026-12-28)
+
+### Fixes
+
+- A voice message sent just as a reply finishes is no longer lost: it goes into the reply if that
+  still can take it, and starts the next turn if not. What bots pass on to running work and what you
+  add to a job from the Watch no longer stop there either.
+
 ## 0.357.1 (2026-12-28)
 
 ### Fixes
