@@ -2716,8 +2716,11 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
                                                        "one that says what it's doing."}
 
     def like_it() -> Optional[dict]:
-        alike = [found for found in _related(store, title, instructions, str(args.get("cwd") or "").strip())
-                 if origin is None or found[0].ref != origin.ref]
+        # A failed start without a chat can't take work_send. Let an explicit work_start
+        # try again, keeping the automatic hand-off's own check and starts still in flight.
+        related = _related(store, title, instructions, str(args.get("cwd") or "").strip())
+        alike = [(work, why) for work, why in related
+                 if (origin is None or work.ref != origin.ref) and (work.status != "failed" or work.session_id)]
         if not alike:
             return None
         named = "; ".join(f"{work.ref} ({why})" for work, why in alike[:3])

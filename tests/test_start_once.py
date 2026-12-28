@@ -125,3 +125,41 @@ def test_a_start_that_never_got_a_chat_leaves_the_task_free_to_start_again(on, h
     work.flush_wakes()  # the Bot Chat hears of the first one, in a turn that isn't a start
     briefs = [params for _, params, _ in hermes.named("prompt.submit") if params.get("display_kind") != "hidden"]
     assert on.capacity()["held"] == 1 and len(briefs) == len(hermes.named("session.create")) == 1
+
+
+def test_a_refused_start_without_a_chat_does_not_block_a_retry(on, hermes, monkeypatch):
+    hermes.refuse["session.create"] = {"code": -32000, "message": "busy"}
+    assert call("work_start", LOGIN)["error"] == "hermes"
+    failed = on.get("W1")
+    assert failed.status == "failed" and not failed.session_id
+    assert call("work_send", {"ref": "W1", "text": "Try again."})["error"] == "not_now"
+    assert not hermes.named("prompt.submit")
+
+    hermes.refuse.clear()
+    out = together(monkeypatch, LOGIN, LOGIN)
+    assert [reply["ref"] for reply in out if reply["ok"]] == ["W2"], out
+    refused, = [reply for reply in out if not reply["ok"]]
+    assert refused["error"] == "similar_work" and [row["ref"] for row in refused["similar"]] == ["W2"]
+    assert on.get("W1") == failed
+    assert len(hermes.named("session.create")) == 2 and len(hermes.named("prompt.submit")) == 1
+
+
+def test_a_refused_brief_still_offers_the_chat_it_got(on, hermes):
+    hermes.refuse["prompt.submit"] = {"code": -32000, "message": "busy"}
+    assert call("work_start", LOGIN)["error"] == "hermes"
+    failed = on.get("W1")
+    assert failed.status == "failed" and failed.session_id
+    hermes.refuse.clear()
+    refused = call("work_start", LOGIN)
+    assert refused["error"] == "similar_work" and refused["similar"][0]["ref"] == "W1"
+    assert len(hermes.named("session.create")) == 1
+
+
+def test_a_refusal_does_not_enable_an_automatic_retry(on, hermes, monkeypatch):
+    hermes.refuse["session.create"] = {"code": -32000, "message": "busy"}
+    assert call("work_start", LOGIN)["error"] == "hermes"
+    hermes.refuse.clear()
+    monkeypatch.setitem(work._asks, (base.BOT_CHAT, "turn"), LOGIN["instructions"])
+    monkeypatch.setattr(work, "_model_title", lambda *_: LOGIN["title"])
+    assert "W1" in work._hand_off(base.BOT_CHAT, "turn", "terminal")
+    assert len(hermes.named("session.create")) == 1 and not hermes.named("prompt.submit")
