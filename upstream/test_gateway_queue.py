@@ -132,7 +132,8 @@ async def _queued_behind(sock: ConduitSocket, sid: str, text: str) -> Dict[str, 
     row = next(r for r in await _pending(sock, sid) if r["admission_id"] == receipt["admission_id"])
     # Its row names the send by Conduit's own submission id, and says what may be done with it.
     assert row["input_id"] == params["submission_id"] and row["text"] == text, row
-    assert row["status"] == "queued" and set(row["controls"]) == {"steer", "replace"}, row
+    # Both apps look for these by name, so another one (``send_next``, the 2026-12-28 canaries) is no matter.
+    assert row["status"] == "queued" and {"steer", "replace"} <= set(row["controls"]), row
     return row
 
 

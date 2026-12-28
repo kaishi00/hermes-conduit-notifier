@@ -407,7 +407,8 @@ def test_a_steer_row_keeps_its_kind_only_when_it_is_all_wrapper(carried, tmp_pat
             conn.executemany("INSERT INTO messages VALUES (?, 'child', 'user', ?, ?, ?, NULL, ?)",
                              [(1, text, 0, "steer", "u1"), (2, text, 1, None, "u1"), (3, text, 1, None, "u2")])
         if how == "store":
-            assert carried.restore(carried.stored(db, "child", [copy, typed]), [copy, typed]) == int(kept)
+            with carried.reading(db) as conn:
+                assert carried.restore(carried.stored(conn, "child", [copy, typed]), [copy, typed]) == int(kept)
             got = [copy.get("display_kind"), typed.get("display_kind")]
         else:
             assert carried.repair(db) == int(kept) and carried.repair(db) == 0

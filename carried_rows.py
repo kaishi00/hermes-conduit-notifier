@@ -33,6 +33,9 @@ kept went to the archive again (1,282 rows of Herta's chat at once, the same
 evening). ``install`` wraps that one too, and asks the archive on the same
 transaction.
 
+Both guards also put back how the kept rows are shown, just before they are
+stored (``carried_display.put_back_stored``).
+
 Copies already stored stay; this only stops new ones. The old copy of a kept
 row stays in the table as well, set aside, but costs the page a tenth of an
 archived one: 48,000 of them took it to 0.36 s, 50,000 archived ones to 3.5 s.
@@ -50,14 +53,15 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 try:
-    from . import on_duty
+    from . import carried_display, on_duty
 except ImportError:  # this file loaded on its own, by path (tests, the upstream contract)
     import importlib.util as _util
     import pathlib as _pathlib
 
-    _spec = _util.spec_from_file_location("conduit_push_on_duty", _pathlib.Path(__file__).with_name("on_duty.py"))
-    on_duty = _util.module_from_spec(_spec)
-    _spec.loader.exec_module(on_duty)
+    _spec = _util.spec_from_file_location("conduit_push_carried_display", _pathlib.Path(__file__).with_name("carried_display.py"))
+    carried_display = _util.module_from_spec(_spec)
+    _spec.loader.exec_module(carried_display)
+    on_duty = carried_display.on_duty
 
 logger = logging.getLogger(__name__)
 
@@ -118,8 +122,24 @@ def _name_kept(compacted: Any, options: dict[str, Any], in_archive: Callable[[],
         options["carried_messages"] = rows
 
 
+def _put_back(compacted: Any, session_id: str, read: Callable[[Callable[[sqlite3.Connection], int]], int]) -> None:
+    """Gives the rows this commit stores the display fields the chat's store has for them."""
+    try:
+        carried_display.log_put_back(read(lambda conn: carried_display.put_back_stored(conn, session_id, compacted)))
+    except Exception:  # noqa: BLE001 - the compaction goes on as Hermes has it
+        logger.warning("conduit_push: couldn't put back how the rows a compaction kept are shown", exc_info=True)
+
+
+def _read(db_path: Path, look: Callable[[sqlite3.Connection], int]) -> int:
+    if not db_path.is_file():
+        return 0
+    with carried_display.reading(db_path) as conn:
+        return look(conn)
+
+
 def _guard_commit(own: Callable[..., Any]) -> Callable[..., Any]:
     def commit(session_db: Any, persistence: Any, session_id: Any, compacted_messages: Any, *args: Any, **options: Any) -> Any:
+        _put_back(compacted_messages, str(session_id), lambda look: _read(Path(persistence.scope.profile_dir) / STATE_DB, look))
         _name_kept(compacted_messages, options, lambda: archived(
             Path(persistence.scope.profile_dir) / STATE_DB, str(session_id)))
         return own(session_db, persistence, session_id, compacted_messages, *args, **options)
@@ -131,6 +151,7 @@ def _guard_publish(own: Callable[..., Any]) -> Callable[..., Any]:
     def publish(holder: Any, conn: Any, session_id: Any, compacted_messages: Any, *args: Any, **options: Any) -> Any:
         # A worker's own compaction comes through here too, with its rows named already (commit_compaction).
         if not args and "carried_messages" not in options:
+            _put_back(compacted_messages, str(session_id), lambda look: look(conn))
             _name_kept(compacted_messages, options, lambda: {
                 row[0] for row in conn.execute(_ARCHIVED, (str(session_id),))})
         return own(holder, conn, session_id, compacted_messages, *args, **options)

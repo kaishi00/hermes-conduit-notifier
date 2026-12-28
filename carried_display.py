@@ -33,7 +33,7 @@ withheld from the model (``display_metadata.withheld_prompt``), which every
 transcript view of Hermes shows instead of the content. The content, all the
 model sees, stays.
 
-Two parts:
+Three parts:
 
 - ``install`` wraps Hermes' ``_resolve_compress_call``, reached by name in
   ``agent.conversation_compression``, so the engine's ``compress`` it hands
@@ -47,12 +47,19 @@ Two parts:
   Hermes' wrapper: without its kind the wrapper itself is drawn, and no client
   can read whose words it holds. A steer row that carries the turn's prompt
   as well is left to Hermes. A joined row gets its fields from the rows it holds.
+- ``put_back_stored`` does the same for the rows a compaction is about to store
+  (carried_rows asks, at both of Hermes' commits). The first part leaves an
+  answer that changed nothing alone, and sees no row that joins the answer
+  later: a joined row was then stored without its marks, and every later
+  compaction stored it again so (notifier#2113).
 - ``repair_once`` puts them back on rows already stored that way, once per
-  profile (again since the store is asked): a row the chat draws, live or archived, with no display kind takes the display fields of a
+  profile: a row the chat draws, live or archived, with no display kind takes the display fields of a
   row in the same store with the same ``message_uid``, role and content. The
   display columns are outside the row version a compaction's commit checks
   (``transcript_row_snapshot``), and Hermes' own triggers redraw the row's
-  place in the transcript, as for its own ``display_kind`` stamp. Joined rows too.
+  place in the transcript, as for its own ``display_kind`` stamp. Joined rows
+  are looked at again at every start: they are few, and nothing else would put
+  one right that was stored without its marks since.
 """
 
 from __future__ import annotations
@@ -65,6 +72,7 @@ import logging
 import re
 import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -92,7 +100,7 @@ _GUARD_FLAG = "__conduit_carried_display__"
 ON_DUTY = "conduit_push_carried_display_guards"
 STATE_DB = "state.db"
 # Written in the profile's conduit folder once its stored rows were put right.
-REPAIRED = "carried-display-repaired-4"
+REPAIRED = "carried-display-repaired-5"
 ROLES = ("user", "assistant")
 # Words added to a running turn (Hermes' STEER_DISPLAY_KIND), the user's or Conduit's, in the wrapper Hermes puts around them.
 STEER = "steer"
@@ -279,30 +287,24 @@ def _columns(conn: sqlite3.Connection) -> set[str]:
     return {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
 
 
-def restore_joined(db_path: Path, session_id: str, kept: Any) -> int:
+def restore_joined(conn: sqlite3.Connection, session_id: str, kept: Any) -> int:
     """Gives each joined row of ``kept`` the display fields the rows it holds say (``joined``). How many."""
     rows = [row for row in kept if _uid(row) and row.get("role") == "user" and _uids(row.get(ABSORBED))]
-    if not rows or not session_id or not db_path.is_file():
+    if not rows or not session_id or ABSORBED_COLUMN not in _columns(conn):
         return 0
     wanted = list(dict.fromkeys(uid for row in rows for uid in (_uid(row), *_uids(row.get(ABSORBED)))))
-    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-    try:
-        if ABSORBED_COLUMN not in _columns(conn):
-            return 0
-        whole: dict[str, list[tuple[str, Any, Any]]] = {}
-        said: dict[tuple[str, str], tuple[Any, dict]] = {}
-        for uids in _chunks(wanted):
-            marks = ",".join("?" * len(uids))
-            whole.update(_whole_rows(conn, f"session_id = ? AND message_uid IN ({marks})", (session_id, *uids)))
-            # A chat that went on under a new id has the joined row, as an earlier compaction marked it, but not its parts.
-            for uid, content, kind, metadata in conn.execute(
-                    f"SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? "
-                    f"AND message_uid IN ({marks}) AND role = 'user' AND {ABSORBED_COLUMN} IS NOT NULL "
-                    "AND typeof(content) = 'text' ORDER BY id", (session_id, *uids)):
-                if kind == HIDDEN or JOINED in _metadata(metadata):
-                    said[uid, content.strip()] = kind, _metadata(metadata)
-    finally:
-        conn.close()
+    whole: dict[str, list[tuple[str, Any, Any]]] = {}
+    said: dict[tuple[str, str], tuple[Any, dict]] = {}
+    for uids in _chunks(wanted):
+        marks = ",".join("?" * len(uids))
+        whole.update(_whole_rows(conn, f"session_id = ? AND message_uid IN ({marks})", (session_id, *uids)))
+        # A chat that went on under a new id has the joined row, as an earlier compaction marked it, but not its parts.
+        for uid, content, kind, metadata in conn.execute(
+                f"SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? "
+                f"AND message_uid IN ({marks}) AND role = 'user' AND {ABSORBED_COLUMN} IS NOT NULL "
+                "AND typeof(content) = 'text' ORDER BY id", (session_id, *uids)):
+            if kind == HIDDEN or JOINED in _metadata(metadata):
+                said[uid, content.strip()] = kind, _metadata(metadata)
     count = 0
     for row in rows:
         uids, content = [_uid(row), *_uids(row[ABSORBED])], row.get("content")
@@ -322,35 +324,57 @@ def restore_joined(db_path: Path, session_id: str, kept: Any) -> int:
     return count
 
 
-def stored(db_path: Path, session_id: str, kept: Any) -> list[dict]:
+def stored(conn: sqlite3.Connection, session_id: str, kept: Any) -> list[dict]:
     """The rows this chat's store shows some way for the user rows of ``kept`` that have no display kind, as
     ``restore`` reads them. A history is rebuilt without a row's outer blank space, so that never tells two apart."""
     texts: dict[str, dict[str, str]] = {}  # by uid, then by the text without its outer blank space
     for row in kept:
         if _uid(row) and row.get("role") == "user" and not row.get("display_kind") and isinstance(row.get("content"), str):
             texts.setdefault(_uid(row), {})[row["content"].strip()] = row["content"]
-    if not texts or not session_id or not db_path.is_file():
+    if not texts or not session_id:
         return []
     found = []
-    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-    try:
-        for uids in _chunks(list(texts)):
-            for uid, content, kind, metadata in conn.execute(
-                    "SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? "
-                    f"AND message_uid IN ({','.join('?' * len(uids))}) AND role = 'user' AND display_kind IS NOT NULL "
-                    "ORDER BY id", (session_id, *uids)):
-                text = texts[uid].get(content.strip()) if isinstance(content, str) and _tells(kind, content) else None
-                if text is None:
-                    continue
-                try:
-                    shown = json.loads(metadata) if metadata else None
-                except ValueError:
-                    shown = None
-                found.append({"message_uid": uid, "role": "user", "content": text, "display_kind": kind,
-                              "display_metadata": shown if isinstance(shown, dict) else None})
-    finally:
-        conn.close()
+    for uids in _chunks(list(texts)):
+        for uid, content, kind, metadata in conn.execute(
+                "SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? "
+                f"AND message_uid IN ({','.join('?' * len(uids))}) AND role = 'user' AND display_kind IS NOT NULL "
+                "ORDER BY id", (session_id, *uids)):
+            text = texts[uid].get(content.strip()) if isinstance(content, str) and _tells(kind, content) else None
+            if text is None:
+                continue
+            try:
+                shown = json.loads(metadata) if metadata else None
+            except ValueError:
+                shown = None
+            found.append({"message_uid": uid, "role": "user", "content": text, "display_kind": kind,
+                          "display_metadata": shown if isinstance(shown, dict) else None})
     return found
+
+
+def put_back(conn: sqlite3.Connection, session_id: str, kept: Any) -> int:
+    """Gives the user rows of ``kept``, about to be stored as this chat's, the display fields its store has for them. How many."""
+    return restore(stored(conn, session_id, kept), kept) + restore_joined(conn, session_id, kept)
+
+
+def put_back_stored(conn: sqlite3.Connection, session_id: str, kept: Any) -> int:
+    """``put_back`` for rows a commit is about to store. A row whose live copy is stored without display fields is left:
+    Hermes tells that copy by them too (``coverage._same_version``), and one that differs it stores twice, or refuses the
+    commit over. ``repair_once`` puts both right at the next start."""
+    if not isinstance(kept, list):
+        return 0
+    rows = [row for row in kept if _uid(row) and row.get("role") == "user" and isinstance(row.get("content"), str)]
+    plain = set()
+    for uids in _chunks(list(dict.fromkeys(map(_uid, rows)))):
+        plain.update((uid, content.strip()) for uid, content, metadata in conn.execute(
+            "SELECT message_uid, content, display_metadata FROM messages WHERE session_id = ? AND active = 1 AND role = 'user' "
+            f"AND message_uid IN ({','.join('?' * len(uids))}) AND display_kind IS NULL AND typeof(content) = 'text'",
+            (session_id, *uids)) if JOINED not in _metadata(metadata))
+    return put_back(conn, session_id, [row for row in rows if (_uid(row), row["content"].strip()) not in plain])
+
+
+def reading(db_path: Path) -> closing:
+    """The store at ``db_path``, to read, closed after the ``with``."""
+    return closing(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0))
 
 
 def _store_of(agent: Any) -> Optional[tuple[Path, str]]:
@@ -373,6 +397,12 @@ def _unchanged(messages: Any, kept: list) -> bool:
     return kept is messages or (isinstance(messages, list) and len(kept) == len(messages) and plain(kept) == plain(messages))
 
 
+def log_put_back(restored: int) -> None:
+    if restored:
+        logger.info("conduit_push: a compaction dropped %d kept row(s)' display kind; put back, so a "
+                    "hidden row stays hidden and a joined one shows only the user's words", restored)
+
+
 def _carrying(compress: Callable[..., Any], store: Optional[tuple[Path, str]] = None) -> Callable[..., Any]:
     def carried(messages: Any, *args: Any, **kwargs: Any) -> Any:
         kept = compress(messages, *args, **kwargs)
@@ -380,14 +410,13 @@ def _carrying(compress: Callable[..., Any], store: Optional[tuple[Path, str]] = 
             if not isinstance(kept, list) or _unchanged(messages, kept):
                 return kept
             restored = restore(messages, kept)
-            if store is not None:
-                restored += restore(stored(*store, kept), kept) + restore_joined(*store, kept)
+            if store is not None and store[0].is_file():
+                with reading(store[0]) as conn:
+                    restored += put_back(conn, store[1], kept)
         except Exception:  # noqa: BLE001 - the compaction goes on as the engine returned it
             logger.debug("conduit_push: couldn't put back carried rows' display fields", exc_info=True)
         else:
-            if restored:
-                logger.info("conduit_push: a compaction dropped %d kept row(s)' display kind; put back, so a "
-                            "hidden row stays hidden and a joined one shows only the user's words", restored)
+            log_put_back(restored)
         return kept
 
     functools.update_wrapper(carried, compress)
@@ -455,6 +484,11 @@ def _digest(content: Any) -> str:
     return hashlib.blake2b(data, digest_size=16).hexdigest()
 
 
+def _drawn(columns: set[str]) -> str:
+    """The rows a chat draws: scrolling up draws the ones a compaction archived as well."""
+    return "active = 1 OR compacted = 1" if "compacted" in columns else "active = 1"
+
+
 def _repair_joined(conn: sqlite3.Connection, drawn: str) -> int:
     """``restore_joined`` for the joined rows already stored."""
     rows = conn.execute(
@@ -485,8 +519,7 @@ def repair(db_path: Path) -> int:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
         if not {"id", "message_uid", "display_kind", "display_metadata", "active", "role", "content"} <= columns:
             return 0
-        # Scrolling up draws the rows a compaction archived as well.
-        drawn = "active = 1 OR compacted = 1" if "compacted" in columns else "active = 1"
+        drawn = _drawn(columns)
         written = _repair_joined(conn, drawn) if ABSORBED_COLUMN in columns else 0
         # The rows that were shown some way: by uid, each role and content (as a digest) it was shown with.
         shown: dict[str, dict[tuple[str, str], tuple[str, Any]]] = {}
@@ -526,17 +559,29 @@ def repair(db_path: Path) -> int:
         conn.close()
 
 
+def repair_joined(db_path: Path) -> int:
+    """The part of ``repair`` every start does: the joined rows. How many it changed."""
+    with closing(sqlite3.connect(str(db_path), timeout=10.0)) as conn:
+        columns = _columns(conn)
+        if not {"id", "message_uid", "display_kind", "display_metadata", "active", "role", "content", ABSORBED_COLUMN} <= columns:
+            return 0
+        return _repair_joined(conn, _drawn(columns))
+
+
 def repair_once(home: Path) -> Optional[int]:
-    """``repair`` on the profile at ``home``, the first time only. None when
-    it was done before or there's no store."""
+    """``repair`` on the profile at ``home``, the first time only; after that
+    ``repair_joined``. None when there's no store, or nothing since the first time."""
     home = Path(home)
     mark = home / "conduit" / REPAIRED
     db_path = home / STATE_DB
-    if mark.exists() or not db_path.is_file():
+    if not db_path.is_file():
         return None
-    changed = repair(db_path)
-    mark.parent.mkdir(parents=True, exist_ok=True)
-    mark.write_text(json.dumps({"rows": changed}) + "\n", encoding="utf-8")
+    if mark.exists():
+        changed = repair_joined(db_path) or None
+    else:
+        changed = repair(db_path)
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text(json.dumps({"rows": changed}) + "\n", encoding="utf-8")
     if changed:
         logger.info("conduit_push: %s: put back the display kind of %d row(s) a compaction had stored without "
                     "it, so hidden rows stay hidden", home.name, changed)

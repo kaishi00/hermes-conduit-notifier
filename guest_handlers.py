@@ -1410,7 +1410,10 @@ def on_push(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", re
     relay's id for the pairing, which the device's key is bound to). A pairing
     it had before is deleted at the relay once the new one is kept. The device
     is checked again before the pairing is saved, and a new pairing is dropped
-    if it went meanwhile."""
+    if it went meanwhile. A Watch has none of its own: its iPhone's notifications reach it, and a pairing here would
+    count as a second device that was told."""
+    if _parent_of(guest, peer.id) is not None:
+        return refused(request, "not_yours")
     key = f"{guest.id}:{request['req']}"
     if not loop.push_claim_begin(key):
         return None  # a claim for this request is already running; its reply will go out

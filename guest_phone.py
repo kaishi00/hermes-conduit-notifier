@@ -139,27 +139,35 @@ class Store:
     def sender(self, turn: str) -> Optional[Sender]:
         with self._read() as connection:
             row = None if connection is None else connection.execute(
-                "SELECT turn, guest, device, profile, identity, epoch, chat, offers FROM turns WHERE turn=?",
+                "SELECT turn, guest, device, profile, identity, epoch, chat, offers FROM turns WHERE turn=? AND device!=''",
                 (turn,)).fetchone()
         return Sender(*row[:7], offers=tuple(json.loads(row[7]))) if row else None
+
+    def stopped(self, turn: str) -> bool:
+        """Whether a turn that could ask was stopped (``end_turn``)."""
+        with self._read() as connection:
+            return connection is not None and connection.execute(
+                "SELECT 1 FROM turns WHERE turn=? AND device=''", (turn,)).fetchone() is not None
 
     def open(self, sender: Sender, kind: str) -> tuple[str, int]:
         """A new ask's id, and until when it may be answered."""
         ask, until = secrets.token_hex(16), int(self.clock()) + WAIT_S
         with self._write() as connection:
-            # Only while the turn's row stands: a Stop, a revoke or a removal takes it.
-            made = connection.execute("INSERT INTO asks SELECT ?,turn,guest,device,?,?,NULL FROM turns WHERE turn=?",
+            # Only while the turn's row stands: a Stop empties it, a revoke or a removal takes it.
+            made = connection.execute("INSERT INTO asks SELECT ?,turn,guest,device,?,?,NULL FROM turns WHERE turn=? AND device!=''",
                                       (ask, kind, until, sender.turn)).rowcount
         if made != 1:
             raise PhoneError("over")
         return ask, until
 
     def end_turn(self, turn: str) -> None:
-        """A turn was stopped: nothing more is asked or taken for it, whatever Hermes says of its run."""
+        """A turn was stopped: nothing more is asked or taken for it, whatever Hermes says of its run.
+        Its row stays, empty, so the tool can say why."""
         if self.path.exists():
             with self._write() as connection:
                 connection.execute("DELETE FROM asks WHERE turn=?", (turn,))
-                connection.execute("DELETE FROM turns WHERE turn=?", (turn,))
+                connection.execute("UPDATE turns SET guest='', device='', profile='', identity='', chat='', offers='[]' "
+                                   "WHERE turn=?", (turn,))
 
     def sweep(self) -> None:
         """Deletes an ask whose time is long up: a tool that died waiting never closed it."""

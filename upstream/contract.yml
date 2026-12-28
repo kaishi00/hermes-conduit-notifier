@@ -837,7 +837,9 @@ notes:
     message_uid, role and content), and once per profile re-stamps stored rows the same way; the
     display columns are outside the row version a commit compares
     (persistence.sqlite.conversation._store.transcript_repair). upstream/test_carried_display.py
-    runs Hermes' resolver with a lossy engine and checks both. Hermes also joins
+    runs Hermes' resolver with a lossy engine and checks both. A row joined after that answer gets its
+    fields as the compaction is committed (carried_rows), and joined rows stored without them at each
+    start (carried_display.repair_joined). Hermes also joins
     user rows that follow each other before a turn (session_rules.turns._merge_consecutive_users,
     "\\n\\n" between them, the first row's message_uid, the others in _absorbed_message_uids), and a
     compaction stored a posted result and the hidden update after it as one message of the user's

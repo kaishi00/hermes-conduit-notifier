@@ -187,6 +187,10 @@ def test_access_that_ends_in_flight_gives_the_bot_nothing(rig, when, change):
     assert "Dentist" not in json.dumps(said) and "error" in said
     assert replies_[0]["ok"] is (when == "after the answer")
     assert b"Dentist" not in rig.kept()
+    if change == "stop pressed":  # and asked again, the tool still says why, with nothing asked of the phone
+        asked = len(rig.asks())
+        assert "stopped this message" in said["error"] and "stopped this message" in rig.ask()["error"]
+        assert len(rig.asks()) == asked and rig.guest.id.encode() not in rig.kept()
 
 
 def test_a_change_of_shared_or_private_in_flight_gives_the_bot_nothing(rig):
