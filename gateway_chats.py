@@ -36,7 +36,8 @@ import uuid
 import weakref
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Dict, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, NamedTuple, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -190,27 +191,61 @@ def authority_agent(session_id: Any) -> Optional[tuple]:
     return (authority, agent) if agent is not None else None
 
 
-def refusal_kept_nothing(session_id: Any) -> bool:
-    """Whether a steer or redirect the chat's live agent refused is known to
-    have left nothing behind, so the words can go again. Hermes answers one
-    without ``delivered: false``, since a Codex app-server turn can take words
-    its answer was too late to confirm. Hermes' own loop refuses before it
-    keeps anything: between two requests, or as the reply ends (notifier issue
-    2112). False when the agent can't be read."""
+class _AuthorityRefusal(dict):
+    """Local evidence only. No field in a wire answer can assert this."""
+    _conduit_loop_refusal = False
+
+
+class _LoopTarget(NamedTuple):
+    authority: Any
+    live: Any
+    agent: Any
+    profile: str
+    epoch: int
+    generation: int
+    mode: str
+
+    def confirms(self, answer: dict, after: Optional[_LoopTarget]) -> bool:
+        return (after is not None and self.authority is after.authority
+                and self.live is after.live and self.agent is after.agent
+                and self.profile == after.profile and self.mode == after.mode
+                and type(answer.get("authority_epoch")) is int
+                and type(answer.get("execution_generation")) is int
+                and self.epoch == answer["authority_epoch"] == after.epoch
+                and self.generation == answer["execution_generation"] == after.generation)
+
+
+def _loop_target(connection: Any, params: dict) -> Optional[_LoopTarget]:
+    """The exact running agent this control addresses, if it uses Hermes' own loop.
+    Session ids, epochs and generation numbers can all coincide across profiles.
+    Follow dispatch's profile selection and steer_agent's running slot, never a
+    process-wide search or a cached agent on its own."""
     try:
-        found = authority_session(session_id)
-        if found is None:
-            return False
-        # The agent the running turn took on, else the one the chat has loaded.
-        agent = (getattr(found[1], "adopted", None) or {}).get(session_id, (None, None))[1]
-        if agent is None:
-            loaded = authority_agent(session_id)
-            agent = loaded[1] if loaded is not None else None
-    except Exception:  # noqa: BLE001 — unread: the words may be there
-        logger.warning("Conduit: couldn't read which agent refused a chat's words", exc_info=True)
-        return False
-    mode = getattr(agent, "api_mode", None)
-    return isinstance(mode, str) and bool(mode) and mode != "codex_app_server"
+        sid, generation = params["session_id"], params["execution_generation"]
+        authority = connection.serving_connection(params).authority
+        profile, epoch = authority.profile_id, authority.epoch
+        running = authority.executing.get(sid)
+        if (not isinstance(profile, str) or not profile or getattr(authority, "retired", False)
+                or type(epoch) is not int or type(generation) is not int
+                or type(running) is not int or running != generation):
+            return None
+        live = authority.sessions[sid]
+        if sid in authority.adopted:
+            adopted, agent = authority.adopted[sid]
+            if type(adopted) is not int or adopted != generation:
+                return None
+        else:
+            ref = SimpleNamespace(session_id=sid, profile_id=profile)
+            with authority_scope(authority):
+                if not authority._runs_own_agent(ref):
+                    return None
+                agent = authority.agent(ref)
+        mode = agent.api_mode
+        if live is not None and isinstance(mode, str) and mode and mode != "codex_app_server":
+            return _LoopTarget(authority, live, agent, profile, epoch, generation, mode)
+    except Exception:  # noqa: BLE001 — unknown: the words may already be there
+        pass
+    return None
 
 
 def chat_model(session_id: Any) -> Optional[dict]:
@@ -483,7 +518,21 @@ class _AuthorityLink:
         # An in-process AuthorityConnection over the authority object, not a
         # socket: it doesn't drop on its own, and lives as long as this link
         # (Hermes' session_controls; a gateway restart restarts this process).
-        return await connection.dispatch(request)
+        if request.get("method") not in ("session.redirect", "session.steer"):
+            return await connection.dispatch(request)
+        params = request["params"]
+        before = _loop_target(connection, params)
+        response = await connection.dispatch(request)
+        answer = response.get("result") if isinstance(response, dict) else None
+        if not isinstance(answer, dict) or answer.get("status") != "rejected" or "delivered" in answer:
+            return response
+        # Hermes' own loop refuses before keeping anything (#2112). A Codex
+        # acknowledgement can time out after delivery. Bind the proof to this
+        # one answer while still on the gateway loop, across the await.
+        refusal = _AuthorityRefusal(answer)
+        if before is not None:
+            refusal._conduit_loop_refusal = before.confirms(answer, _loop_target(connection, params))
+        return {**response, "result": refusal}
 
     def _scoped(self, sid: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """``params`` naming the profile this link's requests named for the chat."""

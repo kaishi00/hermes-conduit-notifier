@@ -640,7 +640,7 @@ class Broker:
                 answer = call("session.steer", {"session_id": runtime_id, "text": text})
                 if str(answer.get("status") or "").lower() != "rejected":
                     return "steered", tip
-                self._check_undelivered(answer, runtime_id)
+                self._check_undelivered(answer)
             except BrokerError as error:
                 if not error.unsupported:
                     raise
@@ -654,7 +654,7 @@ class Broker:
                     answer = call("session.redirect", {"session_id": runtime_id, "text": text})
                     status = str(answer.get("status") or "")
                     # Only a live agent's refusal is worth another try.
-                    if status != "rejected" or not self._check_undelivered(answer, runtime_id):
+                    if status != "rejected" or not self._check_undelivered(answer):
                         break
             except BrokerError as error:
                 if not error.unsupported:
@@ -664,21 +664,21 @@ class Broker:
                 return status, tip
         return own_turn()
 
-    def _check_undelivered(self, answer: dict, runtime_id: str) -> bool:
+    def _check_undelivered(self, answer: dict) -> bool:
         """Raises unless a rejected steer or redirect is known not to have
         reached the turn. The authority can refuse one after delivering it:
         its ``delivered: false`` rules that out, and so does the agent that
-        refused when it's Hermes' own loop (gateway_chats.refusal_kept_nothing,
+        refused when it's Hermes' own loop (gateway_chats._AuthorityRefusal,
         notifier issue 2112). The TUI gateway's refusal, which carries none of
         the authority's fields, never did (as watch_jobs reads them). Answers
         whether a live agent refused it, so the turn may take it in a moment."""
+        proof = getattr(answer, "_conduit_loop_refusal", None)
         if answer.get("delivered") is False or not (
-                "execution_generation" in answer or "authority_epoch" in answer or answer.get("delivered") is True):
+                proof is not None or "execution_generation" in answer or "authority_epoch" in answer
+                or answer.get("delivered") is True):
             return False
-        if answer.get("delivered") is not True and on_authority(self.api):
-            from . import gateway_chats
-            if gateway_chats.refusal_kept_nothing(runtime_id):
-                return True
+        if proof is True and answer.get("delivered") is not True and on_authority(self.api):
+            return True
         raise BrokerError("Hermes couldn't say whether the running turn took the words", reason=OWNER_UNCONFIRMED)
 
     def end_bypass(self, session_id: str) -> None:

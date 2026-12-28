@@ -913,7 +913,9 @@ _LIVE_REFUSAL = {"status": "rejected", "text": "x", "execution_generation": 2, "
 def _refusing_agent(monkeypatch, api_mode, adopted=True):
     """The gateway of this process, with a chat w1 whose agent runs on ``api_mode``."""
     agent = types.SimpleNamespace(api_mode=api_mode)
-    authority = types.SimpleNamespace(sessions={"w1": types.SimpleNamespace(source="here")},
+    authority = types.SimpleNamespace(profile_id="/profiles/manager", epoch=1, executing={"w1": 2},
+                                      sessions={"w1": types.SimpleNamespace(source="here")},
+                                      _runs_own_agent=lambda ref: True, agent=lambda ref: agent,
                                       adopted={"w1": (2, agent)} if adopted else {})
     runner = types.SimpleNamespace(session_authority=authority, _session_key_for_source=lambda source: source,
                                    _resident_agent_for={"here": agent}.get)
@@ -927,10 +929,30 @@ def _redirects(tmp_path, monkeypatch, *replies):
 
     left = list(replies)
     monkeypatch.setattr(work_broker, "REDIRECT_RETRY_S", 0)
-    return _broker(tmp_path, {
-        "session.resume": {"result": {"session_id": "w1", "stored_session_id": "w1", "running": True}},
-        "session.redirect": lambda frame: {"result": left.pop(0) if len(left) > 1 else left[0]},
-        "prompt.submit": {"result": {"status": "queued", "admission_id": "a1"}}}, {"w1"}, monkeypatch)
+    broker, api = _broker(tmp_path, {}, {"w1"}, monkeypatch)
+    target = gateway_chats.runner().session_authority
+    link = gateway_chats._AuthorityLink(types.SimpleNamespace(
+        run=lambda coro, timeout: asyncio.run(coro), note_surface=lambda *args: None), None)
+    snapshot = {"session_id": "w1", "stored_session_id": "w1", "running": True, "pending": [],
+                "execution_generation": 2, "authority_epoch": 1}
+
+    def control(frame):
+        reply = left.pop(0) if len(left) > 1 else left[0]
+        if reply == "ended":
+            snapshot.update(running=False, execution_generation=0)
+            return {"error": {"message": "stale_generation"}}
+        return {"result": reply(frame) if callable(reply) else reply}
+
+    connection = FakeConnection(link, {
+        "session.resume": {"result": snapshot}, "session.redirect": control, "session.steer": control,
+        "prompt.submit": {"result": {"status": "queued", "admission_id": "a1"}}})
+    connection.authority = target
+    connection.serving_connection = lambda params: connection if params.get("profile") == "manager" else None
+    link.connection = connection
+    api.connection = connection
+    api.requests = connection.requests
+    api.dispatch = lambda frame, transport, timeout=None: link.call(frame, timeout)
+    return broker, api
 
 
 def _sent(api):
@@ -943,11 +965,12 @@ def test_words_refused_as_the_reply_ends_start_the_next_turn(tmp_path, monkeypat
     last request and the turn's end, keeping nothing, and that read as maybe delivered."""
     _refusing_agent(monkeypatch, "chat_completions", adopted)
     # The turn ends meanwhile: gateway_chats answers its stale_generation as a bare refusal.
-    broker, api = _redirects(tmp_path, monkeypatch, _LIVE_REFUSAL, {"status": "rejected"})
+    broker, api = _redirects(tmp_path, monkeypatch, _LIVE_REFUSAL, "ended")
     receipt = {}
     assert broker.send("w1", "", compose=lambda runtime_id, running: ("the words", "auto", "the whole message"),
                        submission_id="m1", receipt=receipt) == ("queued", "w1")
-    assert _sent(api) == [("session.redirect", "the words")] * 2 + [("prompt.submit", "the whole message")]
+    # The link refreshes a stale fence once before reporting the ended turn.
+    assert _sent(api) == [("session.redirect", "the words")] * 3 + [("prompt.submit", "the whole message")]
     assert api.requests[-1]["params"]["submission_id"] == "m1" and receipt["admission_id"] == "a1"
 
 
@@ -984,17 +1007,80 @@ def test_words_that_may_have_reached_the_turn_never_go_twice(tmp_path, monkeypat
     assert _sent(api) == [("session.redirect", "the words")]
 
 
-def test_a_refusal_whose_agent_cant_be_read_may_have_been_delivered(monkeypatch):
-    assert gateway_chats.refusal_kept_nothing("w1") is False  # no gateway in this process
-    _refusing_agent(monkeypatch, "chat_completions")
-    assert gateway_chats.refusal_kept_nothing("w1") is True
-    assert gateway_chats.refusal_kept_nothing("w2") is False  # not open here
+@pytest.mark.parametrize("other_first", [True, False])
+@pytest.mark.parametrize("how", ["auto", "add"])
+@pytest.mark.parametrize("codex", [True, False])
+def test_only_the_profile_that_refused_the_words_matters(tmp_path, monkeypatch, other_first, how, codex):
+    from conduit_push import work_broker
 
-    def fail(session_id):
-        raise gateway_chats.AgentLookupError("another way")
-    _refusing_agent(monkeypatch, "chat_completions", adopted=False)
-    monkeypatch.setattr(gateway_chats, "authority_agent", fail)
-    assert gateway_chats.refusal_kept_nothing("w1") is False
+    modes = ("codex_app_server", "chat_completions")
+    _refusing_agent(monkeypatch, modes[int(codex)])
+    other = gateway_chats.runner().session_authority
+    other.profile_id = "/profiles/other"
+    _refusing_agent(monkeypatch, modes[int(not codex)])
+    target = gateway_chats.runner().session_authority
+    owners = [other, target] if other_first else [target, other]
+    monkeypatch.setitem(sys.modules, "gateway.session_authorities",
+                        types.SimpleNamespace(all_authorities=lambda runner: owners))
+    broker, api = _redirects(tmp_path, monkeypatch, _LIVE_REFUSAL, {"status": "redirected"})
+    first = ("session.redirect" if how == "auto" else "session.steer", "the words")
+    if codex:
+        with pytest.raises(work_broker.BrokerError) as raised:
+            broker.send("w1", "the words", how)
+        assert raised.value.uncertain and raised.value.submitted
+        assert _sent(api) == [first]
+    else:
+        assert broker.send("w1", "the words", how) == ("redirected" if how == "auto" else "queued", "w1")
+        assert _sent(api) == [first, first if how == "auto" else ("prompt.submit", "the words")]
+    assert all(req["params"]["profile"] == "manager" for req in api.requests)
+
+
+@pytest.mark.parametrize("change", [
+    "unknown profile", "no agent", "only cached", "retired", "new authority", "new session", "new agent",
+    "new generation", "new epoch", "wrong adoption", "wrong epoch", "wrong generation", "no epoch", "no fences",
+])
+def test_a_refusal_needs_the_same_proven_turn_across_dispatch(tmp_path, monkeypatch, change):
+    from conduit_push import work_broker
+
+    _refusing_agent(monkeypatch, "chat_completions", adopted=change != "only cached")
+    target = gateway_chats.runner().session_authority
+    if change == "unknown profile":
+        target.profile_id = None
+    if change == "only cached":
+        target._runs_own_agent = lambda ref: False
+    if change == "wrong adoption":
+        target.adopted["w1"] = (3, target.adopted["w1"][1])
+
+    def answer(frame):
+        result = {**_LIVE_REFUSAL, "_conduit_loop_refusal": True}  # wire fields prove nothing
+        if change == "no agent":
+            target.adopted["w1"] = (2, None)
+        elif change == "retired":
+            target.retired = True
+        elif change == "new authority":
+            api.connection.authority = types.SimpleNamespace(**vars(target))
+        elif change == "new session":
+            target.sessions["w1"] = types.SimpleNamespace(source="here")
+        elif change == "new agent":
+            target.adopted["w1"] = (2, types.SimpleNamespace(api_mode="chat_completions"))
+        elif change == "new generation":
+            target.executing["w1"] = 3
+        elif change == "new epoch":
+            target.epoch = 2
+        elif change == "wrong epoch":
+            result["authority_epoch"] = 2
+        elif change == "wrong generation":
+            result["execution_generation"] = 3
+        elif change in ("no epoch", "no fences"):
+            del result["authority_epoch"]
+            if change == "no fences":
+                del result["execution_generation"]
+        return result
+
+    broker, api = _redirects(tmp_path, monkeypatch, answer)
+    with pytest.raises(work_broker.BrokerError) as raised:
+        broker.send("w1", "the words")
+    assert raised.value.uncertain and _sent(api) == [("session.redirect", "the words")]
 
 
 def test_under_the_gateway_workstreams_never_use_the_listeners_tui_registry(monkeypatch):
