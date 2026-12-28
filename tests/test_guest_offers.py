@@ -70,7 +70,7 @@ def root(tmp_path):
 
 @pytest.fixture
 def store(root, monkeypatch):
-    monkeypatch.setattr(files, "_validator", lambda: None)  # no Hermes here: the profile's folder and guest-files
+    monkeypatch.setattr(files, "_validator", lambda: (lambda path: path))  # no Hermes here: one that would send it
     clock = Clock()
     return files.GuestFiles(root, ledger_module.Ledger(root, clock=clock), clock=clock)
 
@@ -154,15 +154,15 @@ def test_unsafe_references_get_no_offer(root, store, monkeypatch):
     assert store.offer(mei, str(root / "profiles"), chat=None) is None  # not a regular file
 
 
-def test_without_hermes_only_the_profiles_folder_and_guest_files(root, store, tmp_path):
+def test_without_hermes_only_guest_files(root, store, tmp_path, monkeypatch):
+    chat = _chat("c1", "g_mei", "private")
+    assert store.offer(_guest("g_mei"), str(_reply_file(root)), chat=chat) is not None
+    monkeypatch.setattr(files, "_validator", lambda: None)
     outside = tmp_path / "elsewhere.png"
     outside.write_bytes(b"x")
-    assert store.offer(_guest("g_mei"), str(outside), chat=_chat("c1", "g_mei", "private")) is None
-    other = root / "profiles" / "ami" / "cache" / "x.png"
-    other.parent.mkdir(parents=True)
-    other.write_bytes(b"x")
-    assert store.offer(_guest("g_mei"), str(other), chat=_chat("c1", "g_mei", "private")) is None
-    assert store.offer(_guest("g_mei"), str(_reply_file(root)), chat=None) is not None  # one of the guest's bots
+    assert store.offer(_guest("g_mei"), str(outside), chat=chat) is None
+    assert store.offer(_guest("g_mei"), str(_reply_file(root)), chat=chat) is None
+    assert store.offer(_guest("g_mei"), str(_upload(root, store, "g_mei", chat="c1")), chat=chat) is not None
 
 
 def test_offers_are_per_guest(root, store):

@@ -15,10 +15,13 @@ and that path, while its size and mtime hold (``offer``). ``read_window`` reads
 an offer back in chunks, and answers ``gone`` once the file changed. An offer
 never names a file under the guest lane's folder, another guest's upload
 outside a Shared chat it was sent in, or a path Hermes wouldn't deliver as
-media (``validate_media_delivery_path``). Inside the Hermes root (the owner's
-keys, pairings, memories and chats) only the guest's bots' ``cache`` folders
-and guest-files are offered, whatever Hermes would deliver; without Hermes,
-only those. A user's message offers only the uploads it sent.
+media (``validate_media_delivery_path``; without that check only uploads and
+bots' pictures are offered). Inside Hermes' storage (the owner's keys,
+pairings, memories, chats and Hermes' own caches) a file must also be in a
+media folder (``MEDIA_FOLDERS``) of the bot showing it, whatever Hermes would
+deliver. A fetch holds an offer to the same rule again (``still_shown``), so
+one made before the rule, or before a folder moved, stops too. A user's
+message offers only the uploads it sent.
 
 Limits per guest: GUEST_INCOMING_BYTES of unfinished uploads and
 GUEST_DAY_BYTES uploaded in a day. Unfinished uploads go after INCOMING_TTL_S.
@@ -132,6 +135,10 @@ _REFERENCES = re.compile(r"MEDIA:[ \t]*" + _QUOTED + r"|@(?:file|image):" + _QUO
 _DATA_IMAGE = re.compile(r"!\[[^\]\n]*\]\(data:[^)\s]+\)")
 _BOARD_LINE = re.compile(r"^[ \t]*::conduit-board\{[^}\n]*\}[ \t]*$", re.M)
 _TRAILING = ".,;:!?)]}*_"
+# The folders of a home's ``cache`` that hold media: the ones Hermes itself delivers from, in every home
+# (gateway.platforms.base._MEDIA_DELIVERY_CACHE_SUBDIRS; upstream/test_guest_files_upstream.py compares them). Anything
+# else in ``cache`` is Hermes' own, not media to share.
+MEDIA_FOLDERS = ("images", "audio", "videos", "documents", "screenshots", "generated")
 # Hermes' picture of a bot: its profile's assets/avatar.<ext>, in profiles.get_asset's order.
 AVATAR_EXTS = ("png", "jpg", "webp")
 
@@ -244,6 +251,20 @@ def _validator() -> Optional[Callable[[str], Optional[str]]]:
     except Exception:  # noqa: BLE001 — no Hermes here, or one without it
         return None
     return validate_media_delivery_path
+
+
+def _hermes_delivers(real: str) -> bool:
+    """Whether Hermes would deliver exactly ``real`` as media. False without its check, when the check
+    fails, and when it answers with another file (it maps a sandbox's paths to the host's)."""
+    validate = _validator()
+    if validate is None:
+        return False
+    try:
+        answer = validate(real)
+        return isinstance(answer, (str, os.PathLike)) and os.path.realpath(os.fspath(answer)) == real
+    except Exception as exc:  # noqa: BLE001 — what can't be checked isn't offered
+        logger.info("Media path check failed (%s): no offer", type(exc).__name__)
+        return False
 
 
 def _within(path: str, root: str) -> bool:
@@ -388,21 +409,19 @@ class GuestFiles:
             return None
         if not stat.S_ISREG(info.st_mode) or info.st_size > guest_protocol.MAX_FILE_BYTES:
             return None
-        hermes_root = os.path.realpath(self.root)
         uploads = os.path.realpath(files_root(self.root))
         if _within(real, uploads):
             if not self._upload_offerable(guest, os.path.relpath(real, uploads), chat, chat_id):
                 return None
-        elif _within(real.casefold(), hermes_root.casefold()):
-            # The Hermes root holds the owner's keys, pairings, memories and chats: only its caches
-            # (pictures a bot made) are a guest's to fetch, whatever Hermes would deliver. Compared
-            # case-folded too, so a differently cased path on a case-insensitive disk is no way in.
-            profiles = (chat.profile,) if chat is not None else _granted_profiles(guest)
-            if not self._in_cache(real, profiles) or _within(real.casefold(), os.path.realpath(
-                    self.root / guest_lane.DIRECTORY).casefold()):
+        else:
+            shown_by = chat.profile if chat is not None else bot
+            profiles = (shown_by,) if shown_by is not None else _granted_profiles(guest)
+            try:
+                if not self._well_placed(real, profiles) or not _hermes_delivers(real):
+                    return None
+            except OSError as exc:  # the profiles can't be listed: whose file it is can't be told
+                logger.info("Hermes' folders unreadable (%s): no offer", type(exc).__name__)
                 return None
-        elif not self._deliverable(guest, real, chat):
-            return None
         name = os.path.basename(real)
         if chat is not None:
             chat_id, bot = chat.id, chat.profile
@@ -436,12 +455,16 @@ class GuestFiles:
     def still_shown(self, guest: Any, offer_id: str, *, owner_chat: bool = True) -> bool:
         """Whether ``guest`` may still fetch offer ``offer_id``: its bot is still
         theirs and the chat it was shown in is one they can still see (an owner
-        or Shared chat no longer is once they're Private). With ``owner_chat``
+        or Shared chat no longer is once they're Private), and its file is one
+        that would be offered today (``_still_offerable``). With ``owner_chat``
         false, an offer in an owner's chat stops at the cheap ledger/guest
         checks (the caller rechecks the session off the reading thread). Raises
-        what the ledger raises when it can't be read."""
+        what the ledger raises when it can't be read, OSError when the profiles
+        can't be listed."""
         row = self.ledger.offer(guest.id, offer_id)
         if row is None or row["bot"] is None or row["bot"] not in _granted_profiles(guest):
+            return False
+        if not self._still_offerable(row):
             return False
         if row["chat"] is None:
             return bool(getattr(guest, "active", False))  # a bot's picture
@@ -483,25 +506,53 @@ class GuestFiles:
 
         return guest_chats.can_see(guest, chat, None, self.ledger)
 
-    def _in_cache(self, real: str, profiles: tuple) -> bool:
-        """Under the ``cache`` folder (exact case) of one of ``profiles``: the root's for ``default``,
-        ``profiles/<name>/cache`` for the rest."""
-        parts = Path(os.path.relpath(real, os.path.realpath(self.root))).parts
-        if len(parts) > 1 and parts[0] == "cache":
-            return "default" in profiles
-        return len(parts) > 3 and parts[0] == "profiles" and parts[1] in profiles and parts[2] == "cache"
+    def _still_offerable(self, row: dict) -> bool:
+        """Whether an offer's file still passes the rule offers are made by, so one kept from an older
+        plugin gives nothing a new one wouldn't. An upload keeps the ledger's own rights, a bot's picture
+        stays in that bot's assets. A file gone or swapped is left for ``read_window`` to call ``gone``."""
+        path = row["path"]
+        try:
+            there = stat.S_ISREG(os.lstat(path).st_mode)
+        except (OSError, ValueError):
+            there = False
+        if there and os.path.realpath(path) != path:
+            return False  # a folder on the way is a link now
+        if row["chat"] is None:
+            return _within(path, os.path.realpath(_profile_home(self.root, row["bot"]) / "assets"))
+        if _within(path, os.path.realpath(files_root(self.root))):
+            return True
+        return self._well_placed(path, (row["bot"],)) and (not there or _hermes_delivers(path))
 
-    def _deliverable(self, guest: Any, real: str, chat: Optional[guest_ledger.Chat]) -> bool:
-        validate = _validator()
-        if validate is not None:
-            try:
-                return bool(validate(real))
-            except Exception as exc:  # noqa: BLE001 — what can't be checked isn't offered
-                logger.info("Media path check failed (%s): no offer", type(exc).__name__)
-                return False
-        profiles = (chat.profile,) if chat is not None else _granted_profiles(guest)
-        return any(_within(real, os.path.realpath(_profile_home(self.root, profile) / "cache"))
-                   for profile in profiles)
+    def _well_placed(self, real: str, profiles: tuple) -> bool:
+        """Outside Hermes' storage, or in a media folder of one of ``profiles``. Raises OSError when
+        the profiles can't be listed."""
+        return self._in_media(real, profiles) or not self._in_storage(real)
+
+    def _in_media(self, real: str, profiles: tuple) -> bool:
+        """In one of ``profiles``' MEDIA_FOLDERS (exact case), also one the owner moved out of the
+        Hermes root by a link. Inside the root only the folder itself counts, never where a link leads."""
+        root = os.path.realpath(self.root)
+        in_root = _within(real.casefold(), root.casefold())
+        for profile in profiles:
+            for name in MEDIA_FOLDERS:
+                plain = str(_profile_home(Path(root), profile) / "cache" / name)
+                folder = os.path.realpath(plain)
+                if _within(real, folder) and (folder == plain or not in_root):
+                    return True
+        return False
+
+    def _in_storage(self, real: str) -> bool:
+        """In the Hermes root, or where a profile's home, its cache, a media folder or the guest lane's
+        folder really is when a link moved it. Compared case-folded, so a differently cased path on a
+        case-insensitive disk counts too."""
+        try:
+            profiles = list((self.root / "profiles").iterdir())
+        except FileNotFoundError:
+            profiles = []
+        folders = [self.root / guest_lane.DIRECTORY]
+        for home in (self.root, *profiles):
+            folders += [home, home / "cache", *(home / "cache" / name for name in MEDIA_FOLDERS)]
+        return any(_within(real.casefold(), os.path.realpath(folder).casefold()) for folder in folders)
 
     def read_window(self, guest_id: str, offer_id: str, start: int) -> tuple[dict, list[bytes]]:
         """Up to FILE_WINDOW chunks of an offer from chunk ``start``, and its
