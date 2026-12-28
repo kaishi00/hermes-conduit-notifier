@@ -164,8 +164,7 @@ def settle(home,store,ask,row):
     over, once, whoever gets here first."""
     from . import work_tool as t
     if row.status=='done' and row.last_result:
-        now=store.update(ask.ref,only_if=('waiting',),status='done',last_result=row.last_result,error='')
-        if now is not None:t._deliver_answer(home,store,now,t._ask_bot(ask),row.last_result)
+        now,_=t._accept_local_answer(store,ask,t._ask_bot(ask),row.last_result)
     else:
         now=store.update(ask.ref,only_if=('waiting',),status='failed' if row.status=='failed' else 'stopped',error=row.error or 'closed without an answer')
         chat=t._bot_chat_of(home) or ask.coordinator

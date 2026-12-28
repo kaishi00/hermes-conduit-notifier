@@ -1404,6 +1404,32 @@ class Store:
 
     # The outbox
 
+    @contextmanager
+    def answer_transaction(self) -> Iterator["Store"]:
+        """One local answer, including the routing checks, slot and outbox.
+        Only this private view shares the transaction, never other callers
+        of this Store. The broker runs after the context exits.
+        """
+        with self._db() as con:
+            class AnswerStore(Store):
+                @contextmanager
+                def _db(self, write=True):
+                    # A routing check can catch a failed write and defer to
+                    # the Bot Chat. Don't commit half a slot claim with it.
+                    if not write:
+                        yield con
+                        return
+                    con.execute("SAVEPOINT answer_step")
+                    try:
+                        yield con
+                    except BaseException:
+                        con.execute("ROLLBACK TO answer_step")
+                        raise
+                    finally:
+                        con.execute("RELEASE answer_step")
+
+            yield AnswerStore(self.home)
+
     def outbox_add(self, ref: str, kind: str, target: str, text: str, own: bool = False, *, item: str = "",
                    wake_answer_chars: Optional[int] = None) -> str:
         """Written before Hermes is asked, so a send a restart cut off can be

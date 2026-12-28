@@ -4195,13 +4195,11 @@ def _reply(home: Path, store: work_store.Store, args: dict, worker: Optional[wor
     if store.update(ask.ref, only_if=("running",), status="done", last_result=answer, error="") is None:
         return {"ok": False, "ref": ask.ref, "error": "answered", "note": f"{ask.ref} was closed meanwhile."}
     asker_store = work_store.Store(asker_home)
-    stored = asker_store.update(theirs.ref, only_if=("waiting",), status="done", last_result=answer, error="")
-    name = _bot_name(home)
-    if stored is None or theirs.closed_at:
+    _, where = _accept_local_answer(asker_store, theirs, _bot_name(home), answer)
+    if not where:
         return {"ok": True, "ref": ask.ref, "status": "done",
                 "note": f"Answered {ask.ref}. {_ask_bot(ask)} had stopped waiting on it, so it's only kept."
                         + entries(ask)}
-    where = _deliver_answer(asker_home, asker_store, stored, name, answer)
     return {"ok": True, "ref": ask.ref, "status": "done",
             "note": f"Answered {ask.ref}; it went to {where}." + entries(ask)}
 
@@ -4387,10 +4385,27 @@ def _reply_directory(home: Path, ask: work_store.Work, args: dict) -> str:
         return ""
 
 
-def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: work_store.Work, name: str,
-                    answer: str) -> str:
-    """The answer to an ask, where the ask said it goes: queued into the
-    asking bot's workstream that needed it, or to the asking Bot Chat."""
+def _accept_local_answer(store: work_store.Store, ask: work_store.Work, name: str,
+                         answer: str) -> tuple[Optional[work_store.Work], str]:
+    """Both work_reply and the quiet-ask check may bring the same answer.
+    Only the winner records it. Never leave a done ask with its workstream
+    delivery still to be written (#2107)."""
+    with store.answer_transaction() as tx:
+        current = tx.by_ask(ask.ask_id, "ask_out")
+        if (not current or current.ref != ask.ref or current.closed_at or current.executor != ask.executor
+                or current.coordinator != ask.coordinator or current.reply_to != ask.reply_to
+                or current.requested_by != ask.requested_by):
+            return None, ""
+        stored = tx.update(ask.ref, only_if=("waiting",), status="done", last_result=answer, error="")
+        if stored is None:
+            return None, ""
+        staged = _stage_answer(store.home, tx, stored, name, answer)
+    return stored, _deliver_answer(store.home, store, stored, name, answer, staged=staged)
+
+
+def _stage_answer(asker_home: Path, asker_store: work_store.Store, theirs: work_store.Work, name: str,
+                  answer: str) -> tuple:
+    """Reserve and write an eligible workstream send. Empty means Bot Chat."""
     asker = _bot_name(asker_home)
     target = (theirs.reply_to or {})
     if target.get("to") == "work":
@@ -4418,6 +4433,20 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
                 asker_store.outbox_add(needs.ref, "answer", needs.session_id, text, item=item)
             else:
                 item = asker_store.outbox_add(needs.ref, "answer", needs.session_id, text)
+            return needs, text, item, passive
+    return ()
+
+
+def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: work_store.Work, name: str,
+                    answer: str, *, staged: Optional[tuple] = None) -> str:
+    """The answer to an ask, where the ask said it goes: queued into the
+    asking bot's workstream that needed it, or to the asking Bot Chat."""
+    asker = _bot_name(asker_home)
+    if (theirs.reply_to or {}).get("to") == "work":
+        if staged is None:  # Incoming over a Link.
+            staged = _stage_answer(asker_home, asker_store, theirs, name, answer)
+        if staged:
+            needs, text, item, passive = staged
             try:
                 _worktree_back(asker_store, needs.ref)
                 yolo = _yolo(asker_home, asker_store, needs.ref)
