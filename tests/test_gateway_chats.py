@@ -906,6 +906,97 @@ def test_the_work_broker_runs_a_bots_workstreams_on_the_authority_by_its_profile
     assert len(api.requests) == asked
 
 
+# What Hermes' session.redirect answers when the running turn's agent refused the words (notifier issue 2112).
+_LIVE_REFUSAL = {"status": "rejected", "text": "x", "execution_generation": 2, "authority_epoch": 1}
+
+
+def _refusing_agent(monkeypatch, api_mode, adopted=True):
+    """The gateway of this process, with a chat w1 whose agent runs on ``api_mode``."""
+    agent = types.SimpleNamespace(api_mode=api_mode)
+    authority = types.SimpleNamespace(sessions={"w1": types.SimpleNamespace(source="here")},
+                                      adopted={"w1": (2, agent)} if adopted else {})
+    runner = types.SimpleNamespace(session_authority=authority, _session_key_for_source=lambda source: source,
+                                   _resident_agent_for={"here": agent}.get)
+    monkeypatch.setitem(sys.modules, "gateway.run_api", types.SimpleNamespace(_ACTIVE_RUNNER=runner))
+    monkeypatch.delitem(sys.modules, "gateway.session_authorities", raising=False)
+
+
+def _redirects(tmp_path, monkeypatch, *replies):
+    """A broker whose running turn answers each redirect in turn, the last one from then on."""
+    from conduit_push import work_broker
+
+    left = list(replies)
+    monkeypatch.setattr(work_broker, "REDIRECT_RETRY_S", 0)
+    return _broker(tmp_path, {
+        "session.resume": {"result": {"session_id": "w1", "stored_session_id": "w1", "running": True}},
+        "session.redirect": lambda frame: {"result": left.pop(0) if len(left) > 1 else left[0]},
+        "prompt.submit": {"result": {"status": "queued", "admission_id": "a1"}}}, {"w1"}, monkeypatch)
+
+
+def _sent(api):
+    return [(frame["method"], frame["params"]["text"]) for frame in api.requests if "text" in frame["params"]]
+
+
+@pytest.mark.parametrize("adopted", [True, False])
+def test_words_refused_as_the_reply_ends_start_the_next_turn(tmp_path, monkeypatch, adopted):
+    """Notifier issue 2112: a voice message sent as a reply finished was lost. Hermes' agent refused it between its
+    last request and the turn's end, keeping nothing, and that read as maybe delivered."""
+    _refusing_agent(monkeypatch, "chat_completions", adopted)
+    # The turn ends meanwhile: gateway_chats answers its stale_generation as a bare refusal.
+    broker, api = _redirects(tmp_path, monkeypatch, _LIVE_REFUSAL, {"status": "rejected"})
+    receipt = {}
+    assert broker.send("w1", "", compose=lambda runtime_id, running: ("the words", "auto", "the whole message"),
+                       submission_id="m1", receipt=receipt) == ("queued", "w1")
+    assert _sent(api) == [("session.redirect", "the words")] * 2 + [("prompt.submit", "the whole message")]
+    assert api.requests[-1]["params"]["submission_id"] == "m1" and receipt["admission_id"] == "a1"
+
+
+def test_words_refused_between_two_requests_still_reach_the_running_turn(tmp_path, monkeypatch):
+    _refusing_agent(monkeypatch, "anthropic_messages")
+    broker, api = _redirects(tmp_path, monkeypatch, _LIVE_REFUSAL, {"status": "redirected"})
+    assert broker.send("w1", "the words") == ("redirected", "w1")
+    assert _sent(api) == [("session.redirect", "the words")] * 2
+
+
+def test_words_the_turn_keeps_refusing_wait_behind_it(tmp_path, monkeypatch):
+    from conduit_push import work_broker
+
+    _refusing_agent(monkeypatch, "chat_completions")
+    broker, api = _redirects(tmp_path, monkeypatch, _LIVE_REFUSAL)
+    assert broker.send("w1", "the words") == ("queued", "w1")
+    assert _sent(api) == [("session.redirect", "the words")] * work_broker.REDIRECT_ATTEMPTS + [
+        ("prompt.submit", "the words")]
+
+
+@pytest.mark.parametrize("api_mode, reply", [
+    ("codex_app_server", _LIVE_REFUSAL),  # it can take words its answer was too late to confirm
+    (None, _LIVE_REFUSAL),  # an agent that doesn't say
+    ("chat_completions", {**_LIVE_REFUSAL, "delivered": True}),
+])
+def test_words_that_may_have_reached_the_turn_never_go_twice(tmp_path, monkeypatch, api_mode, reply):
+    from conduit_push import work_broker
+
+    _refusing_agent(monkeypatch, api_mode)
+    broker, api = _redirects(tmp_path, monkeypatch, reply)
+    with pytest.raises(work_broker.BrokerError) as raised:
+        broker.send("w1", "the words")
+    assert raised.value.uncertain and raised.value.submitted
+    assert _sent(api) == [("session.redirect", "the words")]
+
+
+def test_a_refusal_whose_agent_cant_be_read_may_have_been_delivered(monkeypatch):
+    assert gateway_chats.refusal_kept_nothing("w1") is False  # no gateway in this process
+    _refusing_agent(monkeypatch, "chat_completions")
+    assert gateway_chats.refusal_kept_nothing("w1") is True
+    assert gateway_chats.refusal_kept_nothing("w2") is False  # not open here
+
+    def fail(session_id):
+        raise gateway_chats.AgentLookupError("another way")
+    _refusing_agent(monkeypatch, "chat_completions", adopted=False)
+    monkeypatch.setattr(gateway_chats, "authority_agent", fail)
+    assert gateway_chats.refusal_kept_nothing("w1") is False
+
+
 def test_under_the_gateway_workstreams_never_use_the_listeners_tui_registry(monkeypatch):
     from conduit_push import work_broker
 

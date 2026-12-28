@@ -1810,6 +1810,29 @@ def test_a_definite_refusal_can_fall_back_and_retry(evidence, no_retry_wait):
     assert len(server.methods("session.steer")) == len(server.methods("session.redirect")) == 2
 
 
+def test_a_change_hermes_own_loop_refused_goes_again(monkeypatch, no_retry_wait):
+    """Notifier issue 2112: refused between two requests, it left nothing behind."""
+    grant, server = running_job()
+    asked = []
+    monkeypatch.setattr(api.core, "_refusal_kept_nothing", lambda sid: asked.append(sid) or True)
+    server.results["session.redirect"] = lambda params: (
+        {"status": "rejected", "execution_generation": 4, "authority_epoch": 1}
+        if len(server.methods("session.redirect")) == 1 else {"status": "redirected"})
+    assert follow_up(grant)["outcome"] == "interrupted"
+    assert len(server.methods("session.redirect")) == 2 and asked == ["rt-1"]
+    # Said to be delivered, it's never asked about.
+    server.results["session.redirect"] = {"status": "rejected", "delivered": True}
+    assert follow_up(grant, "make it Sam")["outcome"] == "unconfirmed" and asked == ["rt-1"]
+
+
+def test_a_plugin_from_before_the_update_leaves_a_refused_change_unconfirmed(monkeypatch, no_retry_wait):
+    grant, server = running_job()
+    monkeypatch.setattr(api.core, "_gateway_runner", lambda: object())
+    monkeypatch.setattr(api.core, "_gateway_chats", lambda: types.SimpleNamespace())
+    server.results["session.redirect"] = {"status": "rejected", "execution_generation": 4}
+    assert follow_up(grant)["outcome"] == "unconfirmed"
+
+
 def test_a_change_or_unknown_kind_still_redirects():
     for kind in ("change", "pause", ""):
         grant, server = running_job()
