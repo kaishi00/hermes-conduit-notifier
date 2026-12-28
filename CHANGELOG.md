@@ -15,6 +15,18 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.356.1 (2026-12-28)
+
+### Fixes
+
+- Asking again for a call at a time that just rang could ring your phone twice.
+- Turning a paused call watch into a call at a time could start it again without
+  saying so, if Hermes couldn't pause it.
+- A call at a time given with seconds is set to the minute, the time it's said
+  back as.
+- A call in a few hours, asked for just before the clocks change, is said at the
+  time your clock will show.
+
 ## 0.356.0 (2026-12-28)
 
 ### New and improved
