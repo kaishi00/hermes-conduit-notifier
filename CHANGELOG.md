@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.358.0 (2026-12-28)
+
+### New and improved
+
+- Opening a Bot Chat or group chat on one device clears its unread dot on your
+  other devices too, once their Conduit is updated.
+
 ## 0.357.6 (2026-12-28)
 
 ### Fixes
