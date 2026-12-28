@@ -32,11 +32,13 @@ runs none of these: the caller says the tool isn't available.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import contextvars
 import json
 import logging
 import sys
+import threading
 import types
 from typing import Any, Callable, Iterator, Optional
 
@@ -95,14 +97,47 @@ def _as_inner(on: bool) -> Iterator[None]:
         _inner.reset(token)
 
 
+# The turn each chat's latest tool call was in, by session (or task) id: a
+# tool's handler isn't told its turn, only the pre_tool_call hook is.
+_MAX_TURNS = 256
+_turns: "collections.OrderedDict[str, str]" = collections.OrderedDict()
+_turns_lock = threading.Lock()
+
+
+def note_turn(session_id: Any, task_id: Any, turn_id: Any) -> None:
+    """Remembers the turn of a tool call about to run (the plugin's
+    pre_tool_call hook), for the calls its handler makes. A call in no turn
+    forgets the last one."""
+    key = str(session_id or task_id or "")
+    if not key:
+        return
+    with _turns_lock:
+        _turns.pop(key, None)
+        if turn_id:
+            _turns[key] = str(turn_id)
+            while len(_turns) > _MAX_TURNS:
+                _turns.popitem(last=False)
+
+
+def _turn_of(session_id: Any, task_id: Any) -> Optional[str]:
+    with _turns_lock:
+        return _turns.get(str(session_id or task_id or ""))
+
+
 def run(name: str, args: dict[str, Any], *, session_id: Any = None, task_id: Any = None, turn_id: Any = None,
         own_rules: bool = True) -> Any:
     """``name`` with ``args`` through Hermes' dispatch: its result as Hermes
     returns it (a JSON string, or a ``_multimodal`` dict), a guard's refusal
-    included. Raises ``LookupError`` on a Hermes without the dispatcher."""
+    included. Raises ``LookupError`` on a Hermes without the dispatcher.
+
+    A call made inside one of the plugin's own tool calls (``own_rules``
+    False) belongs to that call's turn: a guard may refuse one in no turn
+    (notifier#2083)."""
     call = dispatcher()
     if call is None:
         raise LookupError("this Hermes has no tool dispatcher")
+    if turn_id is None and not own_rules:
+        turn_id = _turn_of(session_id, task_id)
     ids = {key: str(value) for key, value in (("session_id", session_id), ("task_id", task_id),
                                               ("turn_id", turn_id)) if value}
     with _as_inner(not own_rules):
