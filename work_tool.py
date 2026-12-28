@@ -11418,11 +11418,12 @@ _SHORT_WORDS = frozenset("on in to of is it up at be do as or if by an my we so 
 
 
 # Scripts written without spaces between words: Chinese and Japanese, Thai, Lao, Burmese and Khmer. The Thai to
-# Khmer blocks hold their vowel signs too, which \w leaves out.
-_UNSPACED = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff"
+# Khmer blocks hold their vowel signs too, which \w leaves out; their digits stay out, so a number is one word.
+_UNSPACED = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff\u0e00-\u0e4f\u0e5a-\u0ecf\u0eda-\u0eff\u1000-\u103f\u104a-\u108f\u109a-\u109f\u1780-\u17df\u17ea-\u17ff"
 _UNSPACED_RUN = re.compile(f"[{_UNSPACED}]+")
-# A letter or a digit of any other script. India's write their vowels as marks (U+0964 and U+0965 are full stops).
-_WORD = re.compile(r"(?:[^\W_]|[\u0300-\u036f\u0900-\u0963\u0966-\u0dff])+(?:\.[0-9]+)*")
+# A letter or a digit of any other script. India's write their vowels as marks (U+0964 and
+# U+0965 are full stops), Hebrew and Arabic may.
+_WORD = re.compile(r"(?:[^\W_]|[\u0300-\u036f\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0900-\u0963\u0966-\u0dff])+(?:\.[0-9]+)*")
 
 
 def _words(value: Any) -> set[str]:

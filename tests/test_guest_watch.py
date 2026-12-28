@@ -1,6 +1,7 @@
 """A guest's Apple Watch: its own device, let in by the guest's iPhone and never more than it (guest.watch)."""
 import json
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 from test_guest_join import (WAIT, GuestApp, Waits, _frame, _joined, _payload, _revocable, _until, fast,  # noqa: F401
@@ -272,6 +273,24 @@ def test_an_invite_no_longer_kept_leaves_no_sender_behind(host, tmp_path, mailbo
     assert phone.device not in host.watch_asked and phone.device not in host.watch_invites
 
 
+def test_a_revoked_guests_watch_invite_goes_with_them(host, tmp_path, mailbox_url, monkeypatch):
+    phone, welcome, _ = _joined(host, tmp_path, mailbox_url)
+    host.records.invite("Ben", "shared", ("laifu",))  # so the lane still reads once the guest is gone
+    host.poll_once(wait=0)
+    waiting = _invited(host, phone)["invite"]
+    host.watch_invites.clear()  # as after a restart
+    handlers.revoke(host.root, welcome["guest"], loop=host)
+    assert waiting not in host.records.invite_ids()
+    with monkeypatch.context() as down:
+        def fails(wait):
+            raise RuntimeError("the mailbox didn't answer")
+        down.setattr(host.lane, "read_once", fails)
+        with pytest.raises(RuntimeError):
+            host.poll_once(wait=0)
+    host.poll_once(wait=0)  # the read that failed didn't use the sweep up
+    assert waiting not in host.lane.invite_senders()
+
+
 def test_a_join_finished_after_a_crash_makes_the_oldest_give_way_too(host, tmp_path, mailbox_url, monkeypatch):
     phone, welcome, _ = _joined(host, tmp_path, mailbox_url)
     for i in range(records_module.WATCHES_PER_DEVICE):
@@ -315,6 +334,11 @@ def test_removing_a_watch_stops_only_what_it_sent(root, api, fast):  # noqa: F81
             assert loop.poll_once(wait=0) == 1
             assert _until(lambda: loop.lane.to(device, protocol.STREAM))
         loop.live_audience("turn-3001").add(peer("dev-w"))
+        with loop.records._update() as state:  # a removal cut short: off the record, its turn still going
+            state.guests[guest.id] = replace(state.guests[guest.id], devices=tuple(
+                d for d in state.guests[guest.id].devices if d.id != "dev-w"))
+        assert loop._goes_on(loop.ledger.get("turn-3001"), {"dev-x"})
+        assert not loop._goes_on(loop.ledger.get("turn-3002"), {"dev-x"})
 
         handlers.remove_device(root, guest.id, "dev-w", loop=loop)
         assert loop.ledger.get("turn-3002").failure == "stopped"

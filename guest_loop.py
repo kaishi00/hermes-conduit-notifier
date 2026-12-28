@@ -536,12 +536,14 @@ class GuestLoop:
             self._swept_at = time.monotonic()
             self.sweep_invite_senders()
         self.files.sweep_if_due()
-        sweep_after, self._sweep_soon = self._sweep_soon, False
+        sweep_after = self._sweep_soon
         handled = 0
         # A turn a restart cut off keeps its chat busy until it ends here, and a gateway still starting
         # can't end it yet: look again soon, then less often, not a whole long read later.
         self._recover_misses = 0 if self._recovered else min(self._recover_misses + 1, 8)
         read = self.lane.read_once(wait if self._recovered else min(wait, 2 ** (self._recover_misses - 1)))
+        if sweep_after:
+            self._sweep_soon = False  # only now: a read that failed leaves it for the next one
         for index, (peer, opened) in enumerate(read):
             if not self.holding():
                 # stop() came, or the lease went, while the read was out: nothing more starts here.
@@ -701,10 +703,12 @@ class GuestLoop:
                 and record is not None and record.still_grants(guest, current.profile))
 
     def _goes_on(self, turn: guest_ledger.Turn, devices: Optional[Collection[str]]) -> bool:
-        """Whether removing ``devices`` leaves this turn running: another of the guest's devices sent
-        it, and this process runs it. One nobody here can name the sender of doesn't go on."""
+        """Whether removing ``devices`` leaves this turn running: one of the guest's other devices sent
+        it, and this process runs it. That's one their record still has, so asking again stops a Watch
+        whose removal was cut short too. One nobody here can name the sender of doesn't go on."""
         audience = self.live_audience(turn.id) if devices is not None else None
-        if audience is None or audience.sender in devices:
+        if audience is None or audience.sender in devices or audience.sender not in {
+                d.id for d in getattr(self.records.get(turn.guest_id), "devices", ())}:
             return False
         audience.drop(devices)
         return True

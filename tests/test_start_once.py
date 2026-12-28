@@ -149,5 +149,7 @@ def test_titles_without_spaces_that_share_only_the_kind_of_job_are_two_tasks():
     assert alike("修复登录页面崩溃", "修复登录页面的崩溃")
     assert not alike("修复登录页面崩溃", "修复支付页面崩溃")
     assert not alike("修复端口 8080 崩溃", "修复端口 9090 崩溃")
+    assert not alike("แก้ปัญหา ๑๒๓", "แก้ปัญหา ๑๒๔")
+    assert work._words("كَتَبَ الرسالة") == {"كَتَبَ", "الرسالة"}
     # A long brief shares a few neighbouring characters with any other: no reason to call one the next step of the other.
     assert work._words("Fix the login page in v3.12") == {"fix", "login", "page", "v3.12"}

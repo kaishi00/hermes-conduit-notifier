@@ -808,6 +808,7 @@ class GuestRecords:
     def revoke(self, guest_id: str) -> Guest:
         with self._update() as state:
             observed = self._observe_in_state(state, guest_id)
+            self._drop_watch_invites(state, {d.id for d in observed.devices})
             if observed.revoked_at is None:
                 guest = replace(observed, revoked_at=int(self._clock()))
                 state.guests[guest_id] = guest

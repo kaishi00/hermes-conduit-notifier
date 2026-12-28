@@ -1025,8 +1025,8 @@ def _forget_watch_asks(loop: "GuestLoop", device_ids: list[str]) -> None:
     """These devices are gone, and any invite waiting for one's Watch with them."""
     for device_id in device_ids:
         loop.watch_asked.pop(device_id, None)
-        if loop.watch_invites.pop(device_id, None) is not None:
-            loop.sweep_invites_soon()
+        loop.watch_invites.pop(device_id, None)
+    loop.sweep_invites_soon()  # an invite another process made, or one from before a restart, isn't in these
 
 
 def _trim_watches(loop: "GuestLoop", guest: guest_records.Guest, parent: str, *, joined: str) -> None:
