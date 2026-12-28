@@ -145,6 +145,21 @@ def test_a_folder_linked_inside_the_root_is_no_media_folder(root, store):  # noq
     assert store.offer(_guest("g_mei"), str(path), chat=_shown("rei")) is None
 
 
+@pytest.mark.parametrize("moved_to", ["profiles/rei/cache/images/kept", "../elsewhere"])
+def test_the_guest_records_are_never_offered_wherever_a_link_puts_them(root, store, moved_to):  # noqa: F811
+    kept = root / moved_to
+    kept.mkdir(parents=True)
+    (root / "conduit-guests").symlink_to(kept)
+    mei = _guest("g_mei")
+    store.ledger.add_chat(_shown("rei"))
+    chat = store.ledger.chat("c1")
+    beside = _put(root / "profiles" / "rei" / "cache" / "images" / "a.png")
+    assert store.offer(mei, str(beside), chat=chat) is not None
+    record = _put(kept / "a.png")
+    assert store.offer(mei, str(record), chat=chat) is None
+    assert _fetch(store, mei, _old_offer(store, record)) == "not_yours"
+
+
 def test_a_cache_moved_to_another_disk_follows_the_same_rule(root, store, tmp_path):  # noqa: F811
     for bot in ("rei", "ami"):
         (tmp_path / "disk" / bot).mkdir(parents=True)

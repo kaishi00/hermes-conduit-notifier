@@ -524,8 +524,10 @@ class GuestFiles:
         return self._well_placed(path, (row["bot"],)) and (not there or _hermes_delivers(path))
 
     def _well_placed(self, real: str, profiles: tuple) -> bool:
-        """Outside Hermes' storage, or in a media folder of one of ``profiles``. Raises OSError when
-        the profiles can't be listed."""
+        """Outside Hermes' storage, or in a media folder of one of ``profiles``; never in the guest
+        lane's folder, wherever a link puts it. Raises OSError when the profiles can't be listed."""
+        if _within(real.casefold(), os.path.realpath(self.root / guest_lane.DIRECTORY).casefold()):
+            return False
         return self._in_media(real, profiles) or not self._in_storage(real)
 
     def _in_media(self, real: str, profiles: tuple) -> bool:
@@ -542,14 +544,14 @@ class GuestFiles:
         return False
 
     def _in_storage(self, real: str) -> bool:
-        """In the Hermes root, or where a profile's home, its cache, a media folder or the guest lane's
-        folder really is when a link moved it. Compared case-folded, so a differently cased path on a
-        case-insensitive disk counts too."""
+        """In the Hermes root, or where a profile's home, its cache or a media folder really is when a
+        link moved it. Compared case-folded, so a differently cased path on a case-insensitive disk
+        counts too."""
         try:
             profiles = list((self.root / "profiles").iterdir())
         except FileNotFoundError:
             profiles = []
-        folders = [self.root / guest_lane.DIRECTORY]
+        folders = []
         for home in (self.root, *profiles):
             folders += [home, home / "cache", *(home / "cache" / name for name in MEDIA_FOLDERS)]
         return any(_within(real.casefold(), os.path.realpath(folder).casefold()) for folder in folders)
