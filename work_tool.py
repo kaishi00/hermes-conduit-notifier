@@ -8031,7 +8031,9 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
                 and _cut(text, DIGEST_RESULT_CHARS) == _cut(settled.last_result, DIGEST_RESULT_CHARS)):
             work_replay.remember_report(home, settled, line + options, included)
         check = ""
-        if (settled.status == "waiting" and settled.last_result and text not in ("", "[SILENT]", "Still working.")
+        # One sent while its job goes on counts too: when that wait runs out, this is the report its card has.
+        if ((settled.status == "waiting" or settled.status == "running" and work_runtime.state(store, work.ref) == "waiting")
+                and settled.last_result and text not in ("", "[SILENT]", "Still working.")
                 and not _in_room(work) and not _call_of(work)):
             from . import work_resolution
             check = work_resolution.report_key(settled)

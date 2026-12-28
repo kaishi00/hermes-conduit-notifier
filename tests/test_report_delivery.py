@@ -4,7 +4,8 @@ import sqlite3
 
 import pytest
 
-from test_assignment_runtime import (BOT_CHAT, WORKER, assign, bots, call, end, hermes, home, on, rt, runtime, work)
+from test_assignment_runtime import (BOT_CHAT, WORKER, assign, bots, call, end, hermes, home, launch, on, rt, runtime,
+                                     snapshot, work)
 
 # Exercise the real wake against test_work's in-memory Hermes session methods.
 wake = work.work_broker.Broker.wake
@@ -108,3 +109,36 @@ def test_an_update_too_old_to_send_after_a_restart(runtime, on, hermes, monkeypa
     assert not on.outbox_pending()
     assert card(on)["report_delivery_unconfirmed"]
     assert len(hermes.named("prompt.submit")) == 1
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_a_report_sent_while_its_job_ran(told, runtime, on, hermes, monkeypatch):
+    assign(on, hermes)
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    launch(runtime, "proc_0123456789ab", 61)
+    hermes.refuse["prompt.submit"] = {"code": 403, "message": "permission_denied"}
+    end(runtime, "Half of it is done.", None)
+    assert (card(on)["status"], card(on)["assignment_state"]) == ("running", "waiting")
+    assert "report_delivery_unconfirmed" not in card(on)  # it goes on by itself
+    if told:
+        hermes.refuse.clear()
+    rt.escalate(on, snapshot(on), "assignment deadline reached")
+    assert (card(on)["status"], card(on)["assignment_state"]) == ("waiting", "blocked")
+    assert "report_delivery_unconfirmed" not in card(on)  # the notice of that is still to go out
+    work.flush_wakes()
+    assert on.get("W1").last_result == "Half of it is done."
+    # Told that the wait ran out, the bot has something to check, whatever became of the report.
+    assert card(on).get("report_delivery_unconfirmed", False) is not told
+
+
+def test_a_condensed_chat_keeps_the_hint(runtime, on, hermes, monkeypatch):
+    from test_semantic_routes import routes
+    assign(on, hermes)
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    hermes.refuse["prompt.submit"] = {"code": 403, "message": "permission_denied"}
+    end(runtime, "The saved report.", None)
+    monkeypatch.setattr(work.work_intent, "chain", lambda home, sid: [sid, WORKER])
+    assert routes.compact(on, on.get("W1"), "condensed")
+    assert card(on)["session_id"] == "condensed" and card(on)["report_delivery_unconfirmed"]
