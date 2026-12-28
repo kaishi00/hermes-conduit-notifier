@@ -166,6 +166,8 @@ def _model_kept(value: Any) -> bool:
     """A kept Workstream Model: a model, or a reasoning level on the Bot Chat's."""
     return isinstance(value, dict) and (_filled(value.get("model")) or _filled(value.get("reasoning_effort")))
 
+# When the bot an ask went to last said where it stands, by the ask's id.
+HEARD = "ask-heard:"
 KINDS = ("workstream", "ask_out", "ask_in")
 # "needs_you": waiting on an approval or a question from the user;
 # "waiting": an ask_out whose answer hasn't come; "ready": finished with
@@ -1179,7 +1181,12 @@ class Store:
                 return False
             con.execute("INSERT OR REPLACE INTO routine_heartbeats (ask_id, peer, receipt, received_at) "
                         "VALUES (?, ?, ?, ?)", (ask_id, peer, uuid.uuid4().hex[:16], time.time()))
+            con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (HEARD + ask_id, str(time.time())))
         return True
+
+    def ask_heard(self, ask_id: str) -> None:
+        """The bot asked said where the ask stands. Kept apart from the heartbeat, which goes once it's read."""
+        self.set_meta(HEARD + ask_id, str(time.time()))
 
     def routine_pending(self) -> list[dict]:
         return self._read("SELECT p.*, w.ref FROM routine_heartbeats p JOIN work w ON w.ask_id = p.ask_id "

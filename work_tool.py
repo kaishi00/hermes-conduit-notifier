@@ -3605,6 +3605,7 @@ def _ask(home: Path, store: work_store.Store, args: dict, coordinator: str, *,
     _queue_wake(target_home, target_chat, line, kind="ask", ref=theirs.ref)
     # Its own copy looks after it; one that isn't loaded yet arms this when it is.
     getattr(copy_for(target_home) or sys.modules[__name__], 'work_stall', work_stall).watch(target_home)
+    work_stall.watch(home)  # and for this bot, should the answer never come (notifier issue 2104)
     directory_tool.ask_sent(_here(home), entry)
     where = (f"into {needs.ref}" if needs is not None and needs.status != "interrupted" else
              f"to you as a work update ({needs.ref} is interrupted, waiting on the user)" if needs is not None else
@@ -3702,6 +3703,7 @@ def _ask_far(home: Path, store: work_store.Store, far: work_links.FarBot, asked:
         return {"ok": False, "ref": asked.ref, "error": "hermes",
                 "note": f"The ask to {far.label} couldn't be queued just now, so nothing was sent. Try again in "
                         "a moment."}
+    work_stall.watch(home)
     where = (f"into {needs.ref}" if needs is not None and needs.status != "interrupted" else
              f"to you as a work update ({needs.ref} is interrupted, waiting on the user)" if needs is not None else
              "to you as a work update")
@@ -4283,6 +4285,7 @@ def _reply_open(home: Path, store: work_store.Store, ask: work_store.Work, text:
             logger.warning("conduit_push: could not save routine progress; sending normally", exc_info=True)
     else:
         _supersede_routine(work_store.Store(asker_home), ask.ask_id)
+        _ask_heard(work_store.Store(asker_home), ask.ask_id)
     # Only actual deliveries count. Linked notes still count: older peers wake immediately.
     name = _bot_name(home)
     # A note, which needs no answer: named for this bot, so the asking Bot
@@ -4345,6 +4348,13 @@ def _supersede_routine(store: work_store.Store, ask_id: str) -> None:
         logger.debug("conduit_push: could not retire earlier routine progress", exc_info=True)
 
 
+def _ask_heard(store: work_store.Store, ask_id: str) -> None:
+    try:
+        store.ask_heard(ask_id)
+    except Exception:  # noqa: BLE001 — never block the message on it
+        logger.debug("conduit_push: could not keep when an ask was heard of", exc_info=True)
+
+
 def _progress_ask(home: Path, link_id: str, body: dict) -> bool:
     """Whether a Link progress note is handled here (stale or buffered).
     Unrecognized progress shapes always take the ordinary delivery path."""
@@ -4361,6 +4371,7 @@ def _progress_ask(home: Path, link_id: str, body: dict) -> bool:
         store.routine_progress(asked.ask_id, peer)
         return True  # stored, or overtaken by a close while obtaining the write lock
     _supersede_routine(store, asked.ask_id)
+    _ask_heard(store, asked.ask_id)
     return False
 
 
@@ -8859,6 +8870,8 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         store.set_workstream_model(picked)
     if "coordination" in body:
         store.set_coordination(body["coordination"])
+        # Its looks stopped while it was off. Its own copy looks after it.
+        getattr(copy_for(home) or sys.modules[__name__], 'work_stall', work_stall).watch(home)
     if 'impact_route' in body:store.set_meta('impact_route',body['impact_route'])
     if "managed_work_host" in body:
         # Conduit's own ask (2.8.0 and later): a choice already made stands.
