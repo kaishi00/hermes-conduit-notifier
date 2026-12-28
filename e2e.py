@@ -69,7 +69,7 @@ MAX_CT_CHARS = 2600
 # relay because it routes on it.
 INNER_FIELDS = ("title", "body", "session_id", "profile", "profile_name", "gateway", "stored_session_id", "decision", "call",
                 "locate", "maps", "title_label", "session_title", "headline", "count", "private", "room", "place",
-                "feed", "guest", "pulse_due", "ring")
+                "feed", "guest", "pulse_due", "confirm", "ring")
 # How much a reply push may interrupt (events.PUSH_LEVELS): routing beside the envelope.
 # The body every push had before a reply's grew (events.BODY_MAX), for one that doesn't fit.
 SHORT_BODY = 500
@@ -319,6 +319,11 @@ def seal_event(
                 "n": b64u(nonce), "ct": ct}
 
     envelope = attempt(inner)
+    if envelope is None and isinstance(inner.get("confirm"), dict) and "text" in inner["confirm"]:
+        # A confirm prompt too long for the push: its notification offers
+        # Reject and Review but no Approve (hermes-conduit issue 5409).
+        inner = {**inner, "confirm": {"id": inner["confirm"]["id"]}}
+        envelope = attempt(inner)
     if envelope is None and decision is not None and "command" in decision:
         # An approval's command doesn't fit beside the rest: the card goes
         # without it, so its notification offers Deny and Review but no

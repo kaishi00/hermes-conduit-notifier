@@ -1616,6 +1616,8 @@ routes:
   - DELETE /boards/taps
   - POST /boards/taps
   - POST /boards/ui
+  - GET /bots/read
+  - POST /bots/read
   - POST /browser/closed
   - GET /calls
   - PUT /calls
@@ -1768,6 +1770,7 @@ routes:
   - GET /plugin-catalog
   - GET /predict
   - POST /predict
+  - POST /present/answer
   - POST /present/exchange
   - GET /profiles/avatars
   - GET /profiles/plugin

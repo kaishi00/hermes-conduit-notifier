@@ -15,6 +15,19 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.359.0 (2026-12-28)
+
+### New and improved
+
+- A confirmation Hermes asks for can be approved or rejected from its notification, on the iPhone or the Apple Watch. Approve needs end-to-end encryption and Full previews, so the notification shows everything it covers (needs the next Conduit app).
+
+## 0.358.0 (2026-12-28)
+
+### New and improved
+
+- Opening a Bot Chat or group chat on one device clears its unread dot on your
+  other devices too, once their Conduit is updated.
+
 ## 0.357.6 (2026-12-28)
 
 ### Fixes
