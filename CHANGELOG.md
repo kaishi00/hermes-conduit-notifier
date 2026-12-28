@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.354.1 (2026-12-28)
+
+### Fixes
+
+- In a Local Live call on a speech server that reads replies aloud (or with
+  Hermes answers on), a cough or background noise no longer ends the reply. It
+  pauses, and goes on from the sentence you were hearing unless you said
+  something.
+
 ## 0.354.0 (2026-12-28)
 
 ### New and improved
