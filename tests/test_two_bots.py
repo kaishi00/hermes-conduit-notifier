@@ -771,8 +771,9 @@ def test_a_sent_request_that_needs_no_look(runtime,on,home,hermes,bots,monkeypat
     clock[0]+=stall.STUCK_S+60;stall.check(home);assert not told  # told: the user heard it from Nahida's side
 
 
-@pytest.mark.parametrize('case',['far','unsure','unread','moved_on','unreadable'])
+@pytest.mark.parametrize('case',['far','unsure','unread','moved_on','unreadable junk','unreadable [null, 1]','unreadable [1, "x"]'])
 def test_where_it_cant_be_told_it_gets_hours(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock,case):
+    case,_,junk=case.partition(' ')
     if case=='unsure':
         assign(on,hermes)
         with monkeypatch.context() as m:as_bot(m,bots,'nahida');lane(nahida,runtime);nahida.update('W1',status='running')  # work of its own
@@ -781,13 +782,29 @@ def test_where_it_cant_be_told_it_gets_hours(runtime,on,home,hermes,bots,monkeyp
     if case=='far':monkeypatch.setattr(work.work_links,'parse_far',lambda bot:('link',bot))
     if case=='moved_on':nahida.update('W1',status='running',requested_by={'by':'coordinator','ask':'A9'})
     if case=='unreadable':
-        monkeypatch.setattr(stall,'silence',lambda *a:1/0);on.set_meta(stall.QUIET+'A1','junk')
+        monkeypatch.setattr(stall,'idle_since',lambda *a:1/0);on.set_meta(stall.QUIET+'A1',junk)
     if case=='unread':nahida.outbox_add('A1','line_ask',NAHIDA_CHAT,'- A1: ...')
     wakes.clear();clock[0]=stall.QUIET_S*2;assert stall.check(home)>0;work.flush_wakes();assert not mine(wakes)
     clock[0]=stall.VAGUE_S+60;stall.check(home);work.flush_wakes()
     text,=mine(wakes);assert {'far':"can't be seen from here",'unsure':"hasn't said which",'unread':"hasn't read it yet",'moved_on':'gone on to other work','unreadable':"can't be read from here"}[case] in text and not told
     clock[0]+=stall.STUCK_S+60;stall.check(home);assert not told
     clock[0]+=stall.VAGUE_S;stall.check(home);assert len(told)==1
+
+
+def test_an_unreadable_side_keeps_what_was_heard_of_it(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    given(runtime,on,hermes,bots,monkeypatch,nahida);monkeypatch.setattr(stall,'idle_since',lambda *a:1/0);wakes.clear()
+    clock[0]=stall.VAGUE_S-60;on.ask_heard(on.get('A1').ask_id)
+    clock[0]=stall.VAGUE_S+60;stall.check(home);work.flush_wakes();assert not mine(wakes)  # it said where it stands just before
+    clock[0]=stall.VAGUE_S*2;stall.check(home);work.flush_wakes();assert len(mine(wakes))==1
+    nahida.set_meta(stall.TOLD+'A1','1')
+    clock[0]+=stall.VAGUE_S+60;stall.check(home);assert not told  # the user heard it from Nahida's side
+
+
+def test_an_answer_that_cant_be_brought_over_is_not_silence(runtime,on,home,hermes,bots,monkeypatch,wakes,told,nahida,clock):
+    given(runtime,on,hermes,bots,monkeypatch,nahida);nahida.update('A1',status='done',last_result='Done');wakes.clear()
+    monkeypatch.setattr(stall,'settle',lambda *a:1/0)
+    for clock[0] in (stall.VAGUE_S+60,stall.VAGUE_S*3):
+        assert stall.check(home)==stall.QUIET_S;work.flush_wakes();assert not mine(wakes) and not told
 
 
 @pytest.mark.parametrize('how',['done','failed','stopped'])
