@@ -167,9 +167,10 @@ def test_a_restart_rings_no_second_time_and_keeps_the_answer(loop, lane, records
     clock.now += 40
     tick(again)
     assert again.reminders.calls.get(body["id"]).device == "dev-a" and len(told(lane, "dev-b")) == 1
-    # The push that failed isn't tried again once it was answered; the other phone hears only that it's over.
-    after = [p["ring"].get("over") for _, p in pushed(records, relay, "dev-b")]
-    assert after.count(None) == 1 and "answered" in after
+    # The push that failed isn't tried again once it was answered. That phone never rang, so there's no end to push:
+    # only its app, which has the card, hears it.
+    assert [p["ring"].get("over") for _, p in pushed(records, relay, "dev-b")] == [None], "the one the relay refused"
+    assert overs(lane, "dev-b") == [{"id": body["id"], "outcome": "answered"}]
     again.stop()
 
 
@@ -187,7 +188,8 @@ def test_a_phone_told_late_hears_it_was_missed(loop, lane, records, relay, store
     says = [(level, p.get("ring", {}).get("over", "rings" if "ring" in p else None)) for level, p in pushed(records, relay, "dev-a")]
     assert says[0] == ("time-sensitive", "rings"), "the one the relay refused"
     # Its phone hadn't alerted them at all: the reminder does, and it never rings.
-    assert ("time-sensitive", None) in says and ("passive", "missed") in says and ("time-sensitive", "rings") not in says[1:]
+    # Nothing silent covers it after: with the phone off, that would be all it shows.
+    assert says[1:] == [("time-sensitive", None)] and overs(lane, "dev-a")[0]["outcome"] == "missed"
 
 
 @pytest.mark.parametrize("late", [True, False])
@@ -241,6 +243,7 @@ def test_reminders_kept_by_the_plugin_before_stay(root, records, clock):
     made.note_device(guest.id, "dev-a", NY, shows=True)
     with sqlite3.connect(made.path) as db:
         db.execute("DROP TABLE calls")
+        db.execute("DROP TABLE places")
         db.execute("ALTER TABLE devices DROP COLUMN rings")
         db.execute("PRAGMA user_version=1")
     again = reminders.Store(root, clock=clock)
@@ -347,7 +350,7 @@ def test_one_answered_while_the_pushes_go_stops_the_phones_after_it(loop, lane, 
     monkeypatch.setattr(push, "send_one", slow)
     fire(loop, clock, FIVE)
     tick(loop)
-    assert ("dev-b", None) not in seen and ("dev-b", "answered") in seen, seen
+    assert seen == [("dev-a", None)] and overs(lane, "dev-b")[0]["outcome"] == "answered", "the second never rings"
 
 
 def test_one_answered_while_its_push_goes_is_told_after_it(loop, lane, records, relay, store, clock, notes, two, monkeypatch):
@@ -444,7 +447,7 @@ def test_an_old_end_never_takes_a_newer_rings_place(loop, lane, records, relay, 
         connection.execute("INSERT INTO calls (id, reminder, guest, profile, identity, epoch, text, due, until) "
                            "VALUES (?,?,?,?,?,?,?,?,?)", (f"{old.reminder}.{old.due + 60}", old.reminder, old.guest, old.profile,
                                                           old.identity, old.epoch, old.text, old.due + 60, old.until + 60))
-    loop.reminders.calls.replace(old.reminder, old.due + 60, "dev-b")  # and its push went to that phone
+        connection.execute("UPDATE places SET due=due+60 WHERE device='dev-b'")  # and its push went to that phone
     before = len(pushed(records, relay, "dev-b"))
     loop.reminders._told_at.clear()
     tick(loop)

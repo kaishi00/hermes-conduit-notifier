@@ -26,6 +26,7 @@ import hashlib
 import http.client
 import logging
 import socket
+import ssl
 import threading
 import urllib.error
 from typing import Any, Optional
@@ -149,8 +150,9 @@ def send_one(loop: Any, guest_id: str, device: guest_records.Device, event: dict
 def _may_have_gone(exc: Exception) -> bool:
     """Whether the relay may have it: the connection broke or ran out of time, but was never refused."""
     cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-    if isinstance(exc, e2e.E2EError) or isinstance(cause, (ConnectionRefusedError, socket.gaierror)):
-        return False
+    if isinstance(cause, (e2e.E2EError, relay_urls.RelayURLError, ConnectionRefusedError, socket.gaierror,
+                          ssl.SSLCertVerificationError)):
+        return False  # each ends it before anything is sent
     return isinstance(cause, (OSError, http.client.HTTPException, ValueError)) or cause is not exc
 
 

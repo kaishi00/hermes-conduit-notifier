@@ -49,6 +49,9 @@ SCHEMA = (
     "device TEXT, told TEXT NOT NULL DEFAULT '{}', over_at INTEGER)",
     "CREATE INDEX calls_guest ON calls (guest)",
     "CREATE INDEX calls_reminder ON calls (reminder)",
+    # The newest time of a reminder whose push may be on each phone: every push of one takes the same place there.
+    "CREATE TABLE places (reminder TEXT NOT NULL, device TEXT NOT NULL, guest TEXT NOT NULL, due INTEGER NOT NULL, "
+    "PRIMARY KEY (reminder, device))",
 )
 
 
@@ -101,6 +104,7 @@ def withdraw(connection: sqlite3.Connection, reminder: str, guest: str, now: int
 
 def sweep(connection: sqlite3.Connection, now: int) -> None:
     connection.execute("DELETE FROM calls WHERE until<?", (now - KEEP_S,))
+    connection.execute("DELETE FROM places WHERE due<?", (now - KEEP_S,))
 
 
 class Calls:
@@ -144,21 +148,42 @@ class Calls:
             return call and call.outcome
         return MISSED if self.store._now() > call.until + GRACE_S else None
 
-    def replace(self, reminder: str, due: int, device: str) -> list[str]:
-        """A newer push of the reminder takes the place of its older rings on this phone, so their ends have nothing
-        left to say there. Answers which, for ``put_back`` when that push didn't go."""
-        replaced = []
-        with self.store._write() as connection:
-            for call_id, told in connection.execute("SELECT id, told FROM calls WHERE reminder=? AND due<?",
-                                                    (reminder, due)).fetchall():
-                if f"push:{device}" not in json.loads(told):
-                    self._merge(connection, call_id, {f"push:{device}": 1})
-                    replaced.append(call_id)
-        return replaced
+    def passed(self, reminder: str, due: int, device: str, *, coming: bool = False) -> bool:
+        """Whether a later time of the reminder has the place on this phone, so nothing of this one goes there any
+        more. ``coming``: or is on its way to it."""
+        with self.store._read() as connection:
+            return connection is not None and any(connection.execute(query, values).fetchone() for query, values in (
+                ("SELECT 1 FROM places WHERE reminder=? AND device=? AND due>?", (reminder, device, due)),
+                *((("SELECT 1 FROM deliveries WHERE reminder=? AND due>?", (reminder, due)),) if coming else ())))
 
-    def put_back(self, replaced: list[str], device: str) -> None:
-        for call_id in replaced:
-            self.note(call_id, {f"push:{device}": None, "all": None})
+    def start_push(self, delivery: Any, device: str, *, rings: bool, can_ring: bool) -> tuple[Optional[int], dict]:
+        """Notes that a reminder's push may be on this phone, before it goes: a restart while it does finds it. What
+        it said before is for ``undo_push``, when the push certainly didn't go."""
+        marks: dict = {f"plain:{device}": 1} if can_ring else {}
+        if rings:
+            # "all": settled and told a moment ago, when there was no ring here to end.
+            marks = {f"rang:{device}": 1, f"late:{device}": self.store._now(), "all": None}
+        with self.store._write() as connection:
+            place = connection.execute("SELECT due FROM places WHERE reminder=? AND device=?",
+                                       (delivery.reminder, device)).fetchone()
+            call = connection.execute("SELECT told FROM calls WHERE id=?", (delivery.id,)).fetchone()
+            told = json.loads(call[0]) if call else {}
+            self._place(connection, delivery, device, delivery.due)
+            self._merge(connection, delivery.id, marks)
+        return place[0] if place else None, {key: told.get(key) for key in marks}
+
+    def undo_push(self, delivery: Any, device: str, before: tuple[Optional[int], dict]) -> None:
+        with self.store._write() as connection:
+            self._place(connection, delivery, device, before[0])
+            self._merge(connection, delivery.id, before[1])
+
+    @staticmethod
+    def _place(connection: sqlite3.Connection, delivery: Any, device: str, due: Optional[int]) -> None:
+        if due is None:
+            connection.execute("DELETE FROM places WHERE reminder=? AND device=?", (delivery.reminder, device))
+        else:
+            connection.execute("INSERT OR REPLACE INTO places (reminder, device, guest, due) VALUES (?,?,?,?)",
+                               (delivery.reminder, device, delivery.guest, due))
 
     def settle(self, guest: guest_records.Guest, device: str, call_id: str, did: str) -> tuple[str, Optional[Call]]:
         """The first device's answer or decline. ``ok`` with the call for that device, also when it asks again
@@ -243,19 +268,28 @@ def end_event(loop: Any, calls: Calls, call: Call, bot_name: str, *, again: bool
 
 
 def push_end(loop: Any, calls: Calls, call: Call, device: guest_records.Device, bot_name: str, *, wait: bool = True) -> None:
-    """Takes a ring that's over off one phone. Nothing to do while it rings, for the phone that settled it, or once a
-    newer push has its place."""
+    """Takes a ring that's over off one phone. Nothing to do while it rings, or for the phone that settled it."""
+    done = f"push:{device.id}"
     with calls.slot(call.reminder, device.id, wait=wait) as mine:
         now = calls.store._now()
         found = calls.get(call.id) if mine else None
-        if found is None or found.outcome is None or found.device == device.id or f"push:{device.id}" in found.told:
+        if found is None or found.outcome is None or found.device == device.id or done in found.told:
             return
-        # The ring went without an answer: it may come after this end, so one more goes when it can't any more.
-        settled_at, before = found.told.get(f"late:{device.id}", now - LATE_S) + LATE_S, f"end:{device.id}" in found.told
-        if before and now < settled_at:
+        rang, plain = f"rang:{device.id}" in found.told, f"plain:{device.id}" in found.told
+        # A later time has the place, no ring went there, or the reminder came as one that doesn't ring: that's the
+        # only thing that told them, and a silent "missed" would cover it.
+        if calls.passed(call.reminder, call.due, device.id) or not (rang or plain) or (plain and found.outcome == MISSED):
+            calls.note(call.id, {done: 1})
             return
-        if guest_push.send_one(loop, call.guest, device, end_event(loop, calls, found, bot_name, again=before)):
-            calls.note(call.id, {f"push:{device.id}": 1} if now >= settled_at else {f"end:{device.id}": now})
+        # Its ring went without an answer: it may come after this end, so another goes once it can't any more. The
+        # relay sends each id once, so that one has its own.
+        late = found.told.get(f"late:{device.id}")
+        last = late is None or now >= late + LATE_S
+        if not last and f"end:{device.id}" in found.told:
+            return
+        if guest_push.send_one(loop, call.guest, device,
+                               end_event(loop, calls, found, bot_name, again=late is not None and last)):
+            calls.note(call.id, {done if last else f"end:{device.id}": 1})
 
 
 def tell(loop: Any, calls: Calls, call: Call, bot_name: str) -> None:
@@ -277,8 +311,10 @@ def tell(loop: Any, calls: Calls, call: Call, bot_name: str) -> None:
                 calls.note(call.id, {f"lane:{device.id}": 1})
             except Exception as exc:  # noqa: BLE001 - the others still hear; this one is tried again
                 logger.info("A reminder call's end not sent (%s)", getattr(exc, "code", type(exc).__name__))
-    for device in others:
-        if isinstance(device.push, dict) and device.push.get("e2e"):
+    rung = calls.get(call.id) or call
+    for device in guest.devices:
+        if device.id != call.device and isinstance(device.push, dict) and device.push.get("e2e") \
+                and any(f"{mark}:{device.id}" in rung.told for mark in ("rang", "plain")):
             every.append(f"push:{device.id}")
             # Its ring still on the way keeps only this phone waiting: whoever sends that ends it right after.
             push_end(loop, calls, call, device, bot_name, wait=False)

@@ -380,12 +380,13 @@ class Store:
             connection.execute("DELETE FROM reminders WHERE id=?", (reminder_id,))
             connection.execute("DELETE FROM deliveries WHERE reminder=?", (reminder_id,))
             connection.execute("DELETE FROM calls WHERE reminder=?", (reminder_id,))
+            connection.execute("DELETE FROM places WHERE reminder=?", (reminder_id,))
 
     def forget_guest(self, guest_id: str) -> None:
         if not self.path.exists():
             return
         with self._write() as connection:
-            for table in ("reminders", "deliveries", "devices", "asked", "turn_zones", "calls"):
+            for table in ("reminders", "deliveries", "devices", "asked", "turn_zones", "calls", "places"):
                 connection.execute(f"DELETE FROM {table} WHERE guest=?", (guest_id,))
 
     def drop_ungranted(self, guests: dict[str, guest_records.Guest]) -> int:
@@ -753,24 +754,30 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
         with calls.slot(delivery.reminder, device.id):
             # As it stands for each: a push before this one can take a while, and someone answers meanwhile.
             over = calls.outcome(delivery.id) if ring else None
-            if over == rings.WITHDRAWN or (device.id in ringing and over in (rings.ANSWERED, rings.DECLINED)):
-                note(**{f"push:{device.id}": 1})  # nothing left to say; a phone that can't ring still gets its reminder
+            if over == rings.WITHDRAWN or (device.id in ringing and over in (rings.ANSWERED, rings.DECLINED)) \
+                    or calls.passed(delivery.reminder, delivery.due, device.id, coming=True):
+                # Nothing left to say, or its next time says it. A phone that can't ring still gets its reminder.
+                note(**{f"push:{device.id}": 1})
                 continue
             # Its minute is over: the reminder it is anyway, never a ring.
             rang = device.id in ringing and over is None and loop.clock() < ring
-            replaced = calls.replace(delivery.reminder, delivery.due, device.id)
+            # Before it goes, for a restart meanwhile: it may ring there, to be answered and ended like any other.
+            first = rang and f"maybe:{device.id}" not in sent
+            if first:
+                note(**{f"maybe:{device.id}": 1})
+            before = calls.start_push(delivery, device.id, rings=rang, can_ring=device.id in ringing)
             went = guest_push.send_one(loop, guest.id, device, ring_event if rang else event)
             if went:
                 note(**{f"push:{device.id}": 1})
             else:
                 finished = False
             if went is False:
-                calls.put_back(replaced, device.id)
+                calls.undo_push(delivery, device.id, before)
+                if first:
+                    del sent[f"maybe:{device.id}"]
+                    note()
             elif rang:
-                # No answer (None): it may ring there yet, so it's a ring like any other, to answer and to end.
                 calls.note(delivery.id, {f"late:{device.id}": None if went else int(loop.clock())})
-                if not went:
-                    note(**{f"maybe:{device.id}": 1})
         if rang and (call := calls.get(delivery.id)) is not None:
             rings.push_end(loop, calls, call, device, bot_name)  # settled while this was on its way
     showing = store.shows_on(guest.id)
