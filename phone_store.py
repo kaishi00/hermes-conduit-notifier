@@ -95,7 +95,7 @@ logger = logging.getLogger(__name__)
 
 FILE_NAME = "conduit-phone.sqlite3"
 SCHEMA_VERSION = 6  # 2: alarms and contacts (plugin 0.30.0); 3: last_contact, prior_sharing (0.51.9);
-# 4: shortcuts and a change's result (0.159.0); 5: photos (0.161.0); 6: contacts' other dates (anniversaries, other calendars)
+# 4: shortcuts and a change's result (0.159.0); 5: photos (0.161.0); 6: contacts' shared dates
 
 SALT = b"conduit-phone-v1"
 INFO_INGEST = b"conduit-phone-v1 ingest device-to-host"
@@ -193,16 +193,13 @@ MAX_TIMER_S = 24 * 3600
 MAX_CONTACTS = 200
 MAX_CONTACT_VALUES = 10
 MAX_RELATION_CHARS = 40
-# A contact's other dates, each a date that comes back every year: an
-# alternate birthday (lunar, Hebrew and so on: iOS says which calendar) or an
-# anniversary. The phone sends the days it next comes round in the date's own
-# calendar, worked out there (any calendar iOS knows), so the host never has
-# to convert one.
-MAX_CONTACT_DATES = 8
-MAX_CALENDAR_CHARS = 40
-MAX_CONTACT_DATE_LABEL_CHARS = 60
+# A contact's dates beside the birthday, each shared by the user for that
+# person: a birthday in another calendar (lunar, Hebrew) or an anniversary,
+# nothing else. For one in another calendar the phone sends the days it next
+# falls on, worked out there, so the host never converts a calendar.
+MAX_CONTACT_DATES = 5
 MAX_OCCURRENCES = 10
-CONTACT_DATE_KINDS = ("birthday", "anniversary", "other")
+CONTACT_DATE_KINDS = ("birthday", "anniversary")
 MAX_PHONE_CHARS = 40
 MAX_VALUE_LABEL_CHARS = 30
 MAX_SHORTCUTS = 50
@@ -250,6 +247,8 @@ _CHANGE_ID = re.compile(r"^ch_[A-Za-z0-9_-]{8,64}\Z")
 _KID = re.compile(r"^[0-9a-f]{32}\Z")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d\Z")
+# A calendar by Apple's identifier: "chinese", "islamic-umalqura".
+_CALENDAR = re.compile(r"^[a-z0-9-]{1,40}\Z")
 # A birthday: YYYY-MM-DD, or --MM-DD when the year isn't known.
 _BIRTHDAY = re.compile(r"^(\d{4}|-)-(\d{2})-(\d{2})\Z")
 # A dialable number: those characters, at least one digit.
@@ -1752,8 +1751,7 @@ def _migrate(db: sqlite3.Connection, now: float) -> None:
             db.execute(statement)
         version = "5"
     if version == "5":
-        # A contact's other dates: anniversaries, alternate birthdays in any
-        # calendar the phone knows (see _parse_contact_dates).
+        # The dates shared for a contact (_contact_dates).
         if "dates" not in {row[1] for row in db.execute("PRAGMA table_info(contacts)")}:
             db.execute("ALTER TABLE contacts ADD COLUMN dates TEXT")
         db.execute("UPDATE meta SET value=? WHERE key='schema'", (str(SCHEMA_VERSION),))
@@ -2670,59 +2668,68 @@ def _birthday(value: Any, field: str) -> str | None:
 
 
 def _contact_dates(value: Any, field: str) -> list[dict[str, Any]] | None:
-    """A picked person's other dates, each one coming round every year: an
-    alternate birthday (a lunar one, say) or an anniversary.
+    """The dates the user shared for a picked person beside the birthday: a
+    birthday in another calendar, or an anniversary.
 
-    Each names its calendar (Apple's identifier, such as "chinese" or
-    "hebrew") and the month and day it is in that calendar. The phone works
-    out the days it next comes round in the Gregorian calendar there, where
-    every calendar iOS knows is at hand, and sends them as ``occurrences``
-    (soonest first); the host never converts a calendar itself.
+    ``calendar`` is Apple's identifier ("gregorian", "chinese") and ``month``
+    and ``day`` are in it (``leap``: in the leap month of that number). A
+    Gregorian anniversary may say the ``year`` it began. One in another
+    calendar needs ``occurrences``, the Gregorian days it next falls on,
+    which only the phone works out; its year would mean nothing here, so none
+    is kept. Kept in order, each date once.
     """
     if value is None:
         return None
     items = _list(value, field)
     if len(items) > MAX_CONTACT_DATES:
         raise PhoneError("too_large", f"{field}: at most {MAX_CONTACT_DATES} dates", status=413)
-    parsed = []
+    parsed: list[dict[str, Any]] = []
     for position, item in enumerate(items):
         where = f"{field}[{position}]"
         if not isinstance(item, dict):
             raise PhoneError("malformed", f"{where} must be an object")
         kind = _enum(item.get("kind"), f"{where}.kind", CONTACT_DATE_KINDS)
-        if kind is None:
-            raise PhoneError("malformed", f"{where}.kind is required")
-        calendar = clean_text(item.get("calendar"), f"{where}.calendar", MAX_CALENDAR_CHARS, cap=True)
-        if not calendar:
-            raise PhoneError("malformed", f"{where}.calendar is required")
+        calendar = item.get("calendar")
+        if kind is None or not isinstance(calendar, str) or not _CALENDAR.match(calendar):
+            raise PhoneError("malformed", f"{where} needs a kind and a calendar")
         month = _whole(item.get("month"), f"{where}.month", 1, 13)
-        day = _whole(item.get("day"), f"{where}.day", 1, 31)
+        day = _whole(item.get("day"), f"{where}.day", 1, 32)
         if month is None or day is None:
-            raise PhoneError("malformed", f"{where} needs month and day")
+            raise PhoneError("malformed", f"{where} needs a month and a day")
         entry: dict[str, Any] = {"kind": kind, "calendar": calendar, "month": month, "day": day}
-        if item.get("year") is not None:
-            entry["year"] = _whole(item.get("year"), f"{where}.year", 1, 9999)
-        if _bool(item.get("leap"), f"{where}.leap", False):
-            entry["leap"] = True
-        label = clean_text(item.get("label"), f"{where}.label", MAX_CONTACT_DATE_LABEL_CHARS, cap=True)
-        if label:
-            entry["label"] = label
-        occurrences = []
-        for index, text in enumerate(_list(item.get("occurrences"), f"{where}.occurrences")):
-            if not isinstance(text, str) or not _DATE.match(text):
-                raise PhoneError("malformed", f"{where}.occurrences[{index}] must be YYYY-MM-DD")
+        if calendar == "gregorian":
+            if kind == "birthday":
+                raise PhoneError("malformed", f"{where}: a Gregorian birthday goes in birthday")
+            year = _whole(item.get("year"), f"{where}.year", 1, 9999)
             try:
-                occurrences.append(date.fromisoformat(text))
+                date(year or 2000, month, day)  # 2000: a leap year, so 29 Feb is valid
             except ValueError:
-                raise PhoneError("malformed", f"{where}.occurrences[{index}] isn't a real date") from None
-        occurrences = sorted(set(occurrences))
-        if not occurrences:
-            raise PhoneError("malformed", f"{where}.occurrences is required")
-        if len(occurrences) > MAX_OCCURRENCES:
-            raise PhoneError("too_large", f"{where}.occurrences: at most {MAX_OCCURRENCES}", status=413)
-        entry["occurrences"] = [day.isoformat() for day in occurrences]
-        parsed.append(entry)
+                raise PhoneError("malformed", f"{where} isn't a real date") from None
+            if year is not None:
+                entry["year"] = year
+        else:
+            if _bool(item.get("leap"), f"{where}.leap", False):
+                entry["leap"] = True
+            entry["occurrences"] = _occurrences(item.get("occurrences"), f"{where}.occurrences")
+        if entry not in parsed:
+            parsed.append(entry)
     return parsed or None
+
+
+def _occurrences(value: Any, field: str) -> list[str]:
+    days = _list(value, field)
+    if not days:
+        raise PhoneError("malformed", f"{field} is required")
+    if len(days) > MAX_OCCURRENCES:
+        raise PhoneError("too_large", f"{field}: at most {MAX_OCCURRENCES}", status=413)
+    for index, day in enumerate(days):
+        try:
+            if not isinstance(day, str) or not _DATE.match(day):
+                raise ValueError
+            date.fromisoformat(day)
+        except ValueError:
+            raise PhoneError("malformed", f"{field}[{index}] must be a real YYYY-MM-DD") from None
+    return sorted(set(days))
 
 
 def _parse_results(value: Any) -> list[dict[str, Any]]:

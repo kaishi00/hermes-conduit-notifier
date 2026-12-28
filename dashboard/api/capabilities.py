@@ -292,6 +292,9 @@ ROUTE_CAPABILITIES = (
     # sharing.contacts_edit and the add_contact, update_contact and
     # delete_contact changes.
     "phone-contact-edits",
+    # A contact's "dates": a birthday in another calendar, or an anniversary,
+    # shared by the user for that person (phone_store._contact_dates).
+    "phone-contact-dates",
     # sharing.photos, a batch's "photos" ({full, upsert, delete}) and
     # "photo_files" (a picture the user said yes to), and the send_photo change.
     "phone-photos",

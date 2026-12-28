@@ -154,30 +154,66 @@ def test_a_birthday_said_in_a_chat_and_a_picked_persons_count_once(live):
     assert [entry.key for entry in dates.yearly(live.store, live.home)] == ["person:p_sam"]
 
 
-LUKE = {"id": "p_luke", "name": "Luke Zhu", "dates": [
-    {"kind": "birthday", "calendar": "chinese", "month": 11, "day": 25,
-     "occurrences": ["2026-12-03", "2027-01-02", "2027-12-22"]},
-    {"kind": "anniversary", "calendar": "hebrew", "month": 7, "day": 10, "label": "Anniversary",
-     "occurrences": ["2026-11-20", "2027-11-10"]}]}
+def lunar(*days, **more):
+    return {"kind": "birthday", "calendar": "chinese", "month": 11, "day": 25, "occurrences": list(days), **more}
 
 
-def test_a_picked_persons_other_dates_come_round_on_the_days_the_phone_sent(live):
+LUKE = {"id": "p_luke", "name": "Luke Zhu", "birthday": "1993-01-07",
+        "dates": [lunar("2027-01-02", "2027-12-22", year=1992),
+                  {"kind": "anniversary", "calendar": "gregorian", "month": 2, "day": 29, "year": 2016}]}
+
+
+def test_a_picked_persons_shared_dates_come_round(live):
     picked(live.home, LUKE)
-    found = dates.people(live.home)
-    assert [(entry.occasion, entry.calendar, entry.what) for entry in found] == [
-        ("birthday", "chinese", "Luke Zhu's birthday"), ("anniversary", "hebrew", "Luke Zhu's anniversary")]
-    luke, wedding = found
-    # 2 January 2027 is the next of the days the phone worked out for the lunar birthday.
-    [entry] = dates.coming([luke], date(2026, 12, 19))
-    assert entry.on == date(2027, 1, 2) and entry.days == 14 and entry.stage == "ahead"
-    assert dates.line(entry) == "Luke Zhu's birthday is coming up on Saturday 2 January."
-    [day] = dates.coming([luke], date(2027, 1, 2))
-    assert day.stage == "day" and dates.line(day) == "Luke Zhu's birthday is today."
-    # Past the days the phone sent, it waits for its next sync instead of guessing one.
-    assert dates.coming([luke], date(2028, 1, 1)) == [] and dates.when_next(luke, date(2028, 1, 1)) is None
-    # The phone's days win over month and day in the date's own calendar.
-    assert dates.when_next(wedding, date(2026, 11, 21)) == date(2027, 11, 10)
-    assert dates.next_due(luke, date(2026, 12, 19)) == (date(2026, 12, 19), dates.AHEAD)
+    birthday, chinese, wedding = dates.people(live.home)
+    assert birthday.what == "Luke Zhu's birthday" and birthday.key == "person:p_luke"
+    # The days the phone worked out, never the Chinese month and day read as Gregorian ones.
+    [entry] = dates.coming([chinese], date(2026, 12, 19))
+    assert (entry.on, entry.stage) == (date(2027, 1, 2), "ahead")
+    # Named with its calendar, and with no age: its year isn't a Gregorian one.
+    assert dates.line(entry) == "Luke Zhu's birthday in the Chinese calendar is coming up on Saturday 2 January."
+    assert dates.next_due(chinese, date(2026, 12, 19)) == (date(2026, 12, 19), dates.AHEAD)
+    # Past the days the phone sent, nothing is guessed.
+    assert dates.when_next(chinese, date(2027, 12, 23)) is None and dates.coming([chinese], date(2027, 12, 23)) == []
+    assert dates.refs_round(chinese, date(2027, 12, 23)) == []
+    decided = dates.refs_round(chinese, date(2027, 12, 22))
+    assert dates.next_due(chinese, date(2027, 12, 22), decided) is None
+    # A Gregorian anniversary counts its years, on 28 February out of a leap year.
+    [entry] = dates.coming([wedding], date(2027, 2, 28))
+    assert dates.line(entry) == "Luke Zhu's anniversary is today (11 years)."
+
+
+def test_shared_dates_never_come_up_twice_on_a_day(live):
+    same = {**LUKE, "dates": [lunar("2027-01-07", "2027-12-22")]}
+    alone = {"id": "p_mei", "name": "Mei", "dates": [lunar("2027-01-07")]}
+    picked(live.home, same, alone)
+    # Luke's two birthdays share 7 January 2027: one card for him, and Mei's own.
+    found = dates.coming(dates.yearly(live.store, live.home), date(2027, 1, 7), days=0)
+    assert [entry.date.key for entry in found] == ["person:p_luke", "person:p_mei:birthday:chinese:11-25"]
+    [other] = [entry for entry in dates.people(live.home) if entry.who == "Luke Zhu" and entry.calendar]
+    assert dates.when_next(other, date(2027, 1, 7)) == date(2027, 12, 22)
+
+
+def test_every_day_shared_with_the_gregorian_birthday_leaves_nothing_to_guess(live):
+    picked(live.home, {**LUKE, "dates": [lunar("2027-01-07")]})
+    chinese = dates.people(live.home)[1]
+    assert dates.when_next(chinese, date(2026, 11, 1)) is None
+
+
+def test_an_anniversary_said_in_a_chat_and_a_picked_persons_count_once(live):
+    picked(live.home, LUKE)
+    fact(live, "Luke's wedding anniversary is 29 February", "my brother Luke's anniversary is 29 Feb", "02-29",
+         "anniversary")
+    other = fact(live, "Our anniversary is 25 November", "our anniversary is 25 November", "11-25", "anniversary")
+    # The Chinese 11th month, 25th day isn't 25 November.
+    assert [entry.key for entry in dates.yearly(live.store, live.home)][3:] == [f"fact:{other}"]
+
+
+@pytest.mark.parametrize("name, words", [
+    ("", ""), ("hebrew", " in the Hebrew calendar"), ("islamic-umalqura", " in the Islamic calendar"),
+    ("tamil", " in another calendar")])
+def test_a_calendar_in_words(name, words):
+    assert dates.calendar_words(name) == words
 
 
 # Memory ------------------------------------------------------------------------
@@ -257,6 +293,22 @@ def test_a_birthday_two_weeks_out_comes_up_in_codes_words_without_a_model(live):
     news = [card["news"] for card in live.store.cards()]
     assert news[:2] == ["Sam's birthday is today (turning 40).",
                         "Sam's birthday is tomorrow, Wednesday 28 October (turning 40)."]
+
+
+def test_a_birthday_in_another_calendar_gets_one_card_per_lead_time_with_its_calendar_named(live):
+    looking(live)
+    picked(live.home, {**ALEX, "dates": [lunar("2026-10-28", "2027-10-18")]})
+    model = Model(RuntimeError("no model"))
+    look(live, at(14, 6, 30), model)
+    assert "D1 [birthday] Alex Kim's birthday in the Chinese calendar (boss, one of the people" in model.asked[0][1]
+    for day in (15, 27, 28, 29):
+        look(live, at(day, 6, 30))
+    assert [card["news"] for card in live.store.cards()] == [
+        "Alex Kim's birthday in the Chinese calendar is today.",
+        "Alex Kim's birthday in the Chinese calendar is tomorrow, Wednesday 28 October.",
+        "Alex Kim's birthday in the Chinese calendar is coming up on Wednesday 28 October."]
+    [row] = [row for row in last_run(live) if row["ref"]] or [{"ref": None}]
+    assert row["ref"] is None  # nothing left to say the day after
 
 
 def test_a_date_the_model_answers_without_words_comes_up_in_codes(live):

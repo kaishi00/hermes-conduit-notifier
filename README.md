@@ -6114,15 +6114,17 @@ whether notes and attendees are included (off by default).
   (Select Contacts is enough) each sync reads the picked people again, so
   edits made in Contacts arrive, and Conduit flags a person it can't read
   while the host keeps their last copy.
-- **A contact's other dates.** Beside the Gregorian birthday, a picked
-  person carries `dates`: the dates that come round every year, each with
-  its `kind` (`birthday`, `anniversary` or `other`), its `calendar` (Apple's
-  identifier, such as `chinese` or `hebrew`), the `month` and `day` in that
-  calendar, an optional `year` and `label`, and `occurrences`: the next
-  days it falls on in the Gregorian calendar, soonest first, worked out on
-  the phone, which knows every calendar iOS does (the host converts none).
-  With Pulse and its memory on, the look ahead brings them up like
-  birthdays: two weeks ahead, the day before and on the day.
+- **A contact's anniversary, or birthday in another calendar.** Shared only
+  when the user turns it on for that person in Conduit, and gone from here
+  once they turn it off and the phone syncs. `people` then has `dates`:
+  `kind` (`birthday` or `anniversary`), `calendar` (Apple's identifier, such
+  as `chinese`), `month` and `day` in it, `leap` for a leap month, `year` for
+  a Gregorian anniversary that has one, and for another calendar
+  `occurrences`, the next days it falls on, worked out on the phone (the host
+  converts no calendar). Any other kind of date is refused. Pulse's look
+  ahead brings them up as it does birthdays; a birthday that falls on the
+  same day in both calendars comes up once. Capability
+  `phone-contact-dates`.
 
 - **Contact changes (plugin 0.160+).** When the user also lets Hermes change
   contacts, `conduit_contacts` gains `add` (a new contact, who joins the

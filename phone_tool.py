@@ -225,11 +225,11 @@ PHONE_SCHEMA: dict[str, Any] = {
 CONTACTS_SCHEMA: dict[str, Any] = {
     "name": CONTACTS_TOOL,
     "description": (
-        "The people the user picked for you: who they are, numbers, emails, birthdays and other dates that come "
-        "round every year (an anniversary, or a birthday in another calendar, each with its calendar and the "
-        "days it next falls on). "
+        "The people the user picked for you: who they are, numbers, emails, birthdays. "
         "They picked them in Conduit, with name, nickname, how they relate to the user "
-        "(e.g. wife, boss), phone numbers, emails, birthday and organization. Only the people they chose, never "
+        "(e.g. wife, boss), phone numbers, emails, birthday and organization, and dates: an anniversary, or a "
+        "birthday in another calendar with the days it next falls on (occurrences), only when the user shared it "
+        "for that person. Only the people they chose, never "
         "their whole address book. Use them to know who someone is, match names in their calendar or messages, "
         "remember birthdays, or write a text for the user to send (show it with conduit_show as a contact card "
         "with their phone, or their iMessage email when they have no phone, and the message; the user taps Send on the phone, so never say it was sent). These are "
@@ -1293,7 +1293,7 @@ VOICE_ALARMS_DESCRIPTION = (
     "phone's own add tool when there is one.")
 VOICE_CONTACTS_DESCRIPTION = (
     "The people the user picked for Hermes to know: name, nickname, relation (e.g. wife), phone numbers, emails, "
-    "birthday, and other yearly dates (an anniversary, or a birthday in another calendar). Action people; query "
+    "birthday, and an anniversary or a birthday in another calendar when the user shared it. Action people; query "
     "narrows by name, nickname, relation or organization. Use it to know who "
     "someone is. Never read out numbers or emails unless the user asks. To text someone, show a contact card with "
     "their phone (or, with none, their iMessage email) and the message (show_on_screen, or ask Hermes when you can't); the user taps Send, so say it's "
