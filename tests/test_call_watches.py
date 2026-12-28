@@ -4,6 +4,7 @@ import json
 import pathlib
 import sys
 import threading
+import time
 import types
 from datetime import datetime, timezone
 
@@ -1177,6 +1178,47 @@ def test_a_replaced_watch_keeps_its_mute_and_pause_and_can_report(home, hermes, 
     assert answer["watch"]["state"] == hermes.jobs[new]["state"] == "paused"
     assert watches.cron_store.CronStore(home).is_muted(new)
     assert hermes.jobs[new]["enabled_toolsets"] == ["conduit", "terminal"]
+
+
+def test_a_pause_that_fails_keeps_the_paused_watch(home, hermes, travelling, monkeypatch):
+    old = _homelab(hermes)
+    hermes.jobs[old]["state"] = "paused"
+    real = FakeHermes.__call__
+
+    def refuses(self, action, job_id=None, **fields):
+        if action == "pause":
+            return json.dumps({"success": False, "error": "locked"})
+        return real(self, action, job_id=job_id, **fields)
+    monkeypatch.setattr(FakeHermes, "__call__", refuses)
+    answer = _setup({"action": "set", "watch": {"what": "homelab down", "at": "22:00"}})
+    assert answer["ok"] is False and "locked" in answer["note"] and list(hermes.jobs) == [old]
+
+
+def test_a_time_that_just_rang_isnt_set_for_the_past(home, hermes, travelling, monkeypatch):
+    """Its run called, but Hermes doesn't list its job as over until the run ends."""
+    given = {**BREAD, "at": "2026-10-11T21:30:30"}
+    job_id = _setup({"action": "set", "watch": given})["watch"]["id"]
+    assert hermes.jobs[job_id]["schedule"] == "2026-10-11T21:30:00+09:00", "to the minute"
+    monkeypatch.setattr(watches, "_clock", datetime(2026, 10, 11, 12, 31, tzinfo=timezone.utc).timestamp)
+    _report(job_id, True)
+    answer = _setup({"action": "set", "watch": given})
+    assert answer["ok"] is False and "has passed" in answer["note"] and list(hermes.jobs) == [job_id]
+    assert _setup({"action": "sync", "watches": [{**BREAD, "at": "2026-10-11T21:30"}]})["unchanged"]
+
+
+def test_a_delay_is_said_on_the_hosts_clock_that_day(home, hermes, travelling, monkeypatch):
+    travelling[0] = None
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        now = datetime(2026, 10, 24, 22, 30, tzinfo=timezone.utc)
+        monkeypatch.setattr(watches, "_clock", now.timestamp)
+        monkeypatch.setattr(watches, "_host_now", now.astimezone)
+        assert watches._parse_at("in 3h") == "2026-10-25T02:30:00+01:00"
+        assert watches._parse_at("07:00") == "2026-10-25T07:00:00+01:00"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_a_check_becomes_a_time_and_back_with_a_job_of_its_own(home, hermes, travelling):
