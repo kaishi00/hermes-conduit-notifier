@@ -686,11 +686,12 @@ def test_a_notification_shows_all_of_what_approve_covers():
         assert text(kept) == kept
     # Code is shown exactly as written, its blank lines too.
     for code in ("```sh\n# keep\n**x**\n\n\n\ny\n```", "Say ` **urgent** ` now", "Run:\n\n    # a **b** c", "`` **x** ``",
-                 "`a\n **b** c`"):
+                 "`a\n **b** c`",
+                 "Run:\n```sh\nsort <input >output\n<b>x</b>\n```", "```md\n~~~\n![a](b)\n```"):
         assert text(code) == code
     for unshown in ("x" * 601, "![Cart](https://a.example/c.png)", "MEDIA:/tmp/a.png", "<div>hi</div>",
                     "Pay <s>$500</s> $50", "```ui\n{}\n```", "", None,
-                    "![Cart][c]\n\n[c]: https://a.example/c.png", 'Buy this: <img src="https://a.example/c.png">'):
+                    "```sh\nls\n```\n<b>after</b>", "```ls```\n<b>x</b>", "```\nMEDIA:/tmp/a.png\n```", "![Cart][c]\n\n[c]: https://a.example/c.png", 'Buy this: <img src="https://a.example/c.png">'):
         assert text(unshown) == ""
     assert events_module.push_confirm("p", "Buy?", "x" * 601) == {"id": "p"}
     assert events_module.push_confirm("p", "Send MEDIA:/tmp/a.png", "Hi") == {"id": "p"}
