@@ -9190,11 +9190,12 @@ def _review_key(con, work: work_store.Work) -> str:
     """Extend the upstream report prefix with the assignment, before the per-line nonce."""
     from . import work_resolution
     assignment = work_runtime.get(con, work.ref)
-    if (not assignment or assignment['state'] != 'blocked' or work_runtime.current(con, assignment) != work
-            or work_runtime.last_reason(con, work.ref) != 'needs-reconciliation'):
+    if not assignment or assignment['state'] != 'blocked' or work_runtime.current(con, assignment) != work:
         return ''
-    # An assignment can change attempt or intent in place without changing its id.
-    generation = work_runtime.token(assignment, work.executor.get('bot'), work_runtime.task(work))
+    # An assignment can change attempt or intent in place without changing its id. Its jobs aren't in the key: what is
+    # known of them is kept up to date after the turn (work_runtime.tend), which makes it no other report.
+    same = [assignment.get(name) for name in ('id', 'session', 'chat', 'created', 'reopened', 'turn', 'attempt', 'intent')]
+    generation = work_runtime.token(same, work.executor.get('bot'), work_runtime.task(work))
     return work_resolution.report_key(work) + 'review-' + generation + '-'
 
 
@@ -9265,12 +9266,13 @@ def _retry_notification(store, broker, work, body):
     chat = work.coordinator
 
     def allowed():
-        return (chat and not _is_shutting_down() and store.policy(raise_unreadable=True) != 'off'
+        return (chat and not _is_shutting_down() and store.policy() != 'off'
                 and work_runtime.enabled(store.home) and work_runtime.coordinated(store)
                 and work.executor.get('bot') == work_broker.profile_of(store.home) and chat == _bot_chat_of(store.home))
 
     # A fresh pointer only. The original update may also have carried decisions and other workers' reports.
-    text = (f'Work update: review the saved report for {work.ref} with work_read. Check current state first. '
+    # It begins as every work update does, so no reader takes it for the user's words or hands it on as their request.
+    text = (f'Work update from Conduit: review the saved report for {work.ref} with work_read. Check current state first. '
             'Notification only, not approval. Do not restart work, send instructions or repeat any effects.')
     wake = allowed() and _refused_review(store, work, claim=body.get('notification_id') or '', text=text)
     if not wake:
@@ -9301,7 +9303,7 @@ def _retry_notification(store, broker, work, body):
     ok = outcome == 'queued'
     notice = _REVIEW_NOTICES.get(outcome)
     _finish_review(store, wake, outcome)
-    answer = {'ok': ok, 'ref': work.ref, 'work': _app_row(store, store.get(work.ref))}
+    answer = {'ok': ok, 'ref': work.ref, 'work': _app_row(store, store.get(work.ref), on=policy(store.home) != 'off')}
     if not ok:
         answer.update(error='not_now', note=notice['note'] if notice else
                       'Notification not confirmed. Check Bot Chat and the saved report before taking action.')

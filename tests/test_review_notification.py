@@ -508,3 +508,60 @@ def test_a_report_goes_out_though_its_row_cannot_be_kept(updates, runtime, on, m
     monkeypatch.setattr(work.work_store.Store, 'outbox_add', broken)
     end(runtime, REPORT, None)
     assert len(sent) == 1 and REPORT in sent[0] and 'notification' not in row(on)
+
+
+def test_the_notice_is_never_the_users_request(refused, on, hermes):
+    # A quick turn that runs out of steps hands the user's ask to a new workstream. This turn has none.
+    assert retry(on, refused)['ok']
+    (_, params, _), = hermes.named('prompt.submit')
+    work.note_turn_ask(BOT_CHAT, 'user', 'Synthetic question')
+    work.note_turn_ask(BOT_CHAT, 'retry', params['text'])
+    assert (BOT_CHAT, 'user') in work._asks and (BOT_CHAT, 'retry') not in work._asks
+
+
+@pytest.mark.parametrize('kept', [{'uncertain': True}, {'jobs': {'proc_0123456789ab': {'seen': True}}}, {'lost': 1}])
+def test_what_is_learned_of_its_jobs_keeps_the_offer(refused, on, hermes, kept):
+    with on._db() as con:
+        a = work.work_runtime.get(con, 'W1')
+        a.update(kept)
+        work.work_runtime.put(con, a)
+    assert retry(on, refused)['ok'] and len(hermes.named('prompt.submit')) == 1
+
+
+def test_a_denied_report_with_a_missing_job_receipt_is_offered(runtime, on, hermes, monkeypatch):
+    assign(on, hermes)
+    monkeypatch.setattr(work.work_broker.Broker, 'wake', deny)
+    monkeypatch.setattr(work.work_runtime, 'inspect_job', lambda *_, **__: (_ for _ in ()).throw(ValueError('gone')))
+    monkeypatch.setattr(work.work_runtime, 'left_behind', lambda *_: '')
+    with on._db() as con:
+        a = work.work_runtime.get(con, 'W1')
+        a['jobs']['proc_0123456789ab'] = {'seen': False}
+        work.work_runtime.put(con, a)
+    monkeypatch.setattr(work.work_runtime, 'withdrawn', lambda *_: False)
+    end(runtime, REPORT, None)
+    with on._db(write=False) as con:
+        assert work.work_runtime.last_reason(con, 'W1') == 'job-receipt-missing'
+    assert 'retry_notification' in row(on)['actions']
+
+
+def test_an_unreadable_host_default_never_errors(refused, on, hermes, monkeypatch):
+    def policy(store, raise_unreadable=False):
+        if raise_unreadable:
+            raise work.work_store.HostDefaultUnreadable('synthetic')
+        return 'strict'
+    monkeypatch.setattr(work.work_store.Store, 'policy', policy)
+    work._policy_cache.clear()
+    assert retry(on, refused)['ok'] and len(hermes.named('prompt.submit')) == 1
+
+
+def test_turned_off_while_reopening_shows_no_action(refused, on, hermes, monkeypatch):
+    hermes._sessions.pop('rt-' + BOT_CHAT)
+    resume = hermes.session_resume
+
+    def off(params):
+        on.set_policy('off')
+        work._policy_cache.clear()
+        return resume(params)
+    monkeypatch.setattr(hermes, 'session_resume', off)
+    answer = retry(on, refused)
+    assert not answer['ok'] and answer['work']['actions'] == [] and not hermes.named('prompt.submit')
