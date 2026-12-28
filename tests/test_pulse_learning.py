@@ -700,7 +700,8 @@ def test_a_brief_turn_pushes(live):
     pulse._mark_turn(SID, "turn-b", attempt["tag"])
     assert pulse.pushes(SID, "turn-b") is True
     assert pulse.push_copy(SID, "turn-b", "Two things waited.") == {
-        "title_label": "pulse.brief", "title": "Your morning brief", "body": "Two things waited.", "level": "active"}
+        "title_label": "pulse.brief", "title": "Your morning brief", "body": "Two things waited.", "level": "active",
+        "pulse_due": 0}
     # The summary line is the push; the lines under it are for the card.
     assert pulse.push_copy(SID, "turn-b", "\nA calm day, two things open.\n- Send the notes\n- Call Sam")["body"] \
         == "A calm day, two things open."

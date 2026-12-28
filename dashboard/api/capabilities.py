@@ -190,6 +190,10 @@ ROUTE_CAPABILITIES = (
     # new exactly 30 minutes on (pulse_followup.HALF_HOUR). Conduit offers
     # +30 minutes only to a plugin that reports this.
     "pulse_half_hour",
+    # /pulse/feed's "due": how many cards are urgent or due (pulse_due.py),
+    # which a Pulse push carries too ("pulse_due", sealed), for the app icon's
+    # number under Conduit's "Urgent and due only".
+    "pulse_due",
     # A report card's "why" is its reason (why now, where it came from),
     # for Why? on the Pulse screen; "" when it has none.
     "pulse_card_why",

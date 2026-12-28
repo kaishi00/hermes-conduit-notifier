@@ -206,7 +206,8 @@ def test_a_report_keeps_its_words_home_when_its_picks_cant_be_read_for_its_copy(
     reply = f"1. [commitment] The order for Ana #{gift}"
     hidden = {"title_label": "pulse.noticed", "title": "Pulse noticed something",
               "private": True, "body": "Pulse has something for you."}
-    assert pulse.push_copy(SID, "t1", reply) == {**hidden, "level": "active"}  # the pick's words are private
+    assert pulse.push_copy(SID, "t1", reply) == {
+        **hidden, "level": "active", "pulse_due": 1}  # the pick's words are private, and its day is behind us
 
     def locked(*args):
         raise sqlite3.OperationalError("database is locked")

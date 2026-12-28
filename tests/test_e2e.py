@@ -630,10 +630,11 @@ def test_a_pulse_replys_level_rides_beside_the_envelope_and_private_only_inside(
     keys = _keys()
     event = {"event_id": "response:1", "type": "response.ready", "session_id": "sess-1", "title": "Pulse",
              "body": "Pulse has something for you.", "title_label": "pulse.followup", "level": "time-sensitive",
-             "private": True}
+             "private": True, "pulse_due": 2}
     sealed = e2e.seal_event(event, keys, installation_id=INSTALLATION, gateway_id=GATEWAY, now=1_760_000_000)
-    assert sealed["level"] == "time-sensitive" and "private" not in sealed
-    assert e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)["private"] is True
+    assert sealed["level"] == "time-sensitive" and "private" not in sealed and "pulse_due" not in sealed
+    opened = e2e.open_event(sealed, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
+    assert opened["private"] is True and opened["pulse_due"] == 2
     for other in ({**event, "level": "critical"}, {**event, "type": "turn.failed"}):
         assert "level" not in e2e.seal_event(other, keys, installation_id=INSTALLATION, gateway_id=GATEWAY)
     stripped = e2e.content_free(event, keys)
