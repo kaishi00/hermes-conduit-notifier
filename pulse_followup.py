@@ -45,6 +45,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Optional, Sequence
@@ -1367,6 +1368,31 @@ def check_found(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tz
     _store_found_times(pulse_store, checked, now)
 
 
+def has_its_time(item: dict) -> bool:
+    """Whether an item's reminder has a time of its own: a commitment said
+    with one, or anything the user asked Pulse to bring up. Its checks run
+    when they're due (pulse._maybe_reminders), not at the next memory run,
+    which leaves them alone, so none is checked twice."""
+    return item["kind"] == COMMITMENT and not waits_for_place(item) \
+        and (bool(item.get("asked")) or "T" in str(item.get("due") or ""))
+
+
+def reminders_due(pulse_store: store.PulseStore, now: float, ahead_s: float = 0.0) -> tuple[list[int], Optional[float]]:
+    """The items with a time of their own whose check is due (``has_its_time``),
+    and when the next one after them is, if that's within ``ahead_s``."""
+    if learning.level(pulse_store, FOLLOWUP) == "off":
+        return [], None  # run() checks nothing
+    due: list[int] = []
+    for row in pulse_store.due_followups(now + ahead_s):  # soonest first
+        item = pulse_store.item(row["item_id"])
+        if item is None or not has_its_time(item):
+            continue
+        if row["next_check_at"] > now:
+            return due, float(row["next_check_at"])
+        due.append(row["item_id"])
+    return due, None
+
+
 def moment_due(pulse_store: store.PulseStore, now: float) -> list[int]:
     """The items whose check is due because the user just got to (or left)
     the place they wait for (``place_reached``)."""
@@ -1376,10 +1402,11 @@ def moment_due(pulse_store: store.PulseStore, now: float) -> list[int]:
 
 def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, now: float,
         still_leader: Callable[[], bool], budget: float, done: Optional[dict[str, int]] = None,
-        only: Optional[Collection[int]] = None) -> None:
+        only: Optional[Collection[int]] = None, skip: Optional[Callable[[dict], bool]] = None) -> None:
     """Checks the promises and commitments that are due, soonest first, while the budget
     and the lease last, after the chats a Do it opened. ``only``: just these
-    items' checks (``moment_due``'s), and no Do it reads."""
+    items' checks (``moment_due``'s, ``reminders_due``'s), and no Do it reads.
+    ``skip``: the items another run checks (``has_its_time``)."""
     done = {} if done is None else done
     if only is None:
         check_acts(pulse_store, home, llm, zone=zone, now=now, still_leader=still_leader, budget=budget, done=done)
@@ -1396,6 +1423,8 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
         item = pulse_store.item(row["item_id"])
         if item is None or item["status"] != "open" or item["superseded_at"] is not None:
             pulse_store.end_followups(keep=set(), now=now, only=row["item_id"])
+            continue
+        if skip is not None and skip(item):
             continue
         if mute(pulse_store, item, row, now):
             continue
@@ -1553,15 +1582,20 @@ def _tell_reminder(pulse_store: store.PulseStore, item_id: int, *, news: str, wh
                                 why=why, checks=checks, next_check_at=held_until, now=now, timing=timing)
 
 
+# The memory run and the reminders' own run count the day's reminders on two threads.
+_told_lock = threading.Lock()
+
+
 def _hold_reminder(pulse_store: store.PulseStore, now: float) -> Optional[float]:
     """When a reminder can go: None for now (and it's counted, as one made
     ready today), else when the oldest of today's reminders (the nudge
     level's number) is a day old."""
     per_day = learning.nudging(pulse_store)["reminders"]
-    told = _reminders_today(pulse_store, now)
-    if len(told) >= per_day:
-        return told[-per_day] + 86400.0
-    pulse_store.set(REMINDERS_TOLD, told + [now])
+    with _told_lock:
+        told = _reminders_today(pulse_store, now)
+        if len(told) >= per_day:
+            return told[-per_day] + 86400.0
+        pulse_store.set(REMINDERS_TOLD, told + [now])
     return None
 
 
@@ -1573,7 +1607,8 @@ def _reminders_today(pulse_store: store.PulseStore, now: float) -> list[float]:
 
 def _count_reminder(pulse_store: store.PulseStore, now: float) -> None:
     """Counts a reminder that goes whatever the day's count: one for a place."""
-    pulse_store.set(REMINDERS_TOLD, _reminders_today(pulse_store, now) + [now])
+    with _told_lock:
+        pulse_store.set(REMINDERS_TOLD, _reminders_today(pulse_store, now) + [now])
 
 
 def mute(pulse_store: store.PulseStore, item: dict, row: dict, now: float) -> bool:
