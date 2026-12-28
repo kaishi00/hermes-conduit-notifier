@@ -3605,6 +3605,7 @@ def _ask(home: Path, store: work_store.Store, args: dict, coordinator: str, *,
     _queue_wake(target_home, target_chat, line, kind="ask", ref=theirs.ref)
     # Its own copy looks after it; one that isn't loaded yet arms this when it is.
     getattr(copy_for(target_home) or sys.modules[__name__], 'work_stall', work_stall).watch(target_home)
+    work_stall.watch(home)  # and for this bot, should the answer never come (notifier issue 2104)
     directory_tool.ask_sent(_here(home), entry)
     where = (f"into {needs.ref}" if needs is not None and needs.status != "interrupted" else
              f"to you as a work update ({needs.ref} is interrupted, waiting on the user)" if needs is not None else
@@ -3702,6 +3703,7 @@ def _ask_far(home: Path, store: work_store.Store, far: work_links.FarBot, asked:
         return {"ok": False, "ref": asked.ref, "error": "hermes",
                 "note": f"The ask to {far.label} couldn't be queued just now, so nothing was sent. Try again in "
                         "a moment."}
+    work_stall.watch(home)
     where = (f"into {needs.ref}" if needs is not None and needs.status != "interrupted" else
              f"to you as a work update ({needs.ref} is interrupted, waiting on the user)" if needs is not None else
              "to you as a work update")

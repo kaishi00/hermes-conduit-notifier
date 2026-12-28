@@ -1,5 +1,7 @@
 """A request from another bot that nobody is working on (Raiden's A63, 2026-12-22: queued as "next" in a workstream whose
-turn then ended). Its Bot Chat is woken for it once; if it still sits idle, the user is told, once. No model reads anything."""
+turn then ended). Its Bot Chat is woken for it once; if it still sits idle, the user is told, once. No model reads anything.
+The bot that asked looks after its side too (notifier issue 2104): an answer that never got to it is brought over, and it's woken
+when its request went quiet over there. Nothing is ever asked again by itself: the work may have been done."""
 import json,logging,threading,time
 
 from . import work_runtime as rt, work_store
@@ -10,7 +12,10 @@ REPORTED_S=60  # its work has reported, and the bot said nothing back
 STUCK_S=900   # still idle this long after that before the user is told
 JOB_S=3600    # its own background job is still going: left alone this long at most
 AGAIN_S=60    # the Bot Chat is mid-turn: look again
-GIVEN='ask-work:';WOKE='ask-woke:';TOLD='ask-told:'
+QUIET_S=1800  # nothing on it over there this long before the bot that asked is woken: after the other bot had its own chance
+VAGUE_S=14400  # the same where it can't be told: on the user's other Hermes, or a busy bot that never said what works on it
+AGAIN_X=4     # each further wake for one request waits this many times longer, so two bots don't keep each other up
+GIVEN='ask-work:';WOKE='ask-woke:';TOLD='ask-told:';QUIET='ask-quiet:'
 _lock=threading.Lock()
 _timers={}  # home: (timer, when it fires)
 _round=0  # goes up when every look is called off, so one that's under way then doesn't arm another
@@ -28,6 +33,17 @@ def given(store,ask,ref,since=0,more=False):
 
 def asks(store):
     return [w for w in store.list(active_only=True,limit=500) if w.kind=='ask_in' and not w.closed_at]
+
+
+def sent_out(store):
+    """The requests this bot sent that it still waits on."""
+    return [w for w in store.list(active_only=True,limit=500) if w.kind=='ask_out' and w.status=='waiting' and not w.closed_at]
+
+
+def on_hold(store,ask):
+    """Whether it was sent for a workstream the user keeps the bot out of."""
+    needs=store.get((ask.reply_to or {}).get('ref')) if (ask.reply_to or {}).get('to')=='work' else None
+    return bool(needs and needs.left_alone_at)
 
 
 def lane(store,ask):
@@ -138,16 +154,110 @@ def claim(store,key):
         return con.execute('INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)',(key,str(time.time()))).rowcount==1
 
 
+def heard(store,ask):
+    """When the bot it was sent to last said where it stands."""
+    bot=(ask.executor or {}).get('bot') or ''
+    with store._db(write=False) as con:
+        # Its line in a work update, the same from the other Hermes (which names the request by its title), or a note into the workstream that asked.
+        said=con.execute("SELECT max(created_at) FROM outbox WHERE created_at>=? AND (kind='line_tell' AND ref=? AND (instr(text,?)=1 OR instr(text,?)>0) "
+                         "OR kind='answer' AND instr(text,?)>0)",
+                         (ask.created_at,bot,f'- {ask.ref}: ',f'“{ask.title}”, still open',f' is still on {ask.ref}, the ask ')).fetchone()[0]
+        beat=con.execute('SELECT received_at FROM routine_heartbeats WHERE ask_id=?',(ask.ask_id,)).fetchone()
+    return max(ask.created_at,said or 0,beat[0] if beat else 0)
+
+
+def settle(home,store,ask,row):
+    """The other side is over and this one never heard, as when Hermes stopped between the two writes: what it kept is brought
+    over, once, whoever gets here first."""
+    from . import work_tool as t
+    if row.status=='done' and row.last_result:
+        now=store.update(ask.ref,only_if=('waiting',),status='done',last_result=row.last_result,error='')
+        if now is not None:t._deliver_answer(home,store,now,t._ask_bot(ask),row.last_result)
+    else:
+        now=store.update(ask.ref,only_if=('waiting',),status='failed' if row.status=='failed' else 'stopped',error=row.error or 'closed without an answer')
+        chat=t._bot_chat_of(home) or ask.coordinator
+        if now is not None and chat:
+            t._queue_wake(home,chat,f"- {ask.ref}: your ask “{ask.title}” to {t._ask_bot(ask)} closed without an answer"
+                          +(f": {row.error}" if row.error else "")+". Some of it may have been done, so check before you ask again.")
+    if now is not None:rt.log_route(store,'ask-settled',ask=ask.ref,status=now.status)
+
+
+def silence(home,store,ask,now):
+    """(since when nothing has come of a request this bot sent, how long that may last, whether the user was told of it over
+    there, what's known). None while something is on it, or once it's settled."""
+    from . import work_links, work_tool as t
+    bot=(ask.executor or {}).get('bot');said=heard(store,ask);who=t._ask_bot(ask)
+    if work_links.parse_far(bot):
+        return said,VAGUE_S,False,"nothing has been heard of it since (its work is on the user's other Hermes, so it can't be seen from here)"
+    there=t._home_of(home,bot);theirs=work_store.Store(there) if there is not None else None
+    row=theirs.by_ask(ask.ask_id,'ask_in') if theirs else None
+    if row is None:return said,QUIET_S,False,f"{who} has no record of it now, so no answer will come by itself"
+    if row.closed_at or row.status not in work_store.ACTIVE:
+        if now-max(row.updated_at,row.closed_at or 0)<AGAIN_S:return None  # on its way
+        settle(home,store,ask,row);return None
+    told=bool(theirs.get_meta(TOLD+row.ref));chat=t._bot_chat_of(there)
+    unread=[r['created_at'] for r in theirs.outbox_pending() if r['kind']=='line_ask' and r['ref']==row.ref]
+    if unread:return max(said,min(unread)),VAGUE_S,told,f"{who}'s Bot Chat hasn't read it yet"
+    if chat and t._coordinator_busy(there,chat):return None
+    w=lane(theirs,row);since=idle_since(theirs,row)
+    if since is None:
+        if w is not None:return None
+        return max(said,row.updated_at),VAGUE_S,told,f"{who} hasn't said which of its work, if any, is on it"
+    if on_job(theirs,w) and now-since<JOB_S:return None
+    return max(since,said),QUIET_S,told,f"nothing is working on it there now (it's {row.ref} there)"
+
+
+def chase(home,store,chat,now):
+    """The requests this bot sent that went quiet: its Bot Chat is woken to see where each stands, again only after a new sign
+    of life and each time later. The user is told once, when that changed nothing and the other bot's side hasn't told them."""
+    from . import work_tool as t, work_routes
+    waits=[];stuck=[]
+    for ask in sent_out(store):
+        if on_hold(store,ask):continue
+        try:found=silence(home,store,ask,now)
+        except Exception:  # the other bot's work can't be read just now
+            log.debug("conduit_push: couldn't see where a sent request stands",exc_info=True);found=None
+        if found is None:
+            waits.append(QUIET_S);continue
+        since,limit,told,known=found;who=t._ask_bot(ask)
+        kept=store.get_meta(QUIET+ask.ref) or '';woke,times=json.loads(kept or '[0,0]')
+        fresh=since>woke
+        if not fresh and (told or store.get_meta(TOLD+ask.ref)):
+            waits.append(QUIET_S);continue  # it may move again
+        due=since+limit*AGAIN_X**min(times,5) if fresh else woke+(VAGUE_S if limit==VAGUE_S else STUCK_S)
+        if now<due:
+            waits.append(min(QUIET_S,due-now));continue
+        waits.append(STUCK_S)
+        if fresh:
+            with store._db() as con:  # once, whichever copy of the plugin gets here first
+                con.execute("INSERT OR IGNORE INTO meta(key,value) VALUES (?,'')",(QUIET+ask.ref,))
+                if not con.execute('UPDATE meta SET value=? WHERE key=? AND value=?',(json.dumps([now,times+1]),QUIET+ask.ref,kept)).rowcount:continue
+            rt.log_route(store,'ask-quiet',ask=ask.ref,idle=round(now-since),times=times+1)
+            t._queue_wake(home,chat,f"- {ask.ref}: {who} hasn't answered your ask “{ask.title}”, and {known}. It may have been done "
+                          f"without an answer, so don't send the work again or do it yourself before you know: ask {who} where it stands "
+                          f"(work_tell). If it's no longer needed, close it (work_close). Tell the user only if they have something to decide.")
+        elif claim(store,TOLD+ask.ref):
+            rt.log_route(store,'ask-unanswered',ask=ask.ref,idle=round(now-since))
+            stuck.append((ask,who))
+    if stuck:  # one notification, however many
+        ask,who=stuck[0];refs=', '.join(a.ref for a,_ in stuck)
+        work_routes.alert(store,chat,'unanswered:'+ask.ref+':'+str(ask.created_at),
+                          f"{who} hasn't answered a request" if len(stuck)==1 else f"{len(stuck)} requests to other bots have no answer",
+                          f"{refs} {'is' if len(stuck)==1 else 'are'} still open, and nothing has come of {'it' if len(stuck)==1 else 'them'}.",anyway=True)
+    return waits
+
+
 def check(home):
     """Wakes or tells for what is due. Seconds until the next look, or None when nothing needs one."""
     from . import work_tool as t, work_routes
     store=work_store.Store(home)
     if not rt.enabled(home) or not rt.coordinated(store) or store.policy()=='off':return None
     open_=asks(store)
-    if not open_:return None
-    chat=t._bot_chat_of(home);now=time.time();waits=[]
+    if not open_ and not sent_out(store):return None
+    chat=t._bot_chat_of(home);now=time.time()
     if not chat:return None
     if t._coordinator_busy(home,chat):return AGAIN_S
+    waits=chase(home,store,chat,now)
     for ask in open_:
         if store.get_meta(TOLD+ask.ref):continue
         w=lane(store,ask);since=idle_since(store,ask);going=on_job(store,w)
@@ -181,7 +291,7 @@ def check(home):
 
 
 def watch(home,delay=None,of=None):
-    """Looks once, later. Armed by a request coming in, a workstream's turn ending and a restart: nothing polls between."""
+    """Looks once, later. Armed by a request coming in or going out, a workstream's turn ending and a restart: nothing polls between."""
     if not rt.enabled(home):return
     key=str(home)
     def run():
