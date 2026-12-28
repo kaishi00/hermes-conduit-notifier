@@ -316,6 +316,11 @@ notes:
     only when the file is there), else the git root's folder name, as the project tree's automatic projects
     label it (feature map: "Notifications"). A change to those names or the row's columns leaves pushes
     without a project, never without the push.
+  call watch and place rule tools: >-
+    tools.cronjob_consent.pin_notify_only (Hermes 1.x) tells call_watches._pins_unnamed that a chat's job naming no
+    toolsets gets only look-up ones, so new call watches and place rules name cron's toolsets plus conduit
+    (notifier#2083). Renamed, new ones name none again and their runs can't report or call: upstream/test_tool_dispatch.py
+    holds it.
   continuable cron push: >-
     cron_runs.delivery_confirmed asks cron.executions.get_execution(task_id) for a continuable job's run
     (status in FIRER_FINISHED_STATES, delivery_outcome) so its ready push opens the local origin chat the

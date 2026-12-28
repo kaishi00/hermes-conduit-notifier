@@ -4439,9 +4439,18 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   `pre_tool_call` guards on cron jobs see it and can refuse it (0.249.0,
   notifier#1389): named "Call watch: <what>", checked every
   few minutes (picked from `for_minutes`), with a fixed run prompt. A
-  one-time event ("call me when the results are certified") or a time ("call
-  me at 12:46") is a watch too, set `once` and, for a slow event, checked
-  every few hours through `every_minutes`. A `once` watch stops after its
+  one-time event ("call me when the results are certified") is a watch too,
+  set `once` and, for a slow event, checked every few hours through
+  `every_minutes`. A call at a time ("call me at 12:46", "call me in 20
+  minutes") is a watch with `at`: the plugin works the time out on the
+  user's phone's clock, the job runs once, then, and its call is placed as
+  that run begins, so it rings when the run ends even if the model never
+  reports (only an `unless` can call it off): usually within two minutes of
+  the time instead of at the next check. A time outside the `hours` given with
+  it is refused, to be asked about. `how` is optional
+  there: what to look up first. The moment stays put when the user travels
+  afterwards, a sync never rings a finished one again, and one
+  that passed without a call (Hermes was off then) is listed as such. A `once` watch stops after its
   call (its job is paused and listed as finished; a sync of a note that
   still describes it leaves it so, and setting it again starts it over), so
   a later run that reads the event as over and then as back can't ring again (0.177.3, from sixgodgit's #775). The tools steer Hermes
