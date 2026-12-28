@@ -931,6 +931,8 @@ def finish_join(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, gu
         return
     _welcome(loop, peer, request, guest, invite, token)
     logger.info("A guest's interrupted join finished")
+    if invite.parent is not None:
+        _trim_watches(loop, guest, invite.parent, joined=peer.id)
 
 
 def _welcome(loop: "GuestLoop", peer: "guest_lane.Joining", request: dict, guest: guest_records.Guest,
@@ -1019,6 +1021,14 @@ def _remove_watches(loop: "GuestLoop", guest: guest_records.Guest, device_ids: l
     loop.run_chore(f"watch-{guest.id}-{device_ids[0] if device_ids else 'none'}", remove)
 
 
+def _forget_watch_asks(loop: "GuestLoop", device_ids: list[str]) -> None:
+    """These devices are gone, and any invite waiting for one's Watch with them."""
+    for device_id in device_ids:
+        loop.watch_asked.pop(device_id, None)
+        loop.watch_invites.pop(device_id, None)
+    loop.sweep_invites_soon()  # an invite another process made, or one from before a restart, isn't in these
+
+
 def _trim_watches(loop: "GuestLoop", guest: guest_records.Guest, parent: str, *, joined: str) -> None:
     """A Watch set up again joins as a new device: the ones heard from longest ago make room."""
     older = sorted((d for d in _watches_of(guest, parent) if d.id != joined), key=lambda d: (d.last_seen, d.joined_at))
@@ -1038,14 +1048,21 @@ def on_watch(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", r
     if child:
         _remove_watches(loop, guest, [peer.id])
         return None  # answered by the guest.revoked its removal sends
+    if (kept := loop.ledger.reply(guest.id, request["req"])) is not None:
+        return kept  # answered, or passed over for a newer one, before
     # What this device asked last. A switch turned off while an invite is being made ends that invite.
+    before = loop.watch_asked.get(peer.id)
+    if before not in (None, request["req"]) and loop.ledger.reply(guest.id, before) is None:
+        # Kept, so the earlier one arriving again is answered and never acted on: it would undo this one.
+        loop.ledger.remember_reply(guest.id, before, guest_protocol.reply_body(before, code="unavailable"))
     loop.watch_asked[peer.id] = request["req"]
     if request["do"] == "remove":
         loop.records.cancel_watch_invite(peer.id)
+        loop.watch_invites.pop(peer.id, None)
+        loop.sweep_invites_soon()
 
         def answer(gone: bool) -> None:
-            loop.watch_invites.pop(peer.id, None)
-            loop._send_reply(None, peer, guest_protocol.reply_body(request["req"], {"watch": False}) if gone
+            loop._send_reply(guest, peer, guest_protocol.reply_body(request["req"], {"watch": False}) if gone
                              else refused(request, "unavailable"))
 
         # Read again: one may have joined since this request's guest was read.
@@ -1061,17 +1078,21 @@ def on_watch(loop: "GuestLoop", guest: guest_records.Guest, peer: "GuestPeer", r
         try:
             # The same request again gets the same invite: a new one would end the one on its way.
             known = loop.watch_invites.get(peer.id)
-            if known is not None and known[0] == request["req"]:
+            if known is not None and known[0] == request["req"] and known[1]["data"]["expires_at"] > loop.clock():
                 body = known[1]
             else:
                 made = invite_link(loop.root, guest.name, guest.mode, guest.bots, guest_id=guest.id,
                                    owner=request.get("owner"), loop=loop, parent=peer.id)
+                if known is not None:
+                    loop.sweep_invites_soon()  # the new one took its place
                 if loop.watch_asked.get(peer.id) != request["req"]:
                     loop.records.cancel_invite(made["invite"]["id"])
-                    return
-                body = guest_protocol.reply_body(request["req"], {"url": made["url"],
-                                                                 "expires_at": made["invite"]["expires_at"]})
-                loop.watch_invites[peer.id] = (request["req"], body)
+                    loop.sweep_invites_soon()
+                    body = refused(request, "unavailable")  # a newer switch took its place
+                else:
+                    body = guest_protocol.reply_body(request["req"], {"url": made["url"],
+                                                                     "expires_at": made["invite"]["expires_at"]})
+                    loop.watch_invites[peer.id] = (request["req"], body)
         except Exception as exc:  # noqa: BLE001 - the guest hears something, never silence
             code = getattr(exc, "code", None)
             logger.info("A guest's Watch invite wasn't made (%s)", code or type(exc).__name__)
@@ -1124,6 +1145,7 @@ def revoke(root: Any, guest_id: str, *, delete_chats: bool = False, loop: Option
     finally:
         loop.calls.wait_closed(calls)
     _forget_pushes(guest)  # the record goes below, and every pairing with it
+    _forget_watch_asks(loop, [d.id for d in guest.devices])
     for device in guest.devices:
         _tell_revoked(loop, device.id)
     failed: Optional[Exception] = None
@@ -1174,9 +1196,9 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     """Ends one of a guest's devices; the guest and their others stay, but for
     the Watches it let in, which go with it. The
     device leaves the record first (its envelopes are answered
-    ``guest.revoked`` from then), the guest's running turns are stopped and
-    closed (the ledger doesn't say which device a turn streams to, so the
-    guest's turns on their other devices stop too), the device is told, and
+    ``guest.revoked`` from then), its running turns are stopped and closed (one
+    another of the guest's devices sent goes on, when this process runs it: the
+    ledger doesn't say which device sent a turn, so any other stops too), the device is told, and
     its sender goes with what it left. A removal whose sender delete failed
     or whose run stops didn't all go through (``run_still_going``) is
     finished by asking again: for a device no guest has that the lane still
@@ -1185,7 +1207,7 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     guest = loop.records.get(guest_id)
     if guest is None or all(d.id != device_id for d in guest.devices):
         if guest is not None and loop.records.by_device(device_id) is None and loop.lane.peer(device_id) is not None:
-            loop.end_guest_turns(guest_id)  # a removal whose stops didn't all go through tries them again
+            loop.end_guest_turns(guest_id, devices={device_id})  # its stops didn't all go through: tried again
             _tell_revoked(loop, device_id)
             loop.lane.forget(device_id)
             logger.info("A removed guest device's sender was deleted")
@@ -1196,8 +1218,9 @@ def remove_device(root: Any, guest_id: str, device_id: str, *, loop: Optional["G
     calls = [call for each in gone for call in loop.calls.end_for(guest_id, "revoked", each)]
     for each in gone:
         _forget_pushes(guest, each)
+    _forget_watch_asks(loop, gone)
     try:
-        loop.end_guest_turns(guest_id)
+        loop.end_guest_turns(guest_id, devices=set(gone))
     finally:
         loop.calls.wait_closed(calls)
     for each in reversed(gone):

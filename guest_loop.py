@@ -110,7 +110,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Collection, Iterable, Iterator, Optional
 
 from . import (guest_admissions, guest_chats, guest_desk, guest_files, guest_handlers, guest_lane, guest_ledger, guest_live,
                guest_protocol, guest_records, guest_reminders, guest_stream, guest_turns, room_envelope, room_links,
@@ -247,6 +247,7 @@ class _Audience:
 
     def __init__(self, first: guest_lane.GuestPeer) -> None:
         self.lock = threading.Lock()
+        self.sender = first.id  # the device the turn is from, whoever joined since
         self._peers = [first]
         self._guard = threading.Lock()
 
@@ -254,6 +255,10 @@ class _Audience:
         with self._guard:
             if all(p.id != peer.id for p in self._peers):
                 self._peers.append(peer)
+
+    def drop(self, device_ids: Collection[str]) -> None:
+        with self._guard:
+            self._peers = [p for p in self._peers if p.id not in device_ids]
 
     def peers(self) -> list[guest_lane.GuestPeer]:
         with self._guard:
@@ -343,6 +348,7 @@ class GuestLoop:
         self._recover_misses = 0
         # When this lease's last invite sweep ran (None: not yet).
         self._swept_at: Optional[float] = None
+        self._sweep_soon = False
         # The reader thread's stop; each start() gets a fresh one, so a reader
         # still out on a read when stop() came never reads on after it.
         self._stopped = threading.Event()
@@ -530,11 +536,14 @@ class GuestLoop:
             self._swept_at = time.monotonic()
             self.sweep_invite_senders()
         self.files.sweep_if_due()
+        sweep_after = self._sweep_soon
         handled = 0
         # A turn a restart cut off keeps its chat busy until it ends here, and a gateway still starting
         # can't end it yet: look again soon, then less often, not a whole long read later.
         self._recover_misses = 0 if self._recovered else min(self._recover_misses + 1, 8)
         read = self.lane.read_once(wait if self._recovered else min(wait, 2 ** (self._recover_misses - 1)))
+        if sweep_after:
+            self._sweep_soon = False  # only now: a read that failed leaves it for the next one
         for index, (peer, opened) in enumerate(read):
             if not self.holding():
                 # stop() came, or the lease went, while the read was out: nothing more starts here.
@@ -546,6 +555,8 @@ class GuestLoop:
             except Exception as exc:  # noqa: BLE001 - one envelope never stops the rest
                 logger.warning("The guest lane couldn't answer a %s (%s)", _kind_for_log(opened.header.kind),
                                getattr(exc, "code", type(exc).__name__))
+        if sweep_after and self.holding():
+            self.sweep_invite_senders()
         return handled
 
     def _handle(self, peer: guest_lane.GuestPeer, opened: room_envelope.Opened) -> bool:
@@ -691,7 +702,19 @@ class GuestLoop:
         return (current is not None and current.state in ("running", "waiting")
                 and record is not None and record.still_grants(guest, current.profile))
 
-    def end_guest_turns(self, guest_id: str, timeout: float = END_TURNS_WAIT_S) -> None:
+    def _goes_on(self, turn: guest_ledger.Turn, devices: Optional[Collection[str]]) -> bool:
+        """Whether removing ``devices`` leaves this turn running: one of the guest's other devices sent
+        it, and this process runs it. That's one their record still has, so asking again stops a Watch
+        whose removal was cut short too. One nobody here can name the sender of doesn't go on."""
+        audience = self.live_audience(turn.id) if devices is not None else None
+        if audience is None or audience.sender in devices or audience.sender not in {
+                d.id for d in getattr(self.records.get(turn.guest_id), "devices", ())}:
+            return False
+        audience.drop(devices)
+        return True
+
+    def end_guest_turns(self, guest_id: str, timeout: float = END_TURNS_WAIT_S, *,
+                        devices: Optional[Collection[str]] = None) -> None:
         """Stops every running or waiting turn of the guest's and waits for
         each to close: a turn this process runs through its Stop (it closes
         failed ``stopped``, its close sent), another's run through the API
@@ -701,7 +724,8 @@ class GuestLoop:
         next batch). One whose run Hermes didn't say that of stays running,
         held to the guest's rules by the hooks, and GuestRecordError
         ``run_still_going`` is raised, so the revoke or removal doesn't
-        finish until it's asked again."""
+        finish until it's asked again. With ``devices``, the ones being removed,
+        a turn another of the guest's devices sent goes on (``_goes_on``)."""
         mine: set[str] = set()
         unstopped: set[str] = set()
         live = self.ledger.live_turns_of(guest_id)
@@ -711,6 +735,8 @@ class GuestLoop:
         settled = all([self._settle_lost_runs(profile, [guest_id]) for profile in dict.fromkeys(
             (*(record.bots if record else ()), *(turn.profile for turn in live)))])
         for turn in live:
+            if self._goes_on(turn, devices):
+                continue
             if self.stop_turn(turn.id):
                 mine.add(turn.id)
                 if self._stop_refused(turn.id):
@@ -727,6 +753,8 @@ class GuestLoop:
                 # doesn't finish.
                 still.add(turn.id)
                 self._let_go(turn.id)
+                continue
+            if self._goes_on(turn, devices):
                 continue
             self.ledger.end_lost(turn.id)
         unstopped = still
@@ -814,6 +842,11 @@ class GuestLoop:
         """A records write dropped these invites as expired: their senders
         go from the mailbox, off the writer's thread."""
         self.run_chore("invites-pruned", lambda: self._forget_invite_senders(invite_ids))
+
+    def sweep_invites_soon(self) -> None:
+        """An invite was dropped before its time: its sender goes after the next read (what it left by then is
+        still answered), not at the next hourly sweep."""
+        self._sweep_soon = True
 
     def sweep_invite_senders(self) -> None:
         """Deletes every invite sender on the inbox whose invite isn't kept
