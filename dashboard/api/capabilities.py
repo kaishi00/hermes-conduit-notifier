@@ -112,6 +112,10 @@ ROUTE_CAPABILITIES = (
     # GET/POST /chats/sync: composer drafts and starred chats synced across
     # every device signed in to this profile (chat_sync_store).
     "chat-sync",
+    # GET/POST /bots/read: how far the user has read each Bot Chat and group
+    # chat, so a dot cleared on one device clears on the others
+    # (bots_read_store, hermes-conduit issue 5584).
+    "bots-read",
     # POST /sessions/replaced: /new made a chat in place of another, so Hermes'
     # on_session_reset hook runs for the two (hermes-conduit issue 5498).
     "new-chat-reset",

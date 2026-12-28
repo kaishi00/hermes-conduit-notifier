@@ -92,6 +92,7 @@ def test_every_capability_names_a_served_route_family():
         "chat-live-work": "/sessions/live-work",
         "chat-done": "/chats/done",
         "chat-sync": "/chats/sync",
+        "bots-read": "/bots/read",
         "new-chat-reset": "/sessions/replaced",
         "bot-directory": "/directory/",
         "desktop-plugins": "/desktop-plugins",

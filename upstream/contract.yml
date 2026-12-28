@@ -1616,6 +1616,8 @@ routes:
   - DELETE /boards/taps
   - POST /boards/taps
   - POST /boards/ui
+  - GET /bots/read
+  - POST /bots/read
   - POST /browser/closed
   - GET /calls
   - PUT /calls

@@ -39,6 +39,8 @@ they run:
                           every device signed in to this profile
     chat_unread           Unread chats: when each chat last got a row the chat
                           shows
+    bots_read             Read Bot Chats and group chats: how far the user has
+                          read each one, for every Conduit's unread dots
     chat_previews         Chat list previews: each chat's newest message the
                           chat shows
     new_chat              /new: tells Hermes' plugins that a chat was left for a

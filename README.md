@@ -3096,6 +3096,24 @@ Marks live in the profile's `conduit-chat-marks.json`, the newest 5,000.
   past 240 requests a minute per profile. Every answer is
   `Cache-Control: no-store`.
 
+## Read Bot Chats and group chats
+
+A bot or group chat wears an unread dot in Conduit until its chat is opened.
+What was read is kept here, so opening it on one iPhone, iPad, Mac or desktop
+clears the dot on the others within about a minute. A Bot Chat is read up to a
+time on this host's clock, by its bot's profile name; a group chat up to an
+event of its log. Marks only move forward, and live in the root Hermes home's
+`conduit-bots-read.json`, shared by every profile, the newest 2,000 of each.
+
+| Method | Route | Body | Returns |
+| --- | --- | --- | --- |
+| GET | `/api/plugins/conduit_push/bots/read` | | `{bots: {profile: epoch seconds}, rooms: {room id: seq}}` |
+| POST | `/api/plugins/conduit_push/bots/read` | `{bots: {profile: seconds since it was read}, rooms: {room id: newest seq read}}`, either one alone too | the same, with these folded in |
+
+- 400 for a body it can't read, 403 for one profile's native ticket (the
+  marks are the dashboard owner's), 429 past 240 requests a minute. Every
+  answer is `Cache-Control: no-store`.
+
 ## Pets: a bot's line through its pet
 
 Hermes keeps a pet per profile (petdex mascots, `display.pet`), and Conduit
