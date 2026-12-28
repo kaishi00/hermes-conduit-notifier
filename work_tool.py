@@ -4446,7 +4446,7 @@ def _deliver_answer(asker_home: Path, asker_store: work_store.Store, theirs: wor
                 item = asker_store.outbox_add(needs.ref, "answer", needs.session_id, text, due=due)
             if not item:  # another copy of the plugin has it: the slot taken here goes back, unless it delivers in there
                 if needs.status not in _RUNNING_STATES and not any(
-                        row["created_at"] >= theirs.updated_at for row in asker_store.outbox_rows(needs.ref, "answer")):
+                        row["created_at"] >= theirs.updated_at and row["outcome"] != "refused" for row in asker_store.outbox_rows(needs.ref, "answer")):
                     asker_store.update(needs.ref, status=needs.status, only_if=("running",))
                 return f"{asker}'s {needs.ref}"
             try:
@@ -10658,8 +10658,8 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
         except Exception:  # noqa: BLE001 — the digest still carries the work
             logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
             item = ""
-    if due and not item:
-        return  # still due: sent now, it would go again when its row is found
+    # An answer whose line couldn't be kept goes out all the same, though it's still due and may come again: twice is
+    # better than waiting for a restart that may be days off.
     with _wake_lock:
         if _line_tracked(home, item):
             return  # replayed and handed on both: one copy of the line
