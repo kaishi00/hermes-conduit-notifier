@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.354.0 (2026-12-28)
+
+### New and improved
+
+- A guest can let a bot you share read their own iPhone or iPad calendar, Apple
+  Reminders and location, to answer what they ask it. Everything is off until the
+  guest turns it on for that bot, it only reads, and it needs a Conduit update on
+  their device.
+
 ## 0.353.3 (2026-12-28)
 
 ### Fixes
