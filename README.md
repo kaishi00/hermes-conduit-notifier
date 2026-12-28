@@ -1649,12 +1649,17 @@ bridge alike:
   `response.done` and follow it spaced, and talking over it or the call's
   `response.cancel` stops it like a sentence (plugin 0.134.8).
 - When the user starts speaking over the reply (`input_audio_buffer.speech_started`),
-  the reply stops: the plugin cancels the server's response, drops its late
-  audio, and lets the turn go, as a server that answers by itself would.
-  While nothing of the reply has been said yet (Hermes still at work), only
-  words stop it: its first sentence waits until the speech is transcribed
-  (10 s at most), the words start a new turn, and a sound that transcribes
-  to nothing lets the reply go on.
+  the call stops playing it at once: the plugin cancels the server's response,
+  drops its late audio, and ends the call's response as cancelled. Hermes' turn
+  goes on until the speech is transcribed: words let it go and start a new
+  turn, and a sound that transcribes to nothing has the reply go on, as a new
+  response, from the sentence the user was hearing (estimated from the audio
+  sent, so a reply the server had finished but the call was still playing comes
+  back too). A server that says nothing of a noise gets the reply back 5 s
+  after its `input_audio_buffer.speech_stopped`; speech still going after 10 s
+  lets the turn go. A sentence noises keep cutting is said three times at most,
+  then skipped. While nothing of the reply has been said yet, its first
+  sentence waits the same way (10 s at most) and nothing is cancelled.
 - The call's own `response.cancel` (the Interrupt button) stops the reply
   the same way and lets its turn go. It reaches the server even when no
   sentence is in progress: one the server finished may still be playing on

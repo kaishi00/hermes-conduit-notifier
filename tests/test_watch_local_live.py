@@ -1076,8 +1076,15 @@ def test_on_a_read_back_server_speaking_over_the_watchs_reply_stops_it(call, mon
             ["input_audio_buffer.speech_started", "response.done"]
         assert watch.events(socket, "response.done")[0]["response"]["status"] == "cancelled"
         assert {"type": "response.cancel"} in upstream.received
-        # The turn went; Hermes' reply goes on in the chat, unspoken.
-        assert bridge.session.runner.turn is None
+        # The turn waits for the words; a sound that has none says the
+        # sentence again.
+        assert bridge.session.runner.turn is not None
+        upstream.push({"type": "conversation.item.input_audio_transcription.completed", "item_id": "i2", "transcript": ""})
+        await _until(lambda: len(watch.events(socket, "response.created")) == 2)
+        assert bridge.session.runner.turn is not None
+        # Another sound cuts it again.
+        upstream.push({"type": "input_audio_buffer.speech_started", "item_id": "i3"})
+        await _until(lambda: len(watch.events(socket, "response.done")) == 2)
         await asyncio.sleep(0.1)
         # The cancelled response's late audio never reached the Watch.
         assert not any(kind == 1 and value.startswith(b"\x01\x00") for kind, value in watch.received(socket))
