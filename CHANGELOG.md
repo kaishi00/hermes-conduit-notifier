@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.353.2 (2026-12-28)
+
+### Fixes
+
+- A Pulse reminder with a time of its own ("@pulse remind me in 2 minutes")
+  comes at that time. It could come up to five minutes late, or later while
+  Pulse was still reading chats.
+
 ## 0.353.1 (2026-12-27)
 
 ### Fixes
