@@ -2249,6 +2249,8 @@ and every bot's own setting too:
   starts at the same moment are held against each other too, so one task
   handed out twice at once starts once; two different parts of one request
   each start.
+  A start that failed before it got a chat doesn't count, since nothing can
+  be sent to it: the same `work_start` tries again.
 - A workstream the plugin starts when a Bot Chat turn runs out of quick
   steps is named by Hermes' title model (`auxiliary.title_generation`)
   from your whole message and the steps taken, before it starts, so its
