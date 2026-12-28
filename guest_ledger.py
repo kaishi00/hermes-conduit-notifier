@@ -602,6 +602,14 @@ class Ledger:
         with self._write() as connection:
             connection.execute("DELETE FROM chats WHERE id=?", (chat_id,))
 
+    def shared_chats(self) -> list[Chat]:
+        """The Shared chats guests started. Private ones are never in it."""
+        with self._read() as connection:
+            if connection is None:
+                return []
+            return [Chat(*row) for row in connection.execute(
+                f"SELECT {_chat_columns(connection)} FROM chats WHERE mode='shared' AND started_by<>'owner' ORDER BY id")]
+
     def private_chat_ids(self) -> frozenset[str]:
         with self._read() as connection:
             if connection is None:
@@ -907,7 +915,8 @@ class Ledger:
             connection.execute("UPDATE offers SET sha256=? WHERE id=?", (sha256, offer_id))
 
     def forget_guest(self, guest_id: str, *, chats: bool) -> None:
-        """Drops a guest's turns, replies and (with ``chats``) the chats they started."""
+        """Drops a guest's turns, replies and (with ``chats``) the Private chats
+        they started. A Shared one stays in Hermes, so who started it does too."""
         with self._write() as connection:
             ids = [r[0] for r in connection.execute("SELECT id FROM turns WHERE guest_id=?", (guest_id,))]
             for turn_id in ids:
@@ -921,7 +930,7 @@ class Ledger:
             connection.execute("DELETE FROM offers WHERE guest=?", (guest_id,))
             connection.execute("DELETE FROM upload_failures WHERE guest=?", (guest_id,))
             if chats:
-                connection.execute("DELETE FROM chats WHERE started_by=?", (guest_id,))
+                connection.execute("DELETE FROM chats WHERE started_by=? AND mode='private'", (guest_id,))
 
 
 def _open_readonly(path: Path, busy_ms: int = 5000) -> Optional[sqlite3.Connection]:

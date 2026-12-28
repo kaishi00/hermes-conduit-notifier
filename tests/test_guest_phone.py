@@ -349,3 +349,16 @@ def test_removing_a_phone_ends_what_its_watch_was_asked_too(rig, monkeypatch):
         rig.loop.ledger.end(turn, state="done", last_n=0)
     handlers.remove_device(rig.root, rig.guest.id, "dev-a", loop=rig.loop)
     assert [rig.loop.phone.sender(turn) is None for turn in ("turn-0001", "turn-0002", "turn-0003")] == [True, True, False]
+
+
+@pytest.mark.parametrize("carries", [False, True])
+def test_what_an_owner_offers_and_a_device_that_knows_none_of_it(rig, monkeypatch, carries):
+    monkeypatch.setattr(rig.loop.calls, "carries", lambda bot: carries)
+    said = handlers.on_bots(rig.loop, rig.records.get(rig.guest.id), peer("dev-a"), {"req": "bots-001"})
+    assert said["ok"] and said["data"]["features"] == [*protocol.FEATURES, *([protocol.WATCH_LIVE] if carries else [])]
+    assert "phone" in protocol.FEATURES and protocol.WATCH_LIVE not in protocol.FEATURES
+    # An older app, the desktop or a Watch says nothing about it: taken as before, and never asked.
+    body = {"req": "req-00001", "turn": "turn-0002", "chat": "new", "bot": "laifu", "text": "What's on today?"}
+    assert "phone" not in protocol.parse_request(protocol.SEND, body)
+    turn = rig.begin("turn-0002", "dev-a", None)
+    assert "can't share this" in rig.ask(turn)["error"] and rig.asks() == []

@@ -2520,6 +2520,32 @@ def _approval_turn(kwargs: dict[str, Any]) -> str:
     return (work_tool.agent_chat(session_id, _child_root(session_id)) if session_id else "") or session_id
 
 
+# A chat's own route on this host, which names the session it was made for.
+_LOCAL_ROUTE = re.compile(r"agent:[^:]+:local:dm:([^:\s]+)")
+
+
+def _approval_chat(kwargs: dict[str, Any]) -> str:
+    """The session whose chat shows an approval's card, which its push, call
+    and Needs you row open. Hermes asks under ``session_key``, which on 1.x is
+    the chat's route and no session it can resume (notifier issue 2076). A
+    delegate agent's approval shows in the chat that started the agent."""
+    session = _approval_turn(kwargs)
+    parent = _spawned_by(_child_root(session)) if session else ""
+    if session and not parent:
+        return session
+    # An agent's: the route names the chat itself, whichever agents between
+    # them have ended since.
+    key = _text(kwargs.get("session_key"))
+    route = _LOCAL_ROUTE.fullmatch(key)
+    if route:
+        return route.group(1)
+    seen = {session}
+    while parent and parent not in seen:
+        seen.add(parent)
+        session, parent = parent, _spawned_by(_child_root(parent))
+    return session or key
+
+
 def _owner_approval(kwargs: dict[str, Any]) -> None:
     session_id = _text(kwargs.get("session_key"))
     description = _text(kwargs.get("description"))
@@ -2528,6 +2554,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
     _quietly(live_steps.step, _text(kwargs.get("session_id")) or session_id, "approval")
     turn_session = _approval_turn(kwargs)
     wait_session = turn_session or session_id
+    chat = _approval_chat(kwargs)
     _quietly(work_tool.needs_you, wait_session, description)
     _quietly(work_tool.steps_wait, wait_session, _approval_named(kwargs))
     # The event id deliberately excludes `id(kwargs)`: CPython recycles ids, so
@@ -2558,6 +2585,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         "approval.needed",
         identifier=event_id("approval", session_id, turn_id, kwargs.get("pattern_key"), kwargs.get("command")),
         session_id=session_id,
+        stored_session_id=chat,
         profile=_current_profile(),
         profile_name=_bot_name(),
         title=f"Approval needed · {named}" if named else _titled("Approval needed", session_id),
@@ -2616,7 +2644,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         # With alert calls on, an approval left unanswered for a minute calls the
         # user too (#449), beside the answerable notification.
         calls.alert(session_id, "approval", description, profile=_current_profile(),
-                    turn_session_id=turn_session, age_s=time.monotonic() - raised, still_asked=still_asked)
+                    turn_session_id=turn_session, opens=chat, age_s=time.monotonic() - raised, still_asked=still_asked)
         keep_waiting()
 
     def keep_waiting() -> None:
@@ -2627,7 +2655,7 @@ def _owner_approval(kwargs: dict[str, Any]) -> None:
         # way, whatever the alert calls, once its push went (Approve only for a
         # command the push could show: calls_store.answer_pushed_approval).
         if session_id and description and calls.note_waiting(
-                session_id, "approval", turn_session_id=turn_session,
+                session_id, "approval", turn_session_id=turn_session, opens=chat,
                 description=description, command=_command, title=room_title or _session_title(session_id),
                 room=room[0] if room else "",
                 pushed=bool(queued)):

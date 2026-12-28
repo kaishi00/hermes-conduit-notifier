@@ -15,6 +15,57 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.353.1 (2026-12-27)
+
+### Fixes
+
+- A bot that handed out the same task twice at the same moment no longer runs it in two workstreams: the second
+  start is told which workstream already has it.
+
+## 0.353.0 (2026-12-27)
+
+### New and improved
+
+- A guest's Apple Watch can take a Live call with a bot shared with them, once Conduit's Watch app offers it: your Hermes carries the sound through the push relay. It uses the same switch, checks and OpenAI key as guests' Live calls on their phone, needs the Watch sound helper you already set up for your own Watch calls, and carries one guest's Watch call at a time so yours still has room.
+
+## 0.352.0 (2026-12-27)
+
+### Fixes
+
+- Removing a guest along with their Private chats no longer forgets that a guest
+  started their Shared ones, which stay in Hermes.
+
+### New and improved
+
+- Your own chat lists can say which guest started a Shared chat, once the
+  Conduit app is updated too. Private chats are never named.
+
+## 0.351.3 (2026-12-27)
+
+### Fixes
+
+- Folder search on an SSH machine no longer loses what it found when one
+  file there doesn't answer: that name is left out, and the search says it is
+  cut.
+- Recently Changed on an SSH machine keeps the files it had read when one of
+  them doesn't answer.
+- Hundreds of links to keys or passwords no longer end a search by name on an
+  SSH machine early.
+
+## 0.351.2 (2026-12-27)
+
+### Fixes
+
+- Tapping an approval's notification opens the chat that asked, on its approval, instead of an empty chat that
+  says it couldn't be restored. A call about an approval and its row in Needs you open that chat too.
+
+## 0.351.1 (2026-12-27)
+
+### Fixes
+
+- A message sent to a workstream while it runs a command no longer leaves its finished work marked blocked with no result
+  card.
+
 ## 0.351.0 (2026-12-27)
 
 ### New and improved

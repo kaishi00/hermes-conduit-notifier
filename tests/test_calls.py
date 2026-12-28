@@ -1141,7 +1141,8 @@ def test_an_unanswered_approval_call_names_the_turns_session_too(home, fake, clo
     [event] = fake.sent
     # Conduit reports a declined or missed call under these: the turn's id
     # lets the next turn hear it.
-    assert (event["session_id"], event["call"]["session_ids"]) == ("sk-1", ["sk-1", "st-1"])
+    # The turn's session leads: the call opens it, and Hermes' key may be none it can open (issue 2076).
+    assert (event["session_id"], event["call"]["session_ids"]) == ("st-1", ["st-1", "sk-1"])
 
 
 def test_an_alert_due_before_a_held_call_is_not_kept_waiting(home, fake, clock, monkeypatch):

@@ -1190,3 +1190,63 @@ def test_new_tells_hermes_plugins_and_leaves_the_old_chat_open(listener):
         assert (status, answer) == (200, {"ok": True, "told": False})
 
     listener.run(script)
+
+
+class _Relay(BaseHTTPRequestHandler):
+    """A relay that takes every event and keeps it."""
+
+    events: List[Dict[str, Any]] = []
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if body.get("type"):
+            _Relay.events.append(body)
+        raw = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+def test_an_approvals_push_names_a_chat_the_phone_can_open(listener):
+    """Hermes asks under the chat's route (agent:<profile>:local:dm:<id>),
+    which session.resume refuses; the push, and the Needs you row, name the
+    session itself for the tap (notifier issue 2076)."""
+    relay = ThreadingHTTPServer(("127.0.0.1", 0), _Relay)
+    threading.Thread(target=relay.serve_forever, daemon=True).start()
+    pairing = listener.home / "conduit-push.json"
+    pairing.write_text(json.dumps({"credential": "test-only", "relay_url": f"http://127.0.0.1:{relay.server_address[1]}"}))
+    _Relay.events.clear()
+    try:
+        sid = _ask(listener, "RUN it")
+        deadline = time.monotonic() + 20
+        while not (pushed := [event for event in _Relay.events if event["type"] == "approval.needed"]):
+            assert time.monotonic() < deadline, _Relay.events
+            time.sleep(0.2)
+        status, listed = listener.plugin_call("waiting")
+        assert status == 200, listed
+    finally:
+        pairing.unlink()
+        relay.shutdown()
+        relay.server_close()
+    push = pushed[0]
+    # What Approve answers under stays Hermes' own key.
+    assert push["session_id"] == push["decision"]["session_key"], push
+    row = next(row for row in listed["waiting"] if push["session_id"] in row["session_ids"])
+    chats = [push.get("stored_session_id") or push["session_id"], row["session_ids"][0]]
+
+    async def script(sock: ConduitSocket) -> List[Dict[str, Any]]:
+        answers = [await sock.call("session.resume", _resume(chat, omit_messages=True)) for chat in chats]
+        snapshot = await sock.result("session.resume", _resume(sid, omit_messages=True))
+        for prompt in snapshot["prompts"]:
+            await sock.result("approval.respond", {"session_id": sid, "prompt_id": prompt["prompt_id"], "choice": "deny",
+                                                   "execution_generation": prompt["execution_generation"]})
+        return answers
+
+    for chat, answer in zip(chats, listener.run(script)):
+        assert "error" not in answer, (chat, answer)
+        assert answer["result"]["prompts"], (chat, answer)

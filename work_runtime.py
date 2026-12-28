@@ -555,6 +555,14 @@ def hear(home,con,a):
         return
 
 
+def launched(data):
+    """Whether a terminal result says Hermes started a job and will tell of its end. A command moved to the background because
+    a message arrived while it ran has no exit code yet (issue 2069); a normal background launch says 0."""
+    if data.get('notify_on_complete') is not True or data.get('error'):return False
+    code=data.get('exit_code')
+    return code==0 or code is None and data.get('status')=='yielded_to_background'
+
+
 def record(store,w,data,call=''):
     if not enabled(store.home):return
     name=data['session_id']
@@ -570,8 +578,7 @@ def record(store,w,data,call=''):
         if (not job or job.id!=name or job.parent_session_id!=w.session_id or not job.owner_task_id
                 or not job.session_key or job.detached is not False or job.pid!=data.get('pid')
                 or type(job.pid) is not int or not w.turn_at<=job.started_at<=time.time()
-                or job.notify_on_complete is not True or data.get('notify_on_complete') is not True
-                or data.get('exit_code')!=0 or data.get('error') or len(a['jobs'])>=JOBS):
+                or job.notify_on_complete is not True or not launched(data) or len(a['jobs'])>=JOBS):
             a['uncertain']=True
             save(con,a,'working','unverified-launch')
             return
@@ -622,8 +629,7 @@ def _consumed_snapshot(home,a,name,entry,job):
                         (sid,entry['call'],entry['started'])).fetchall()
         if len(rows)!=1:raise ValueError('launch')
         launch=json.loads(rows[0][1]);pid=launch.get('pid') if isinstance(launch,dict) else None
-        if (type(pid) is not int or pid<=0 or launch.get('session_id')!=name or launch.get('error')
-                or launch.get('notify_on_complete') is not True or launch.get('exit_code')!=0
+        if (type(pid) is not int or pid<=0 or launch.get('session_id')!=name or not launched(launch)
                 or token(name,job.started_at,pid,sid,job.owner_task_id,job.session_key)!=entry['identity']):
             raise ValueError('launch identity')
         key=json.dumps(['completion',name,job.started_at],separators=(',',':'))

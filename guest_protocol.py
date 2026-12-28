@@ -114,6 +114,8 @@ FILE_WINDOW = 16
 # What this owner's lane takes past stage 2, on a welcome and a bots reply: the guest app offers + and the
 # mic, registers for notifications, and shows Reminders and what bots can see, only when its owner's plugin says so.
 FEATURES = ("files", "push", "reminders", "watch", "phone")
+# On a bots reply, when this host can carry a Live call's sound to a Watch.
+WATCH_LIVE = "watch-live"
 PHONE_KINDS = ("calendar", "reminders", "location")
 PHONE_CODES = frozenset({"off", "denied", "not_allowed", "open_app", "failed", "over"})
 PHONE_MAX_DAYS = 31
@@ -680,9 +682,15 @@ def parse_request(kind: str, body: Any) -> dict:
         out["call"] = _turn_id(body.get("call"))
         out["bot"] = _bot(body.get("bot"))
         out["classic"] = _marker(body)
-        out["sdp"] = _string(body, "sdp", MAX_SDP)
-        if not out["sdp"].startswith("v=0"):
-            raise _malformed("sdp is a WebRTC offer")
+        if "audio" in body:
+            # A Watch, which has no WebRTC: the host carries the sound (dashboard/api/guest_watch_live.py).
+            if body["audio"] != "host" or "sdp" in body:
+                raise _malformed("audio is host, and then there is no sdp")
+            out["audio"] = "host"
+        else:
+            out["sdp"] = _string(body, "sdp", MAX_SDP)
+            if not out["sdp"].startswith("v=0"):
+                raise _malformed("sdp is a WebRTC offer")
     elif kind in (LIVE_ON, LIVE_END):
         out["call"] = _turn_id(body.get("call"))
     elif kind in (SEND, CLASSIC, LIVE_TURN):

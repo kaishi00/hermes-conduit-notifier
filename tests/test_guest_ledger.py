@@ -328,8 +328,10 @@ def test_forget_guest(ledger):
     ledger.forget_guest("g1", chats=False)
     assert ledger.get("t1") is None and ledger.get("t2") is not None
     assert ledger.chat("c1") is not None and ledger.reply("g1", "r") is None
+    ledger.add_chat(Chat("c3", "rei", "g1", "shared", 1))
     ledger.forget_guest("g1", chats=True)
     assert ledger.chat("c1") is None
+    assert ledger.shared_chats() == [Chat("c3", "rei", "g1", "shared", 1)]  # still in Hermes, still theirs
 
 
 def test_user_version_is_set(ledger):

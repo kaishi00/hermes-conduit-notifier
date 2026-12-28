@@ -12,7 +12,7 @@ from . import work_passive, work_store
 
 def process(home, work, handle):
     """Look up only the exact recorded launch, never PID existence or a model's status claim."""
-    from . import work_intent, work_tool as t
+    from . import work_intent, work_runtime, work_tool as t
     try:
         if not work_passive.enabled(home) or not handle or not work.session_id:
             return None, None
@@ -32,8 +32,7 @@ def process(home, work, handle):
         (raw, at), = rows
         data = json.loads(raw)
         if (data['session_id'] != handle or type(data['pid']) is not int or data['pid'] != job.pid
-                or data.get('error') or data.get('exit_code') != 0 or data.get('notify_on_complete') is not True
-                or not 0 <= at-job.started_at < 120):
+                or not work_runtime.launched(data) or not 0 <= at-job.started_at < 120):
             return None, None
         if job.exited is True and type(job.exit_code) is int:
             return None, job.exit_code
