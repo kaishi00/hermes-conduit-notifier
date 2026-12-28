@@ -1658,8 +1658,8 @@ bridge alike:
   back too). A server that says nothing of a noise gets the reply back 5 s
   after its `input_audio_buffer.speech_stopped`, or after the call's microphone
   went quiet when it doesn't send that either (Hugging Face speech-to-speech
-  with faster-whisper); a microphone still loud after 10 s lets the turn go. A sentence noises keep cutting is said three times at most,
-  then skipped. While nothing of the reply has been said yet, its first
+  with faster-whisper); a microphone still loud after 10 s lets the turn go. A
+  sentence noises keep cutting is said three times at most, then skipped. While nothing of the reply has been said yet, its first
   sentence waits the same way (10 s at most) and nothing is cancelled.
 - The call's own `response.cancel` (the Interrupt button) stops the reply
   the same way and lets its turn go. It reaches the server even when no
@@ -1667,8 +1667,10 @@ bridge alike:
   the phone, and a server that keeps its microphone shut until its audio
   has played opens it again. A server's error saying there was nothing to
   cancel stays with the plugin.
-- A cancelled response the server says nothing more about is over after 2 s,
-  and one that goes quiet (not started, or no audio) for 30 s is given up on.
+- A cancelled response the server says nothing more about is over after 2 s
+  if it hadn't started, or after 5 s without audio if it had. A sentence that
+  wasn't cancelled and goes quiet (not started, or no audio) for 30 s is given
+  up on.
 - A server whose transcripts of two sentences in a row don't match them
   (sentences of five words or more, without digits) isn't reading back. The
   call ends with a reason: close code 4400 on the phone's socket, an `error`
