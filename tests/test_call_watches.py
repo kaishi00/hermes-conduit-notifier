@@ -1005,7 +1005,7 @@ def _ran_its_one_time(hermes, job_id):
     ("2026-10-11T16:54Z", "2026-10-11T16:54:00+00:00"),
 ])
 def test_a_time_is_the_phones_and_the_job_runs_once_then(home, hermes, travelling, given, moment):
-    answer = _setup({"action": "set", "watch": {"what": "take the bread out", "at": given, "hours": "08:00-09:00"}})
+    answer = _setup({"action": "set", "watch": {"what": "take the bread out", "at": given}})
     assert answer["result"] == "created", answer
     [job] = hermes.jobs.values()
     assert job["schedule"] == moment
@@ -1029,6 +1029,54 @@ def test_a_time_that_cant_be_kept_changes_nothing(home, hermes, travelling, give
     answer = _setup({"action": "set", "watch": {**BREAD, "at": given}})
     assert answer["ok"] is False and word in answer["note"]
     assert not hermes.jobs
+
+
+def test_the_clocks_going_back(home, hermes, travelling, monkeypatch):
+    """Berlin, 2026-10-25: 03:00 summer time becomes 02:00 again."""
+    travelling[0] = "Europe/Berlin"
+
+    def at(hour, minute):
+        monkeypatch.setattr(watches, "_clock", datetime(2026, 10, 25, hour, minute, tzinfo=timezone.utc).timestamp)
+    at(0, 45)  # 02:45, the first time
+    assert watches._parse_at("02:30") == "2026-10-25T02:30:00+01:00", "the second 02:30, not tomorrow's"
+    assert watches._parse_at("in 2h") == "2026-10-25T03:45:00+01:00", "two hours, not three"
+    at(1, 15)  # 02:15, the second time
+    assert watches._parse_at("in 20m") == "2026-10-25T02:35:00+01:00"
+
+
+def test_hours_and_a_time_that_disagree_are_asked_about(home, hermes, travelling):
+    answer = _setup({"action": "set", "watch": {**BREAD, "hours": "09:00-20:00"}})
+    assert answer["ok"] is False and "outside the hours" in answer["note"] and not hermes.jobs
+    assert _setup({"action": "set", "watch": {**BREAD, "hours": "09:00-22:00"}})["ok"]
+
+
+def test_an_offset_or_a_delay_needs_no_clock(home, hermes, travelling):
+    travelling[0] = None
+    for given in ("in 20m", "2026-10-11T16:54+02:00"):
+        assert "host's clock" not in _setup({"action": "set", "watch": {**BREAD, "at": given}})["note"]
+
+
+def test_the_call_is_owed_from_the_runs_start_even_without_a_report(home, hermes, travelling):
+    job_id = _setup({"action": "set", "watch": BREAD})["watch"]["id"]
+    watches.run_note(RUN.format(job_id))
+    assert len(_rang(home)) == 1, "a model that never reports still rings"
+    _ran_its_one_time(hermes, job_id)
+    assert _setup({"action": "list"})["watches"][0]["finished"] is True
+    watches.run_note(RUN.format(job_id))
+    assert len(_rang(home)) == 1
+
+
+def test_a_report_gives_the_owed_call_its_words(home, hermes, travelling):
+    job_id = _setup({"action": "set", "watch": BREAD})["watch"]["id"]
+    watches.run_note(RUN.format(job_id))
+    assert _report(job_id, True, saw="The bread is done.")["status"] == "calling"
+    assert len(_rang(home)) == 1 and "The bread is done." in json.dumps(_rang(home))
+
+
+def test_with_a_limit_the_run_has_to_say(home, hermes, travelling):
+    job_id = _setup({"action": "set", "watch": {**BREAD, "unless": "the oven is off"}})["watch"]["id"]
+    watches.run_note(RUN.format(job_id))
+    assert not _rang(home)
 
 
 def test_without_the_phones_zone_the_answer_says_whose_clock_it_is(home, hermes, travelling):
@@ -1055,6 +1103,8 @@ def test_a_limit_the_user_gave_can_call_it_off(home, hermes, travelling):
     assert _report(job_id, False)["status"] == "quiet"
     assert not _rang(home)
     assert _report(job_id, True)["status"] == "done"
+    assert _setup({"action": "list"})["watches"][0]["ended_without_calling"] is True
+    assert _setup({"action": "sync", "watches": [BREAD]})["ok"]
 
 
 def test_a_full_queue_is_said_since_no_run_comes_after(home, hermes, travelling, monkeypatch):
@@ -1094,6 +1144,8 @@ def test_a_time_missed_is_said_and_can_be_set_again(home, hermes, travelling):
     listed = _setup({"action": "list"})
     assert listed["watches"][0]["ended_without_calling"] is True and "finished" not in listed["watches"][0]
     assert "passed without a call" in listed["note"]
+    [same] = _setup({"action": "sync", "watches": [BREAD]})["unchanged"]
+    assert same["ended_without_calling"] is True and "finished" not in same
     assert _setup({"action": "set", "watch": {**BREAD, "at": "in 5m"}})["result"] == "changed"
 
 
@@ -1105,6 +1157,26 @@ def test_a_sync_keeps_the_time_after_travelling(home, hermes, travelling):
     assert _setup({"action": "sync", "watches": [{**BREAD, "at": "08:00"}]})["unchanged"]
     changed = _setup({"action": "sync", "watches": [{**BREAD, "at": "09:00"}]})
     assert changed["changed"] and "+02:00" in changed["changed"][0]["calls_at"]
+
+
+def test_a_sync_reads_a_delay_as_given(home, hermes, travelling):
+    _setup({"action": "set", "watch": {**BREAD, "at": "in 20m"}})
+    assert _setup({"action": "sync", "watches": [{**BREAD, "at": "in 20m"}]})["unchanged"]
+    [moved] = _setup({"action": "sync", "watches": [{**BREAD, "at": "in 40m"}]})["changed"]
+    assert "21:40" in moved["calls_at"]
+
+
+def test_a_replaced_watch_keeps_its_mute_and_pause_and_can_report(home, hermes, travelling, monkeypatch):
+    old = _homelab(hermes)
+    hermes.jobs[old]["state"] = "paused"
+    watches.cron_store.CronStore(home).set_notify(old, False)
+    monkeypatch.setattr(watches, "_pins_unnamed", lambda: True)
+    monkeypatch.setattr(watches, "_cron_toolsets", lambda: ["conduit", "terminal"])
+    answer = _setup({"action": "set", "watch": {"what": "homelab down", "at": "22:00"}})
+    [new] = hermes.jobs
+    assert answer["watch"]["state"] == hermes.jobs[new]["state"] == "paused"
+    assert watches.cron_store.CronStore(home).is_muted(new)
+    assert hermes.jobs[new]["enabled_toolsets"] == ["conduit", "terminal"]
 
 
 def test_a_check_becomes_a_time_and_back_with_a_job_of_its_own(home, hermes, travelling):

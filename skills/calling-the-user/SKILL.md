@@ -57,7 +57,7 @@ watch:
   instead of when something happens: `16:54` (the next time it's that on
   their phone), `in 20m`, or a date and time (`2026-10-11T16:54`, on their
   phone's clock unless it ends in an offset). It calls once, at that time, so
-  leave out `for_minutes`, `every_minutes`, `hours` and `once`. `how` is
+  leave out `for_minutes`, `every_minutes` and `once`. `how` is
   optional then: what to look up first, for the call to open on. Name each
   after what it's about ("take the bread out"): the same `what` with another
   time moves the call.

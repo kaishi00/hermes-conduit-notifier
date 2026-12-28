@@ -91,11 +91,11 @@ _setup_thread_lock = threading.Lock()
 MAX_AHEAD = timedelta(days=366)
 _AT_CLOCK = re.compile(r"^(\d{1,2}):(\d{2})$")
 _AT_IN = re.compile(r"^(?:in\s+)?(\d{1,5})\s*(m|mins?|minutes?|h|hrs?|hours?)$", re.IGNORECASE)
-_AT_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", re.IGNORECASE)
+_AT_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?\s?(Z|[+-]\d{2}:?\d{2})?$", re.IGNORECASE)
 AT_FORMS = ("at is \"16:54\" (the next time it's that on the user's phone), \"in 20m\", \"in 2h\", or a date and time "
             "(\"2026-10-11T16:54\")")
 # What the store keeps of a watch.
-CONFIG_KEYS = ("what", "how", "for_minutes", "every_minutes", "hours", "unless", "once", "at")
+CONFIG_KEYS = ("what", "how", "for_minutes", "every_minutes", "hours", "unless", "once", "at", "at_as_given")
 # What counts as happening: a change to one starts an open incident over.
 EVENT_KEYS = ("what", "how", "for_minutes", "hours", "unless", "at")
 
@@ -117,7 +117,7 @@ _WATCH_FIELDS: dict[str, Any] = {
         "description": ("For a call at a time instead of when something happens (\"call me at 16:54\", \"call me in 20 "
                         "minutes\"): \"16:54\" (the next time it's that on the user's phone), \"in 20m\", \"in 2h\", or "
                         "\"2026-10-11T16:54\", on the user's phone's clock unless it ends in an offset (\"+02:00\"). It calls "
-                        "once, then: leave out for_minutes, every_minutes, hours and once. Say in what what the "
+                        "once, then: leave out for_minutes, every_minutes and once. Say in what what the "
                         "call is about (\"take the bread out\"), so two times are two watches."),
     },
     "for_minutes": {
@@ -416,8 +416,8 @@ def _one_setup_at_a_time() -> Iterator[None]:
 
 def _list(cronjob: Callable[..., str]) -> dict[str, Any]:
     found = _call_watches(cronjob)
-    called = _store().done()
-    finished = called | _over(found)
+    finished = _store().done() | _over(found)
+    called = finished - _uncalled(found)
     watches = [{**_view(job, config), **({"finished": True} if job["job_id"] in called else
                                          {"ended_without_calling": True} if job["job_id"] in finished else {})}
                for job, config in found]
@@ -425,8 +425,8 @@ def _list(cronjob: Callable[..., str]) -> dict[str, Any]:
         "These are the user's call watches. Older ones were set up before this tool: set one by its id to keep "
         "it up to date here.") if any(view.get("older") for view in watches) else "These are the user's call watches."
     if finished - called:
-        note += (" Ones marked ended_without_calling were for a time that passed without a call (Hermes was off "
-                 "then, or the run failed): tell the user.")
+        note += (" Ones marked ended_without_calling were for a time that passed without a call (their limit "
+                 "called it off, calls were off or full, or Hermes was off then): tell the user.")
     if called & {job["job_id"] for job, _ in found}:
         note += (" Finished ones were one-time watches that already called and stopped: setting one again starts "
                  "it over, and the user can have you remove them.")
@@ -450,7 +450,7 @@ def _set(cronjob: Callable[..., str], raw: Any) -> dict[str, Any]:
     lead = {"created": "The watch is set up.", "changed": "The watch is changed.",
             "unchanged": "The watch was already like this."}[result["result"]]
     if watch["at"]:
-        lead += _at_note(watch["at"], result.pop("instead_of", None))
+        lead += _at_note(watch["at"], watch["at_as_given"], result.pop("instead_of", None))
     return {"ok": True, **result, "note": _tell(lead + _time_check())}
 
 
@@ -536,16 +536,18 @@ def _apply(cronjob: Callable[..., str], watch: dict[str, Any],
         return {}, f"No call watch has the id {watch['id']}. Use list to see them."
     job, stored = match or (None, None)
     was_at = (stored or {}).get("at") or ""
-    if not restart and was_at and _same_at(watch["at_as_given"], was_at):
+    if not restart and was_at and (watch["at_as_given"] == stored["at_as_given"] or _same_at(watch["at_as_given"], was_at)):
         # A sync of a note that still says it: that same time, not the next
         # time a clock shows it.
-        watch["at"] = was_at
+        watch["at"], watch["at_as_given"] = was_at, stored["at_as_given"]
     config = {key: watch[key] for key in CONFIG_KEYS}
     over = job is not None and job["job_id"] in _over(existing)
     if config["at"]:
         same_time = config["at"] == was_at
         if same_time and not restart and (over or job["job_id"] in _store().done()):
-            return {"result": "unchanged", "watch": {**_summary(job["job_id"], config), "finished": True}}, None
+            return {"result": "unchanged", "watch": {
+                **_summary(job["job_id"], config),
+                ("ended_without_calling" if job["job_id"] in _uncalled(existing) else "finished"): True}}, None
         problem = None if same_time and not over else _at_problem(config["at"])
         if problem:
             return {}, problem
@@ -560,7 +562,8 @@ def _apply(cronjob: Callable[..., str], watch: dict[str, Any],
         if job["job_id"] in finished and len(
                 [other for other, _ in existing if other["job_id"] not in finished]) >= MAX_WATCHES:
             return {}, f"There are already {MAX_WATCHES} call watches. Ask the user which one to stop first."
-        return _replace(cronjob, job, config, fields)
+        return _replace(cronjob, job, config, fields,
+                        paused=job.get("state") == "paused" and job["job_id"] not in finished)
     if match is None:
         if len([job for job, _ in existing if job["job_id"] not in finished]) >= MAX_WATCHES:
             return {}, f"There are already {MAX_WATCHES} call watches. Ask the user which one to stop first."
@@ -618,14 +621,27 @@ def _over(existing: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> set[s
             if config is not None and config["at"] and job.get("state") in ("completed", "error")}
 
 
+def _uncalled(existing: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> set[str]:
+    """The watches for a time that are over but placed no call."""
+    ended = _store().done() | _over(existing)
+    called = _store().called()
+    return {job["job_id"] for job, config in existing
+            if config is not None and config["at"] and job["job_id"] in ended and job["job_id"] not in called}
+
+
 def _replace(cronjob: Callable[..., str], job: dict[str, Any], config: dict[str, Any],
-             fields: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+             fields: dict[str, Any], *, paused: bool = False) -> tuple[dict[str, Any], str | None]:
     """A new job for a watch in place of ``job``: one that ran its one time
     can't run again, and a recurring job made a one-time one counts the runs
     it had, so Hermes would drop it before it rang. The old one goes only
-    once the new one is there."""
-    if "enabled_toolsets" not in fields and isinstance(job.get("enabled_toolsets"), list):
-        fields = {**fields, "enabled_toolsets": job["enabled_toolsets"]}
+    once the new one is there, and the new one keeps its tools, its mute and
+    its pause."""
+    if "enabled_toolsets" not in fields:
+        own = job.get("enabled_toolsets")
+        # One that names none gets what a new watch does.
+        toolsets = own if isinstance(own, list) else _toolsets_with_conduit(None)
+        if toolsets is not None:
+            fields = {**fields, "enabled_toolsets": toolsets}
     answer = _call(cronjob, action="create", **fields)
     job_id = str(answer.get("job_id") or "")
     if not answer.get("success") or not job_id:
@@ -639,7 +655,13 @@ def _replace(cronjob: Callable[..., str], job: dict[str, Any], config: dict[str,
     store = _store()
     store.drop(old)
     store.put(job_id, config)
-    return {"result": "changed", "watch": _summary(job_id, config), "replaced": old}, None
+    mutes = cron_store.CronStore(get_hermes_home())
+    if mutes.is_muted(old):
+        mutes.set_notify(job_id, False)
+    state = None
+    if paused and _call(cronjob, action="pause", job_id=job_id).get("success"):
+        state = "paused"
+    return {"result": "changed", "watch": _summary(job_id, config, state=state), "replaced": old}, None
 
 
 def _call_watches(cronjob: Callable[..., str]) -> list[tuple[dict[str, Any], dict[str, Any] | None]]:
@@ -702,8 +724,14 @@ def _watch(raw: Any) -> tuple[dict[str, Any], str | None]:
     if len(unless) > MAX_UNLESS_CHARS:
         return {}, f"Keep unless under {MAX_UNLESS_CHARS} characters."
     if at:
-        # The time is the whole condition: how long, how often and between
-        # which hours say nothing more.
+        # The time is the whole condition: how long and how often say nothing
+        # more, and hours only whether the user would want a call then.
+        between = _line(raw.get("hours"))
+        if between and parse_hours(between) is None:
+            return {}, "hours is local time as HH:MM-HH:MM, or leave it out."
+        if between and not in_hours(between, datetime.fromisoformat(at).astimezone(_now().tzinfo)):
+            return {}, (f"{_at_text(at)} is outside the hours you gave ({_hours_text(between)}). Ask the user whether they "
+                        "want the call then: if so, leave hours out.")
         return {"id": _line(raw.get("id")), "what": what, "how": how, "unless": unless, "for_minutes": 0,
                 "every_minutes": default_every(0), "hours": "", "once": True, "at": at,
                 "at_as_given": at_as_given}, None
@@ -735,33 +763,40 @@ def _parse_at(text: str) -> str | None:
     try:
         if match := _AT_IN.match(text):
             count, unit = int(match[1]), match[2].lower()
-            when = _now() + (timedelta(hours=count) if unit.startswith("h") else timedelta(minutes=count))
+            seconds = count * (3600 if unit.startswith("h") else 60)
+            when = datetime.fromtimestamp(_now().timestamp() + seconds, _now().tzinfo)
         elif match := _AT_CLOCK.match(text):
             now = _now()
-            when = now.replace(hour=int(match[1]), minute=int(match[2]), second=0, microsecond=0, fold=0)
-            if when.timestamp() <= now.timestamp():
-                when += timedelta(days=1)  # the clock's next day, whatever its length
+            today = datetime(now.year, now.month, now.day, int(match[1]), int(match[2]))
+            # Today, today again when the clocks go back over it, else tomorrow.
+            when = next(when for when in (_on_the_clock(today), _on_the_clock(today.replace(fold=1)),
+                                          _on_the_clock(today + timedelta(days=1))) if when.timestamp() > now.timestamp())
         elif _AT_DATE.match(text):
             when = datetime.fromisoformat(text)
             if when.tzinfo is None:
-                when = when.replace(tzinfo=_now().tzinfo)
+                when = _on_the_clock(when)
         else:
             return None
-        # Through UTC: a time the clocks skip becomes the one they show then.
-        when = when.astimezone(timezone.utc).astimezone(when.tzinfo)
         return when.replace(microsecond=0).isoformat()
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError, StopIteration):
         return None
+
+
+def _on_the_clock(when: datetime) -> datetime:
+    """``when``, a time with no zone, on the user's clock that day. Through
+    UTC, so a time the clocks skip becomes the one they show then."""
+    zone = _now().tzinfo
+    if isinstance(zone, timezone) and _now().utcoffset() == datetime.fromtimestamp(_clock()).astimezone().utcoffset():
+        # The host's own clock, known only by its offset now: that day's may differ.
+        return when.astimezone()
+    return when.replace(tzinfo=zone).astimezone(timezone.utc).astimezone(zone)
 
 
 def _same_at(given: str, stored: str) -> bool:
     """Whether a note's ``at`` still means the time a watch was set for: the
-    same clock time and date, as far as it says them. "in 20m" was from when
-    it was set."""
-    if not given:
+    same clock time and date, as far as it says them."""
+    if not given or _AT_IN.match(given):
         return False
-    if _AT_IN.match(given):
-        return True
     wall = datetime.fromisoformat(stored)
     if match := _AT_CLOCK.match(given):
         return (int(match[1]), int(match[2])) == (wall.hour, wall.minute)
@@ -785,12 +820,13 @@ def _at_text(at: str) -> str:
     return f"{when:%A %Y-%m-%d %H:%M} (UTC{offset})"
 
 
-def _at_note(at: str, instead_of: str | None) -> str:
-    note = f" It calls at {_at_text(at)}, or up to about two minutes later."
+def _at_note(at: str, given: str, instead_of: str | None) -> str:
+    note = f" It calls at {_at_text(at)}, usually within two minutes of it."
     if instead_of:
         note += (f" It was set for {_at_text(instead_of)} before, and no longer calls then: if they want both, set the "
                  "other one again under another what.")
-    if _phone_zone() is None:
+    named = _AT_DATE.match(given)
+    if _phone_zone() is None and not _AT_IN.match(given) and not (named and named[3]):
         note += (" That's by this host's clock, since Conduit hasn't shared the phone's time zone: say the time zone, so "
                  "they can correct it.")
     return note
@@ -1168,7 +1204,7 @@ def _report(args: dict[str, Any], session_id: Any, task_id: Any = None) -> dict[
     answer = _place_call(store, job_id, session_id, saw, once=bool(decision.get("once")))
     if asked_time.get("at"):
         # Its job runs this one time: nothing to pause, and no next run to try again.
-        store.finish(job_id)
+        store.finish(job_id, called=answer["status"] == "calling")
         if answer["status"] == "busy":
             return {"ok": True, "status": "not_called", "note": (
                 "It's time to call, but too many calls are waiting right now. End with what the call was about in a "
@@ -1258,7 +1294,24 @@ def run_note(session_id: Any, task_id: Any = None, turn_id: Any = None) -> str |
     if turn_id:
         # The refresh's cron call is this turn's: a guard may refuse one in none (notifier#2083).
         tool_dispatch.note_turn(session_id, task_id, turn_id)
+    _owe_call(store, job_id, session_id)
     return "\n\n".join(note for note in (_refreshed_prompt(store, job_id, session_id, task_id), clocks) if note) or None
+
+
+def _owe_call(store: "WatchStore", job_id: str, session_id: Any) -> None:
+    """The run at a watch's time has begun: its call is placed now, so it
+    rings when the run ends even if the model never reports (it skips the
+    tool, or a lookup fails). The report gives it its words. Not when a limit
+    of the user's may call it off: the run has to say."""
+    config = store.configs().get(job_id) or {}
+    if (not config.get("at") or config["unless"] or job_id in store.done() or job_id in store.called()
+            or not isinstance(session_id, str) or not session_id):
+        return
+    try:
+        calls.tool_watch(session_id, "", asked=True, scheduled=True)
+        store.mark_called(job_id)
+    except Exception:  # noqa: BLE001 — calls off or full: the report tells the user
+        logger.info("conduit_push: a call at a time couldn't be placed as its run began", exc_info=True)
 
 
 def _refreshed_prompt(store: "WatchStore", job_id: str, session_id: Any = None, task_id: Any = None) -> str | None:
@@ -1318,6 +1371,8 @@ class WatchStore:
             if reset:
                 entry["incident"] = None
             entry.pop("done", None)
+            if reset or not config.get("at"):
+                entry.pop("placed", None)
             state["watches"][job_id] = entry
 
     def stale_prompts(self) -> dict[str, dict[str, Any]]:
@@ -1356,12 +1411,26 @@ class WatchStore:
             incident["calls_off_told"] = True
             return told
 
-    def finish(self, job_id: str) -> None:
-        """A one-time watch had its call (or its run told the user why not)."""
+    def finish(self, job_id: str, *, called: bool = False) -> None:
+        """A one-time watch had its call (or its run told the user why not).
+        ``called``: a watch for a time placed it."""
         with self._locked() as state:
             entry = state["watches"].get(job_id)
             if entry is not None:
                 entry["done"] = True
+                if called:
+                    entry["placed"] = True
+
+    def mark_called(self, job_id: str) -> None:
+        """The call of a watch for a time is placed (its run may still report)."""
+        with self._locked() as state:
+            entry = state["watches"].get(job_id)
+            if entry is not None:
+                entry["placed"] = True
+
+    def called(self) -> set[str]:
+        """The watches for a time whose call was placed."""
+        return {job_id for job_id, entry in self._load()["watches"].items() if entry.get("placed")}
 
     def done(self) -> set[str]:
         """The one-time watches that have had their call."""
@@ -1469,6 +1538,8 @@ def _normalized(raw: Any) -> dict[str, Any]:
                 watches[job_id]["prompt"] = entry["prompt"]
             if entry.get("done") is True:
                 watches[job_id]["done"] = True
+            if entry.get("placed") is True:
+                watches[job_id]["placed"] = True
     return {"v": VERSION, "watches": watches}
 
 
@@ -1478,7 +1549,10 @@ def _stored_config(value: Any) -> dict[str, Any] | None:
     config, problem = _watch({**value, "id": ""})
     if problem:
         return None
-    del config["id"], config["at_as_given"]
+    del config["id"]
+    if config["at"]:
+        # What it was given as, not the moment that became.
+        config["at_as_given"] = _line(value.get("at_as_given")) or config["at"]
     return config
 
 
