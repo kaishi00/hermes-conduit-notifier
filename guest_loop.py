@@ -155,7 +155,7 @@ INVITE_SWEEP_S = 3600.0
 _GUEST_ID = guest_records.ID
 # Answered with how things stand now, never from the reply cache: asking twice changes nothing more.
 _CURRENT = frozenset({guest_protocol.BOTS, guest_protocol.REMINDERS, guest_protocol.LIVE, guest_protocol.LIVE_ON,
-                      guest_protocol.LIVE_END, guest_protocol.WATCH})
+                      guest_protocol.LIVE_END, guest_protocol.WATCH, guest_protocol.RING})
 _TOOL_STATES = {"tool.started": "started", "tool.completed": "done", "tool.failed": "failed"}
 _LEDGER_ERRORS = (sqlite3.Error, guest_ledger.LedgerReadError)
 # Failures of this side's stream (guest_turns), not the run's: the run is stopped so nothing more of it runs.

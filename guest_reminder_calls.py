@@ -83,10 +83,16 @@ def begin(connection: sqlite3.Connection, delivery: Any, text: str, until: int) 
          delivery.due, until))
 
 
-def withdraw(connection: sqlite3.Connection, reminder: str, guest: str, now: int) -> None:
-    """Paused, deleted or moved: what rings for it stops."""
-    connection.execute("UPDATE calls SET outcome=?, over_at=? WHERE reminder=? AND guest=? AND outcome IS NULL",
-                       (WITHDRAWN, now, reminder, guest))
+def unbegin(connection: sqlite3.Connection, call_id: str) -> None:
+    """Nobody was told after all: its next try rings anew, with what it says then."""
+    connection.execute("DELETE FROM calls WHERE id=? AND outcome IS NULL", (call_id,))
+
+
+def withdraw(connection: sqlite3.Connection, reminder: str, guest: str, now: int) -> bool:
+    """Paused, deleted or moved: what rings for it stops. False when nothing rang."""
+    changed = connection.execute("UPDATE calls SET outcome=?, over_at=? WHERE reminder=? AND guest=? AND outcome IS NULL",
+                                 (WITHDRAWN, now, reminder, guest))
+    return changed.rowcount > 0
 
 
 def sweep(connection: sqlite3.Connection, now: int) -> None:
@@ -105,6 +111,19 @@ class Calls:
             row = None if connection is None else connection.execute(
                 f"SELECT {_COLUMNS} FROM calls WHERE id=?", (call_id,)).fetchone()
         return _call(row) if row else None
+
+    def outcome(self, call_id: str) -> Optional[str]:
+        """How it stands now: None while it rings, also for one whose minute is over but isn't marked yet: missed."""
+        call = self.get(call_id)
+        if call is None or call.outcome is not None:
+            return call and call.outcome
+        return MISSED if self.store._now() >= call.until else None
+
+    def followed(self, call: Call) -> bool:
+        """Whether the same reminder rang again since: its push is in the place of this one's."""
+        with self.store._read() as connection:
+            return connection is not None and connection.execute(
+                "SELECT 1 FROM calls WHERE reminder=? AND due>?", (call.reminder, call.due)).fetchone() is not None
 
     def settle(self, guest: guest_records.Guest, device: str, call_id: str, did: str) -> tuple[str, Optional[Call]]:
         """The first device's answer or decline. ``ok`` with the call for that device, also when it asks again
@@ -147,9 +166,9 @@ class Calls:
         """The ended ones some device hasn't heard about yet."""
         with self.store._read() as connection:
             rows = [] if connection is None else connection.execute(
-                f"SELECT {_COLUMNS} FROM calls WHERE outcome IS NOT NULL AND over_at>? ORDER BY over_at LIMIT 50",
-                (self.store._now() - TELL_S,)).fetchall()
-        return [call for call in map(_call, rows) if not call.told.get("all")]
+                f"SELECT {_COLUMNS} FROM calls WHERE outcome IS NOT NULL AND over_at>? AND told NOT LIKE '%\"all\"%' "
+                "ORDER BY over_at LIMIT 50", (self.store._now() - TELL_S,)).fetchall()
+        return [_call(row) for row in rows]
 
     def note_told(self, call_id: str, told: dict) -> None:
         with self.store._write() as connection:
@@ -168,6 +187,14 @@ def push_event(*, delivery_id: str, reminder: str, profile: str, bot_name: str, 
     return event
 
 
+def end_event(loop: Any, calls: Calls, call: Call, bot_name: str) -> dict:
+    """The silent push that takes a ringing one's place. Its words only while the guest still has the bot."""
+    over = (call.outcome or MISSED) if calls.granted(loop.records.get(call.guest), call) else WITHDRAWN
+    return push_event(delivery_id=call.id, reminder=call.reminder, profile=call.profile, bot_name=bot_name,
+                      body="This reminder was taken back." if over == WITHDRAWN else call.text,
+                      inbox=loop.lane.identity().inbox, until=call.until, over=over)
+
+
 def tell(loop: Any, calls: Calls, call: Call, bot_name: str) -> None:
     """Tells every device but the one that settled it. What went is noted, so another try sends only the rest."""
     guest = loop.records.get(call.guest)
@@ -176,14 +203,12 @@ def tell(loop: Any, calls: Calls, call: Call, bot_name: str) -> None:
         calls.note_told(call.id, {**told, "all": 1})  # a guest who's gone has no devices to tell
         return
     rings = calls.store.rings_on(guest)
-    body = guest_protocol.ring_over_body(call.id, call.outcome or MISSED)
-    event = push_event(delivery_id=call.id, reminder=call.reminder, profile=call.profile, bot_name=bot_name,
-                       body="This reminder was taken back." if call.outcome == WITHDRAWN else call.text,
-                       inbox=loop.lane.identity().inbox, until=call.until, over=call.outcome)
+    event = end_event(loop, calls, call, bot_name)
+    body = guest_protocol.ring_over_body(call.id, event["ring"]["over"])
     whole = True
-    for device in guest.devices:
-        if device.id == call.device or device.id not in rings:
-            continue
+    others = [device for device in guest.devices if device.id != call.device and device.id in rings]
+    # Every open app first: a push can wait on its relay, and they'd ring on meanwhile.
+    for device in others:
         if f"lane:{device.id}" not in told and (peer := loop.lane.peer(device.id)) is not None:
             try:
                 loop.lane.send(peer, guest_protocol.RING_OVER, f"o.{call.id}", body)
@@ -191,8 +216,10 @@ def tell(loop: Any, calls: Calls, call: Call, bot_name: str) -> None:
             except Exception as exc:  # noqa: BLE001 - the others still hear; this one is tried again
                 whole = False
                 logger.info("A reminder call's end not sent (%s)", getattr(exc, "code", type(exc).__name__))
+    for device in others:
         if f"push:{device.id}" not in told and isinstance(device.push, dict) and device.push.get("e2e"):
-            if guest_push.send_one(loop, guest.id, device, event):
+            # One that rings since has taken this one's place on the phone, and stays.
+            if calls.followed(call) or guest_push.send_one(loop, guest.id, device, event):
                 told[f"push:{device.id}"] = 1
             else:
                 whole = False

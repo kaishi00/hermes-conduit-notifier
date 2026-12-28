@@ -181,8 +181,13 @@ def test_a_phone_told_late_hears_it_was_missed(loop, lane, records, relay, store
     clock.now += 120
     tick(loop)
     tick(loop)
-    levels = [(level, p["ring"].get("over")) for level, p in pushed(records, relay, "dev-a")]
-    assert levels[0] == ("time-sensitive", None) and ("passive", "missed") in levels
+    clock.now += 40
+    loop.reminders._told_at.clear()
+    tick(loop)
+    says = [(level, p.get("ring", {}).get("over", "rings" if "ring" in p else None)) for level, p in pushed(records, relay, "dev-a")]
+    assert says[0] == ("time-sensitive", "rings"), "the one the relay refused"
+    # Its phone hadn't alerted them at all: the reminder does, and it never rings.
+    assert ("time-sensitive", None) in says and ("passive", "missed") in says and ("time-sensitive", "rings") not in says[1:]
 
 
 @pytest.mark.parametrize("late", [True, False])
@@ -289,3 +294,200 @@ def test_with_only_their_watch_to_ring_it_is_a_reminder_not_a_call(loop, lane, r
     body, = told(lane, "dev-a")
     assert "ring" not in body and told(lane, "dev-watch") == []
     assert loop.reminders.calls.get(body["id"]) is None, "no call was started for a Watch alone"
+
+
+# --- What the last review found ---------------------------------------------------------------
+
+
+def older(records, store, guest, device):
+    """One more phone of theirs, with notifications on and an app that doesn't ring."""
+    guest = rings(records, store, guest, device)
+    store.note_device(guest.id, device, NY, shows=True, can_ring=False)
+    return records.get(guest.id)
+
+
+def test_an_older_phone_still_gets_its_reminder_after_another_answered(loop, lane, records, relay, store, clock, notes, two):
+    guest = older(records, store, two, "dev-old")
+    keep(store, guest, how="call")
+    relay.status = 503
+    fire(loop, clock, FIVE)
+    assert ring(loop, lane, "dev-a", told(lane, "dev-a")[0]["id"])["ok"]
+    relay.status = None
+    before = len(pushed(records, relay, "dev-old"))
+    clock.now += 40
+    tick(loop)
+    after = pushed(records, relay, "dev-old")[before:]
+    assert [(level, p["body"], "ring" in p) for level, p in after] == [("time-sensitive", "Pick up the kids", False)]
+
+
+def test_a_minute_that_is_over_never_rings_a_phone_told_late(loop, lane, records, relay, store, clock, notes, two):
+    keep(store, two, how="call")
+    relay.status = 503
+    fire(loop, clock, FIVE)
+    relay.status = None
+    before = len(pushed(records, relay, "dev-a"))
+    clock.now += calls.RING_S + 5  # over, and not marked missed yet
+    tick(loop)
+    late = pushed(records, relay, "dev-a")[before:]
+    assert late and not any("ring" in p and not p["ring"].get("over") for _, p in late)
+    assert late[0][0] == "time-sensitive" and late[0][1]["body"] == "Pick up the kids"
+
+
+def test_one_answered_while_the_pushes_go_stops_the_phones_after_it(loop, lane, records, relay, store, clock, notes, two, monkeypatch):
+    keep(store, two, how="call")
+    push, real, seen = sys.modules["conduit_push.guest_push"], sys.modules["conduit_push.guest_push"].send_one, []
+
+    def slow(the_loop, guest_id, device, event):
+        if not seen:  # answered on the first phone while its push is still going
+            call_id = event["ring"]["id"]
+            assert the_loop.reminders.calls.settle(records.get(guest_id), "dev-a", call_id, "answer")[0] == "ok"
+        seen.append((device.id, event["ring"].get("over")))
+        return real(the_loop, guest_id, device, event)
+
+    monkeypatch.setattr(push, "send_one", slow)
+    fire(loop, clock, FIVE)
+    tick(loop)
+    assert ("dev-b", None) not in seen and ("dev-b", "answered") in seen, seen
+
+
+def test_one_answered_while_its_push_goes_is_told_after_it(loop, lane, records, relay, store, clock, notes, two, monkeypatch):
+    """The end may have gone first: the ringing push took its place, so the end goes again."""
+    keep(store, two, how="call")
+    push, real, seen = sys.modules["conduit_push.guest_push"], sys.modules["conduit_push.guest_push"].send_one, []
+
+    def slow(the_loop, guest_id, device, event):
+        if device.id == "dev-b" and not event["ring"].get("over") and not seen.count(("dev-b", None)):
+            the_loop.reminders.calls.settle(records.get(guest_id), "dev-a", event["ring"]["id"], "decline")
+        seen.append((device.id, event["ring"].get("over")))
+        return real(the_loop, guest_id, device, event)
+
+    monkeypatch.setattr(push, "send_one", slow)
+    fire(loop, clock, FIVE)
+    mine = [over for device, over in seen if device == "dev-b"]
+    assert mine[:2] == [None, "declined"], seen
+
+
+def test_one_that_happens_once_deleted_while_it_rings_stops(loop, lane, records, relay, store, clock, notes, two):
+    kept = keep(store, two, how="call")
+    fire(loop, clock, FIVE)
+    call_id = told(lane, "dev-a")[0]["id"]
+    assert store.of(two) == []
+    assert ask(loop, lane, "dev-a", do="delete", id=kept.id)["ok"]
+    tick(loop)
+    assert overs(lane, "dev-b") == [{"id": call_id, "outcome": "withdrawn"}]
+    assert ask(loop, lane, "dev-a", do="delete", id=kept.id)["code"] == "gone"
+
+
+def test_an_edit_before_anyone_was_told_is_what_comes(loop, lane, records, relay, store, clock, notes, monkeypatch):
+    guest = add_guest(records, "dev-a")
+    guest = rings(records, store, guest, "dev-a")
+    kept = keep(store, guest, how="call")
+    monkeypatch.setattr(lane, "peer", lambda _device: None)
+    relay.status = 503
+    fire(loop, clock, FIVE)
+    assert loop.reminders.calls.get(f"{kept.id}.{at(FIVE, NY)}") is None, "nobody was told, so nothing rings yet"
+    store.update(guest, kept.id, text="Pick up the cake")
+    monkeypatch.setattr(lane, "peer", lambda device: peer(device))
+    relay.status = None
+    clock.now += 40
+    tick(loop)
+    body, = told(lane, "dev-a")
+    assert body["text"] == "Pick up the cake" and body["ring"]["until"] == int(clock.now) + calls.RING_S
+    assert ring(loop, lane, "dev-a", body["id"])["data"]["text"] == "Pick up the cake"
+
+
+def test_the_same_request_again_is_answered_as_things_stand_now(loop, lane, records, relay, store, clock, notes):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    guest = rings(records, store, guest, "dev-a", "dev-b")
+    keep(store, guest, how="call")
+    fire(loop, clock, FIVE)
+    asked = {"req": "ring-same", "id": told(lane, "dev-a")[0]["id"], "did": "answer"}
+
+    def again(device):
+        lane.deliver(peer(device), protocol.RING, dict(asked))
+        assert loop.poll_once(wait=0) == 1
+        settle(loop)
+        return replies(lane, device)[-1]
+
+    assert again("dev-a")["data"]["text"] == "Pick up the kids"
+    assert again("dev-b")["code"] == "taken"
+    records.update(guest.id, bots=("kumo",))
+    assert again("dev-a")["code"] == "gone"
+
+
+def test_an_end_told_after_the_bot_was_taken_back_keeps_the_words(loop, lane, records, relay, store, clock, notes):
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    guest = rings(records, store, guest, "dev-a", "dev-b")
+    keep(store, guest, how="call")
+    fire(loop, clock, FIVE)
+    call_id = told(lane, "dev-a")[0]["id"]
+    relay.status = 503
+    assert ring(loop, lane, "dev-a", call_id)["ok"]
+    records.update(guest.id, bots=("kumo",))
+    relay.status = None
+    before = len(pushed(records, relay, "dev-b"))
+    loop.reminders._told_at.clear()
+    tick(loop)
+    late = pushed(records, relay, "dev-b")[before:]
+    assert late and all("Pick up" not in p["body"] and p["ring"]["over"] == "withdrawn" for _, p in late)
+
+
+def test_an_old_end_never_takes_a_newer_rings_place(loop, lane, records, relay, store, clock, notes, two):
+    keep(store, two, how="call", repeat={"unit": "day", "interval": 1})
+    fire(loop, clock, FIVE)
+    first = told(lane, "dev-a")[0]["id"]
+    relay.status = 503
+    assert ring(loop, lane, "dev-a", first)["ok"]
+    old = loop.reminders.calls.get(first)
+    relay.status = None
+    with store._write() as connection:
+        connection.execute("INSERT INTO calls (id, reminder, guest, profile, identity, epoch, text, due, until) "
+                           "VALUES (?,?,?,?,?,?,?,?,?)", (f"{old.reminder}.{old.due + 60}", old.reminder, old.guest, old.profile,
+                                                          old.identity, old.epoch, old.text, old.due + 60, old.until + 60))
+    before = len(pushed(records, relay, "dev-b"))
+    loop.reminders._told_at.clear()
+    tick(loop)
+    assert not [p for _, p in pushed(records, relay, "dev-b")[before:] if p["ring"].get("over") == "answered"]
+
+
+def test_every_open_app_hears_the_end_before_any_push_goes(loop, lane, records, relay, store, clock, notes, two, monkeypatch):
+    guest = rings(records, store, two, "dev-c")
+    keep(store, guest, how="call")
+    fire(loop, clock, FIVE)
+    heard = []
+    monkeypatch.setattr(sys.modules["conduit_push.guest_push"], "send_one",
+                        lambda *_a: heard.append((len(overs(lane, "dev-b")), len(overs(lane, "dev-c")))) or True)
+    assert ring(loop, lane, "dev-a", told(lane, "dev-a")[0]["id"])["ok"]
+    assert heard and heard[0] == (1, 1)
+
+
+def test_many_already_told_never_hide_the_next(store, two, clock):
+    with store._write() as connection:
+        for n in range(60):
+            connection.execute("INSERT INTO calls (id, reminder, guest, profile, text, due, until, outcome, told, over_at) "
+                               "VALUES (?,?,?,?,?,?,?,?,?,?)", (f"{n:016x}.5", f"{n:016x}", two.id, "laifu", "x", 5, 65, "missed",
+                                                                 '{"all": 1}' if n < 55 else "{}", int(clock.now) - 100 + n))
+    assert len(sys.modules["conduit_push.guest_reminders"].rings.Calls(store, lambda *_a: True).to_tell()) == 5
+
+
+@pytest.mark.parametrize("words", ["\U0001f9f8" * 500, "\u5b69" * 500, "a" * 500])
+def test_a_long_reminder_keeps_its_buttons(loop, lane, records, relay, store, clock, notes, two, words):
+    import random
+
+    if words[0] != "a":  # not one that packs small
+        random.seed(5)
+        words = "".join(chr(ord(words[0]) + random.randrange(200)) for _ in range(500))
+    keep(store, two, how="call", text=words)
+    fire(loop, clock, FIVE)
+    (_, push), = pushed(records, relay, "dev-b")
+    assert push["ring"]["id"] and push["guest"], "Answer and Decline"
+    assert push["body"].rstrip("\u2026")[:50] == words[:50]
+    assert ring(loop, lane, "dev-b", told(lane, "dev-b")[0]["id"])["data"]["text"] == words
+
+
+def test_the_bot_says_how_to_turn_ringing_on_though_an_older_phone_has_notifications(records, store, call):
+    guest = add_guest(records, "dev-a")
+    guest = rings(records, store, guest, "dev-a", push=False)
+    guest = older(records, store, guest, "dev-old")
+    said = call(guest, action="create", text="Tea", at=FIVE, how="call")["reaches_them"]
+    assert "while Conduit is open" in said and "To ring when it's closed" in said

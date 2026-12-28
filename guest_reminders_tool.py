@@ -267,12 +267,12 @@ def _reach(guest: guest_records.Guest, r: guest_reminders.Reminder, store: guest
     if not ways:
         return "Nothing on their side can show it yet. They need Conduit's newest version, and " + turn_on
     if r.how == "call":
-        return _rings(guest, store, push, ways, turn_on)
+        return _rings(guest, store, ways, turn_on)
     said = ", and ".join(ways)
     return f"{said[0].upper()}{said[1:]}." + ("" if push else f" For a notification too, {turn_on}")
 
 
-def _rings(guest: guest_records.Guest, store: guest_reminders.Store, push: bool, ways: list[str], turn_on: str) -> str:
+def _rings(guest: guest_records.Guest, store: guest_reminders.Store, ways: list[str], turn_on: str) -> str:
     """How a reminder that calls gets to them: never more than their apps can do now."""
     can = store.rings_on(guest)
     if not can:
@@ -281,8 +281,8 @@ def _rings(guest: guest_records.Guest, store: guest_reminders.Store, push: bool,
         return ("It rings on their devices for up to a minute, with Answer and Decline, and says it aloud once they "
                 "answer. On an iPhone it's a ringing notification, so Silent mode silences it. Not answered, it stays "
                 "there to read.")
-    return ("It rings while Conduit is open on their device, and says it aloud once they answer."
-            + ("" if push else f" To ring when it's closed, {turn_on}"))
+    # Another phone of theirs may have notifications on: not one that rings.
+    return f"It rings while Conduit is open on their device, and says it aloud once they answer. To ring when it's closed, {turn_on}"
 
 
 def host_zone() -> str:

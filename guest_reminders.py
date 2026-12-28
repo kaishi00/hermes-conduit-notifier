@@ -294,7 +294,8 @@ class Store:
                 if granted(guest, r) and not (r.going and r.id in going)]
 
     def _edit(self, guest: guest_records.Guest, reminder_id: Any,
-              change: Callable[[Reminder], Optional[Reminder]], req: Optional[str] = None) -> Optional[Reminder]:
+              change: Callable[[Reminder], Optional[Reminder]], req: Optional[str] = None,
+              *, stops: bool = False) -> Optional[Reminder]:
         """``change`` on the guest's own reminder, in one write; another's, or one that's gone, is ``gone``.
         A request (``req``) that comes again changes nothing: what was done since on another device stands."""
         with self._write() as connection:
@@ -305,6 +306,8 @@ class Store:
             row = connection.execute(f"SELECT {_COLUMNS} FROM reminders WHERE id=? AND guest=?",
                                      (str(reminder_id), guest.id)).fetchone()
             found = _reminder(row) if row else None
+            if found is None and stops and rings.withdraw(connection, str(reminder_id), guest.id, self._now()):
+                return None  # one that happens once is gone as soon as it went out, and its ring stops
             if found is None or not granted(guest, found):
                 raise ReminderError("gone")
             changed = change(found)
@@ -365,7 +368,7 @@ class Store:
         return self._edit(guest, reminder_id, change, req)  # type: ignore[return-value]
 
     def delete(self, guest: guest_records.Guest, reminder_id: Any, *, req: Optional[str] = None) -> None:
-        self._edit(guest, reminder_id, lambda _old: None, req)
+        self._edit(guest, reminder_id, lambda _old: None, req, stops=True)
 
     def moved(self, reminder_id: str, chat: str) -> None:
         """The chat of the guest's its messages go in from now on."""
@@ -519,6 +522,14 @@ class Store:
             if found and sent.get("ring"):
                 rings.begin(connection, Delivery(*found, sent), found[7], sent["ring"])
         return found[7] if found else None
+
+    def not_out(self, delivery_id: str, sent: dict) -> None:
+        """Nothing that could show it was told: theirs to see and change again, so a ring is set anew too."""
+        sent[OUT] = 0
+        sent.pop("ring", None)
+        with self._write() as connection:
+            connection.execute("UPDATE deliveries SET sent=? WHERE id=?", (json.dumps(sent), delivery_id))
+            rings.unbegin(connection, delivery_id)
 
     def note_sent(self, delivery_id: str, sent: dict) -> None:
         with self._write() as connection:
@@ -704,9 +715,8 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
     if words is None:
         return True
     delivery = replace(delivery, text=words)
-    ring, over = sent["ring"], None
-    if ring and (call := loop.reminders.calls.get(delivery.id)) is not None:
-        over = call.outcome  # settled on one device while another still waited to be told
+    ring, calls = sent["ring"], loop.reminders.calls
+    over = calls.outcome(delivery.id) if ring else None  # settled on one device while another still waited to be told
     body = guest_protocol.reminder_body(delivery.id, delivery.profile, delivery.text, delivery.due, sent["told"] or None,
                                         ring=ring or None, over=over)
     # One that doesn't ring gets the reminder as it always came.
@@ -736,21 +746,28 @@ def deliver(loop: Any, store: Store, delivery: Delivery) -> bool:
     if ring:
         ring_event = rings.push_event(delivery_id=delivery.id, reminder=delivery.reminder, profile=delivery.profile,
                                       bot_name=bot_name, body=said, inbox=loop.lane.identity().inbox, until=ring,
-                                      chat=sent["told"], over=over)
+                                      chat=sent["told"])
     for device in pushes:
         if f"push:{device.id}" in sent:
             continue
-        if over is not None and over != rings.MISSED:
-            note(**{f"push:{device.id}": 1})  # answered, declined or taken back already: nothing left to say
+        # As it stands for each: a push before this one can take a while, and someone answers meanwhile.
+        over = calls.outcome(delivery.id) if ring else None
+        if over == rings.WITHDRAWN or (device.id in ringing and over in (rings.ANSWERED, rings.DECLINED)):
+            note(**{f"push:{device.id}": 1})  # nothing left to say; a phone that can't ring still gets its reminder
             continue
-        if guest_push.send_one(loop, guest.id, device, ring_event if device.id in ringing else event):
+        # Nobody answered in time: the reminder it is anyway, never a ring that's over.
+        rang = device.id in ringing and over is None
+        if guest_push.send_one(loop, guest.id, device, ring_event if rang else event):
             note(**{f"push:{device.id}": 1})
+            if rang and (call := calls.get(delivery.id)) is not None and call.outcome is not None and call.device != device.id:
+                # Settled while this was on its way: whoever told the others may have been here first.
+                guest_push.send_one(loop, guest.id, device, rings.end_event(loop, calls, call, bot_name))
         else:
             finished = False
     showing = store.shows_on(guest.id)
     if not finished and "chat" not in sent and not any(
             f"push:{d.id}" in sent or (d.id in showing and f"lane:{d.id}" in sent) for d in guest.devices):
-        note(**{OUT: 0})  # nothing that could show it was told: theirs to see and stop again
+        store.not_out(delivery.id, sent)
     if finished:
         logger.info("A guest's reminder went to %d devices (%d by push)", len(guest.devices), len(pushes))
     return finished
