@@ -503,6 +503,10 @@ def redact_event(event: dict[str, Any]) -> dict[str, Any]:
     if isinstance(count, int) and not isinstance(count, bool) and 0 < count <= 100:
         # How many things a Pulse report noticed, for that title: a number, not content.
         redacted["count"] = count
+    confirm = event.get("confirm") if event.get("type") == "phone.changes" else None
+    if isinstance(confirm, dict) and isinstance(confirm.get("id"), str):
+        # Which prompt Reject answers, sealed: routing. What it asks is content.
+        redacted["confirm"] = {"id": confirm["id"]}
     decision = sanitize_decision(event.get("decision")) if event.get("decision") is not None else {}
     if decision.get("kind") == "approval":
         # Unknown labels never transit; fall back to the always-valid subset
@@ -1366,6 +1370,38 @@ def plain_text(value: Any) -> str:
         line = _STRIKE.sub(r"\1", _UNDERSCORE_EMPHASIS.sub(r"\1", _EMPHASIS.sub(r"\1", line)))
         lines.append(without_tags(line).replace("`", ""))
     return _Plain("\n".join(lines).strip())
+
+
+# The longest confirm prompt a push shows whole: an approval's command's limit.
+MAX_PUSH_CONFIRM_CHARS = 600
+_CONFIRM_STRONG = re.compile(r"(?<!\S)\*\*(?=\S)([^*`]+?)(?<=\S)\*\*(?=[\s.,:;!?]|$)")
+
+
+def confirm_text(preview: Any) -> str:
+    """A confirm prompt's preview as its notification shows it, so Approve
+    there covers only what was shown (hermes-conduit issue 5409, and Eric's
+    ruling on issue 3548). Unlike ``plain_text`` it drops nothing that means
+    something: only headings' marks and bold's go, and a link keeps its
+    address. Empty when a notification can't show it all: too long, or with a
+    picture, a file, a card or HTML in it."""
+    if not isinstance(preview, str):
+        return ""
+    lines = preview.strip().splitlines()
+    if any(media_free(line) != line or _IMAGE.search(line) or _UI_FENCE.match(line) or _PAGE_START.match(line)
+           or _HTML_TAG.search(line) for line in lines):
+        return ""
+    if not any(_FENCE.match(line) for line in lines):
+        lines = [_CONFIRM_STRONG.sub(r"\1", _HEADING.sub("", line)) for line in lines]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in lines)).strip()
+    return text if len(text) <= MAX_PUSH_CONFIRM_CHARS else ""
+
+
+def push_confirm(prompt_id: str, title: str, preview: str) -> dict[str, str]:
+    """What a confirm prompt's push carries, only ever sealed, so its
+    notification can answer it (POST /present/answer): the prompt's id, for
+    Reject, and for Approve its title and whole preview."""
+    text = confirm_text(preview)
+    return {"id": prompt_id, **({"title": title, "text": text} if title and text else {})}
 
 
 def card_choice_labels(choice: Any) -> set[str]:

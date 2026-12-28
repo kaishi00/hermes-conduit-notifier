@@ -647,6 +647,37 @@ class PresentStore:
         prompt = _find(self._load(), prompt_id)
         return _shown(prompt) if prompt else None
 
+    def pushed(self, prompt_id: Any) -> dict[str, str] | None:
+        """What a waiting prompt's notification shows so it can be answered there (client.enqueue): its title and
+        preview. None for one its notification can't answer: a Go (Conduit opens Maps), and a room's, a Link's or a
+        computer's ask, whose panels offer more than yes and no."""
+        prompt = _find(self._load(), prompt_id)
+        if prompt is None or prompt["status"] != "waiting" or prompt.get("maps") or _elsewhere(prompt):
+            return None
+        return {"title": prompt["title"], "preview": prompt["preview"]}
+
+    def answer_pushed(self, body: Any) -> str:
+        """Approve or Reject on a prompt's notification (hermes-conduit issue 5409): "answered", or "not_waiting"
+        when it was answered otherwise, ran out or was taken back. A prompt never changes under its id, so the id
+        the sealed push carried names exactly what it showed. The same answer again (its reply was lost) counts."""
+        if not isinstance(body, dict):
+            raise PresentError("invalid", "Expected a JSON object")
+        installation, prompt_id, outcome = (body.get(key) for key in ("installation_id", "id", "outcome"))
+        if not isinstance(installation, str) or not _INSTALLATION.match(installation):
+            raise PresentError("invalid", "installation_id must be a plain id")
+        if not isinstance(prompt_id, str) or not _PROMPT_ID.match(prompt_id):
+            raise PresentError("invalid", "id must be a prompt's id")
+        if outcome not in ("confirmed", "declined"):
+            raise PresentError("invalid", "outcome is confirmed or declined")
+        with self._locked() as state:
+            prompt = _find(state, prompt_id)
+            if prompt is None or prompt.get("maps") or _elsewhere(prompt):
+                return "not_waiting"
+            if prompt["status"] == "waiting":
+                _take_result(state, installation, [], {"id": prompt_id, "outcome": outcome, "via": "tap"}, self.clock())
+            same = prompt["status"] == outcome and prompt.get("device") == installation
+            return "answered" if same else "not_waiting"
+
     def status(self, prompt_id: Any = None) -> list[dict[str, Any]]:
         """One prompt (any state) or, without an id, the waiting prompts and
         every outcome the agent hasn't seen. Outcomes returned are marked

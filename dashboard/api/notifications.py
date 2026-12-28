@@ -586,9 +586,13 @@ async def get_notification_clears(response: Response, profile: Optional[str] = N
 PRESENT_EXCHANGE_LIMIT = 60
 PRESENT_EXCHANGE_WINDOW_S = 60.0
 PRESENT_MAX_BODY_BYTES = 512 * 1024  # room for 40 results with 2,000-character edits in any script, even \u-escaped
+PRESENT_ANSWER_MAX_BODY_BYTES = 4096
 
 _present_exchange_limiter = core._MintLimiter(PRESENT_EXCHANGE_LIMIT, PRESENT_EXCHANGE_WINDOW_S,
                                          message="Too many confirm prompt checks; try again shortly")
+# Its own, so checks never use up what an Approve or a Reject needs.
+_present_answer_limiter = core._MintLimiter(PRESENT_EXCHANGE_LIMIT, PRESENT_EXCHANGE_WINDOW_S,
+                                            message="Too many confirm prompt answers; try again shortly")
 _present_store_module: Any = None
 
 
@@ -622,6 +626,35 @@ def exchange_present(body: Any) -> Dict[str, Any]:
         # The store couldn't be read or written right now; the phone keeps
         # its answers and exchanges again.
         raise core.TokenError(503, "Confirm prompts are unavailable right now")
+
+
+def answer_present(body: Any) -> Dict[str, Any]:
+    module = _present_store()
+    try:
+        return {"status": module.PresentStore(core._calls_home()).answer_pushed(body)}
+    except module.PresentError as exc:
+        raise core.TokenError(400, str(exc))
+    except OSError:
+        raise core.TokenError(503, "Confirm prompts are unavailable right now")
+
+
+@router.post("/present/answer")
+async def post_present_answer(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    """Approve (``outcome`` confirmed) or Reject (declined) on a confirm
+    prompt's notification, on the phone or its Watch, sent in the background
+    (hermes-conduit issue 5409): ``answered``, or ``not_waiting``."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, PRESENT_ANSWER_MAX_BODY_BYTES)
+    try:
+        return {"ok": True, **(await core._run_scoped(
+            profile, core._limited(_present_answer_limiter, profile, lambda: answer_present(body))))}
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
+    except Exception as exc:
+        raise core._unexpected("present answer", exc, feature="Confirm prompts")
 
 
 @router.post("/present/exchange")

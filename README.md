@@ -4678,6 +4678,22 @@ Hermes can ask on your phone with the `conduit_present` tool:
   `{"installation_id", "device", "app_version", "results": [{"id", "outcome": "confirmed|declined|edit", "edit_text"?, "via": "tap|voice"}]}`
   answers `{"ok": true, "prompts": [{"id", "title", "preview", "action_label", "spoken_yes", "session_id", "created_at", "expires_at"}]}`.
   The first answer wins; answers for unknown or finished prompts are ignored.
+- **From the notification.** The prompt's notification, on the iPhone or
+  mirrored to the Apple Watch, offers Approve, Reject and Review (with a
+  Conduit build that offers it). Its sealed push carries `confirm`: the
+  prompt's `id`, `title` and whole preview as `text`. Approve needs
+  end-to-end encryption, Show in notifications on Full previews, and a
+  preview of at most 600 characters with no picture, file, card or HTML in
+  it, so the notification shows all of what it covers; any other sealed one
+  offers Reject and Review, and a pairing without encryption offers neither.
+  The answer goes to `POST /api/plugins/conduit_push/present/answer?profile=`:
+  `{"installation_id", "id", "outcome": "confirmed|declined"}` answers
+  `{"ok": true, "status": "answered|not_waiting"}`. Directions, a room's or a
+  Link's asks and a computer's ask are answered on their panels only.
+- **From another plugin.** One that keeps a prompt with
+  `present_store.PresentStore(home).confirm(...)` and wakes the phone with
+  `client.enqueue(events.push_event("phone.changes", identifier="present:<id>", mode="alert", ...))`
+  gets the same buttons: `enqueue` adds `confirm` from the kept prompt.
 
 The tool shows only once a Conduit with `present-v1` has exchanged with the
 profile; subagents can't use it. Prompts live in the profile's
