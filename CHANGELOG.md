@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.359.1 (2026-12-28)
+
+### Fixes
+
+- A confirmation showing a command or code with angle brackets in it, like
+  `sort <input >output`, can be approved from its notification too.
+
 ## 0.359.0 (2026-12-28)
 
 ### New and improved
