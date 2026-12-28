@@ -919,7 +919,7 @@ def test_two_copies_at_once_leave_the_workstream_running(cut_answer,on,home,monk
 def test_an_answer_that_cant_be_written_down_is_sent_all_the_same(cut_answer,on,home,monkeypatch,wakes):
     on.update('W1',status='interrupted')
     with monkeypatch.context() as m:
-        m.setattr(store_mod.Store,'outbox_add',lambda *a,**k:1/0);restart(m,home,on)
+        add=store_mod.Store.outbox_add;m.setattr(store_mod.Store,'outbox_add',lambda *a,due='',**k:1/0 if due else add(*a,**k));restart(m,home,on)
     assert len(got(on,wakes))==1
 
 
