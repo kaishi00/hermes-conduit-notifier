@@ -357,19 +357,22 @@ def put_back(conn: sqlite3.Connection, session_id: str, kept: Any) -> int:
 
 
 def put_back_stored(conn: sqlite3.Connection, session_id: str, kept: Any) -> int:
-    """``put_back`` for rows a commit is about to store. A row whose live copy is stored without display fields is left:
-    Hermes tells that copy by them too (``coverage._same_version``), and one that differs it stores twice, or refuses the
-    commit over. ``repair_once`` puts both right at the next start."""
+    """``put_back`` for rows a commit is about to store. A row whose live copy isn't marked as joined isn't marked here,
+    and one stored without display fields gets none: Hermes tells that copy by them too (``coverage._same_version``), and
+    one that differs it stores twice, or refuses the commit over. ``repair_once`` puts both right at the next start."""
     if not isinstance(kept, list):
         return 0
     rows = [row for row in kept if _uid(row) and row.get("role") == "user" and isinstance(row.get("content"), str)]
-    plain = set()
+    unmarked: dict[tuple[str, str], Any] = {}  # the live copy's display kind
     for uids in _chunks(list(dict.fromkeys(map(_uid, rows)))):
-        plain.update((uid, content.strip()) for uid, content, metadata in conn.execute(
-            "SELECT message_uid, content, display_metadata FROM messages WHERE session_id = ? AND active = 1 AND role = 'user' "
-            f"AND message_uid IN ({','.join('?' * len(uids))}) AND display_kind IS NULL AND typeof(content) = 'text'",
+        unmarked.update(((uid, content.strip()), kind) for uid, content, kind, metadata in conn.execute(
+            "SELECT message_uid, content, display_kind, display_metadata FROM messages WHERE session_id = ? AND active = 1 "
+            f"AND role = 'user' AND message_uid IN ({','.join('?' * len(uids))}) AND typeof(content) = 'text'",
             (session_id, *uids)) if JOINED not in _metadata(metadata))
-    return put_back(conn, session_id, [row for row in rows if (_uid(row), row["content"].strip()) not in plain])
+    kinds = [(row, unmarked.get((_uid(row), row["content"].strip()), JOINED)) for row in rows]
+    shown = [row for row, kind in kinds if kind is not None]
+    return restore(stored(conn, session_id, shown), shown) + restore_joined(
+        conn, session_id, [row for row, kind in kinds if kind is JOINED])
 
 
 def reading(db_path: Path) -> closing:

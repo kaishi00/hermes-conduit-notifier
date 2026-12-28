@@ -293,3 +293,17 @@ def test_a_row_about_to_be_stored_gets_its_marks_unless_its_live_copy_has_none(c
     conn.close()
     assert rows == (before if live else [{**before[0], "display_metadata": {DRAWN: MINE, MARK: ["m1"]}},
                                          {**before[1], "display_kind": "hidden", "display_metadata": META}, before[2]])
+
+
+def test_a_row_about_to_be_stored_keeps_the_kind_its_live_unmarked_copy_has(carried, tmp_path):
+    """Hermes compares the two by their display fields, so a mark on one alone would store the row twice."""
+    conn = store(tmp_path / "state.db")
+    for uid in ("w1", "m1"):
+        put(conn, uid, *ROWS[uid])
+    text = WAKE + "\n\n" + MINE
+    put(conn, "w1", text, "hidden", META, active=1, compacted=0, absorbed=["m1"]); conn.commit()
+    row = {"role": "user", "content": text, "message_uid": "w1", "_absorbed_message_uids": ["m1"],
+           "display_kind": "hidden", "display_metadata": META}
+    before = dict(row)
+    assert carried.put_back_stored(conn, "chat", [row]) == 0 and row == before
+    conn.close()
