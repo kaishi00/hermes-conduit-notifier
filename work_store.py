@@ -2059,11 +2059,12 @@ class Store:
                         (time.time() if outcome in ("accepted", "queued") else 0.0, outcome, item))
 
     def answer_refused(self, item: str, ask_ref: str) -> str:
-        """An answer its workstream couldn't take, due again in the same write. The new ANSWER_DUE row."""
+        """An answer its workstream couldn't take, due again in the same write, for the Bot Chat now (its target).
+        The new ANSWER_DUE row."""
         due = f"due-{uuid.uuid4().hex[:16]}"
         with self._db() as con:
             con.execute("UPDATE outbox SET accepted_at = 0, outcome = 'refused' WHERE id = ?", (item,))
-            con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, host) VALUES (?, ?, ?, '', '', ?, ?)",
+            con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, host) VALUES (?, ?, ?, 'chat', '', ?, ?)",
                         (due, ask_ref, ANSWER_DUE, time.time(), host_stamp()))
         return due
 
