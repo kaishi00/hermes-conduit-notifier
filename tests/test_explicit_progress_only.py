@@ -197,3 +197,16 @@ def test_unset_progress_flag_keeps_the_headline(paired, flag):
                                        session_id='explicit-parent', is_child=plugin._is_child)
     result = json.loads(result)
     assert result.get('ok') is True and 'progress_requested' not in result
+
+
+def test_a_scripts_tool_call_keeps_its_chats_turn_for_the_calls_it_makes(paired, monkeypatch):
+    """A tool an execute_code script calls comes with only the script's task: the Hermes tools its
+    handler runs still belong to the chat's turn, so a guard that refuses calls in none lets them by."""
+    work, dispatch = plugin.work_tool, plugin.tool_dispatch
+    monkeypatch.setattr(work, "_code_cells", {})
+    work._code_began('explicit-parent', 'explicit-turn', 'task-script')
+    plugin._pre_tool_call(session_id='', task_id='task-script', tool_name='conduit_call_watch', args={'action': 'list'})
+    seen = []
+    monkeypatch.setattr(dispatch, "dispatcher", lambda: lambda name, args, **ids: seen.append(ids.get("turn_id")))
+    dispatch.run("cronjob_manage", {}, session_id='', task_id='task-script', own_rules=False)
+    assert seen == ['explicit-turn']

@@ -673,6 +673,7 @@ def test_without_a_phones_zone_the_hosts_clock_stands(home, travelling, zone):
 def test_a_run_and_a_setup_are_told_the_phones_time(home, hermes, travelling):
     answer = _setup({"action": "set", "watch": HOMELAB})
     assert "Asia/Tokyo" in answer["note"] and "2026-10-11 21:00" in answer["note"]
+    assert "is read as the phone's" in answer["note"] and "set that watch again first" in answer["note"]
     run = RUN.format(answer["watch"]["id"])
     note = watches.run_note(run)
     assert "Asia/Tokyo" in note and "21:00" in note and "Report before you reply" not in note
@@ -978,3 +979,170 @@ def test_a_run_whose_watch_was_refreshed_meanwhile_still_hears_how_to_report(hom
     monkeypatch.setattr(type(store), "stale_prompts", lambda self: next(reads))
     monkeypatch.setattr(watches, "_store", lambda: store)
     assert watches.run_note(RUN.format(job_id)) == watches.RUN_NOTE
+
+
+# --- A call at a time (at, notifier#2083) ------------------------------------
+
+
+BREAD = {"what": "take the bread out", "at": "21:30"}
+
+
+def _ran_its_one_time(hermes, job_id):
+    """Hermes 1.x keeps a finished one-time job listed; it can't be changed any more."""
+    hermes.jobs[job_id]["state"] = "completed"
+
+
+@pytest.mark.parametrize("given, moment", [
+    ("21:30", "2026-10-11T21:30:00+09:00"),
+    ("9:05", "2026-10-12T09:05:00+09:00"),
+    ("21:00", "2026-10-12T21:00:00+09:00"),
+    ("in 20m", "2026-10-11T21:20:00+09:00"),
+    ("20 minutes", "2026-10-11T21:20:00+09:00"),
+    ("In 2 hours", "2026-10-11T23:00:00+09:00"),
+    ("2026-10-13T08:00", "2026-10-13T08:00:00+09:00"),
+    ("2026-10-13 08:00", "2026-10-13T08:00:00+09:00"),
+    ("2026-10-11T16:54+02:00", "2026-10-11T16:54:00+02:00"),
+    ("2026-10-11T16:54Z", "2026-10-11T16:54:00+00:00"),
+])
+def test_a_time_is_the_phones_and_the_job_runs_once_then(home, hermes, travelling, given, moment):
+    answer = _setup({"action": "set", "watch": {"what": "take the bread out", "at": given, "hours": "08:00-09:00"}})
+    assert answer["result"] == "created", answer
+    [job] = hermes.jobs.values()
+    assert job["schedule"] == moment
+    assert "take the bread out" in job["prompt"] and '"happening": true' in job["prompt"]
+    assert moment[:10] in answer["watch"]["calls_at"] and answer["watch"]["calls_at"] in answer["note"]
+    assert "checks_every_minutes" not in answer["watch"]
+
+
+def test_a_clock_time_crosses_a_clock_change(home, hermes, travelling, monkeypatch):
+    travelling[0] = "Europe/Berlin"
+    monkeypatch.setattr(watches, "_clock", datetime(2026, 10, 24, 20, 0, tzinfo=timezone.utc).timestamp)
+    assert watches._parse_at("07:00") == "2026-10-25T07:00:00+01:00", "22:00 summer time, the clocks go back at 3"
+    assert watches._parse_at("2027-03-28T02:30") == "2027-03-28T03:30:00+02:00", "a time the clocks skip"
+
+
+@pytest.mark.parametrize("given, word", [
+    ("soon", "16:54"), ("25:00", "16:54"), ("2026-10-13", "16:54"), ("2026-13-40T08:00", "16:54"),
+    ("2026-10-11T20:59", "has passed"), ("in 0m", "has passed"), ("2028-01-01T08:00", "a year"),
+])
+def test_a_time_that_cant_be_kept_changes_nothing(home, hermes, travelling, given, word):
+    answer = _setup({"action": "set", "watch": {**BREAD, "at": given}})
+    assert answer["ok"] is False and word in answer["note"]
+    assert not hermes.jobs
+
+
+def test_without_the_phones_zone_the_answer_says_whose_clock_it_is(home, hermes, travelling):
+    travelling[0] = None
+    answer = _setup({"action": "set", "watch": BREAD})
+    assert "this host's clock" in answer["note"]
+    assert "2026-10-11 21:30 (UTC)" in answer["watch"]["calls_at"]
+
+
+@pytest.mark.parametrize("happening", [True, False])
+def test_the_run_at_its_time_calls_once_whatever_it_reads(home, hermes, travelling, happening):
+    [job_id] = [_setup({"action": "set", "watch": BREAD})["watch"]["id"]]
+    assert _report(job_id, happening, saw="")["status"] == "calling"
+    assert _rang(home) and "take the bread out" in json.dumps(_rang(home))
+    assert _report(job_id, True)["status"] == "done"
+    assert len(_rang(home)) == 1
+    assert "pause" not in [action for action, *_ in hermes.calls], "a job under way on its one run isn't paused"
+    assert _setup({"action": "list"})["watches"][0]["finished"] is True
+
+
+def test_a_limit_the_user_gave_can_call_it_off(home, hermes, travelling):
+    job_id = _setup({"action": "set", "watch": {**BREAD, "unless": "the oven is already off"}})["watch"]["id"]
+    assert "the oven is already off" in hermes.jobs[job_id]["prompt"]
+    assert _report(job_id, False)["status"] == "quiet"
+    assert not _rang(home)
+    assert _report(job_id, True)["status"] == "done"
+
+
+def test_a_full_queue_is_said_since_no_run_comes_after(home, hermes, travelling, monkeypatch):
+    job_id = _setup({"action": "set", "watch": BREAD})["watch"]["id"]
+
+    def full(*args, **kwargs):
+        raise ValueError("too_many")
+    monkeypatch.setattr(calls, "tool_watch", full)
+    answer = _report(job_id, True)
+    assert answer["status"] == "not_called" and "reply" not in answer
+
+
+def test_another_time_moves_the_call_and_says_so(home, hermes, travelling):
+    first = _setup({"action": "set", "watch": BREAD})
+    assert _setup({"action": "set", "watch": BREAD})["result"] == "unchanged"
+    moved = _setup({"action": "set", "watch": {**BREAD, "at": "22:00"}})
+    assert moved["result"] == "changed" and moved["watch"]["id"] == first["watch"]["id"]
+    assert "21:30" in moved["note"] and "22:00" in moved["note"]
+    [job] = hermes.jobs.values()
+    assert job["schedule"] == "2026-10-11T22:00:00+09:00"
+
+
+def test_a_time_that_had_its_call_can_be_set_again_but_a_sync_never_rings_it_twice(home, hermes, travelling):
+    job_id = _setup({"action": "set", "watch": BREAD})["watch"]["id"]
+    _report(job_id, True)
+    _ran_its_one_time(hermes, job_id)
+    synced = _setup({"action": "sync", "watches": [BREAD]})
+    assert [view["id"] for view in synced["unchanged"]] == [job_id] and not synced["not_in_note"]
+    again = _setup({"action": "set", "watch": {**BREAD, "at": "23:00"}})
+    assert again["result"] == "changed" and list(hermes.jobs) == [again["watch"]["id"]] != [job_id]
+    assert _report(again["watch"]["id"], True)["status"] == "calling"
+
+
+def test_a_time_missed_is_said_and_can_be_set_again(home, hermes, travelling):
+    job_id = _setup({"action": "set", "watch": BREAD})["watch"]["id"]
+    _ran_its_one_time(hermes, job_id)
+    listed = _setup({"action": "list"})
+    assert listed["watches"][0]["ended_without_calling"] is True and "finished" not in listed["watches"][0]
+    assert "passed without a call" in listed["note"]
+    assert _setup({"action": "set", "watch": {**BREAD, "at": "in 5m"}})["result"] == "changed"
+
+
+def test_a_sync_keeps_the_time_after_travelling(home, hermes, travelling):
+    given = {**BREAD, "at": "2026-10-12T08:00"}
+    _setup({"action": "set", "watch": given})
+    travelling[0] = "Europe/Berlin"
+    assert _setup({"action": "sync", "watches": [given]})["unchanged"]
+    assert _setup({"action": "sync", "watches": [{**BREAD, "at": "08:00"}]})["unchanged"]
+    changed = _setup({"action": "sync", "watches": [{**BREAD, "at": "09:00"}]})
+    assert changed["changed"] and "+02:00" in changed["changed"][0]["calls_at"]
+
+
+def test_a_check_becomes_a_time_and_back_with_a_job_of_its_own(home, hermes, travelling):
+    """Hermes counts a recurring job's runs, so the same job made one-time would never run."""
+    old = _homelab(hermes)
+    hermes.jobs[old]["enabled_toolsets"] = ["terminal", "conduit"]
+    timed = _setup({"action": "sync", "watches": [{"what": "homelab down", "at": "22:00"}]})
+    [new] = hermes.jobs
+    assert new != old and timed["changed"][0]["id"] == new and not timed["not_in_note"]
+    assert hermes.jobs[new]["enabled_toolsets"] == ["terminal", "conduit"]
+    assert list(watches._store().configs()) == [new]
+    back = _setup({"action": "set", "watch": HOMELAB})
+    [last] = hermes.jobs
+    assert back["watch"]["id"] == last != new and hermes.jobs[last]["schedule"] == "every 5m"
+
+
+def test_a_job_that_cant_be_replaced_stays_and_never_doubles(home, hermes, travelling, monkeypatch):
+    old = _homelab(hermes)
+    real = hermes.__class__.__call__
+
+    def refuses(self, action, job_id=None, **fields):
+        if action == "remove" and job_id == old:
+            return json.dumps({"success": False, "error": "locked"})
+        return real(self, action, job_id=job_id, **fields)
+    monkeypatch.setattr(FakeHermes, "__call__", refuses)
+    answer = _setup({"action": "set", "watch": {"what": "homelab down", "at": "22:00"}})
+    assert answer["ok"] is False and "locked" in answer["note"]
+    assert list(hermes.jobs) == [old] and watches._store().configs()[old]["at"] == ""
+
+
+def test_a_prompt_refresh_is_made_in_the_runs_turn(home, hermes, clock, monkeypatch):
+    job_id = _homelab(hermes)
+    state = json.loads((home / watches.FILE_NAME).read_text())
+    state["watches"][job_id]["prompt"] = 1
+    (home / watches.FILE_NAME).write_text(json.dumps(state))
+    asked = []
+    monkeypatch.setattr(watches, "_cronjob", lambda *ids: asked.append(ids) or hermes)
+    run = RUN.format(job_id)
+    assert watches.run_note(run, "task-1", "turn-1")
+    assert asked == [(run, "task-1")]
+    assert watches.tool_dispatch._turn_of(run, "task-1") == "turn-1"

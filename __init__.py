@@ -3340,7 +3340,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         # When to draw a board instead of writing it out (show_tool).
         ("board", None if child else (lambda: _untold_board_rule(kwargs.get("platform"), session_id, told))),
         # A call watch's run on an older prompt: how to reach the report (call_watches).
-        ("watch_run", None if child else (lambda: _watch_run_note(session_id, kwargs.get("task_id")))),
+        ("watch_run", None if child else (lambda: _watch_run_note(session_id, kwargs.get("task_id"), kwargs.get("turn_id")))),
         ("progress", None if child or forks.inside() else (lambda: standing_notes.unless_told(notify_tool.progress_note(), told))),
     ]
     context = "\n\n".join(note for note in _run_notes(steps, started) if note)
@@ -3424,9 +3424,9 @@ def _computer_note() -> str | None:
         return None
 
 
-def _watch_run_note(session_id: str, task_id: Any) -> str | None:
+def _watch_run_note(session_id: str, task_id: Any, turn_id: Any = None) -> str | None:
     try:
-        return call_watches.run_note(session_id, task_id)
+        return call_watches.run_note(session_id, task_id, turn_id)
     except Exception:  # noqa: BLE001 — a hook must never break the turn
         logger.debug("conduit_push: call watch prompt refresh failed", exc_info=True)
         return None
