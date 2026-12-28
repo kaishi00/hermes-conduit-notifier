@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.360.0 (2026-12-28)
+
+### New and improved
+
+- A guest can ask your bot to call them with a reminder. It rings on their phone or computer with Answer and Decline, and says the reminder aloud once they answer. The first device to answer gets it and the others stop. Nobody answering leaves it there to read. On an iPhone it's a ringing notification, not a phone call: Silent mode silences it, and Answer needs the phone unlocked. It needs a newer Conduit on the guest's device; an older one shows the usual notification.
+
 ## 0.359.1 (2026-12-28)
 
 ### Fixes
