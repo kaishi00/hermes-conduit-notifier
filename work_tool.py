@@ -9210,8 +9210,8 @@ _REVIEW_NOTICES = {
     'permission_denied': _REVIEW_REFUSED,
     'owner_busy': _REVIEW_BUSY,
     # No submission superseded the original denial. Keep its client state, but explain the failed tap.
-    'submit_unavailable': dict(_REVIEW_REFUSED,
-                               note='Bot Chat notification was unavailable. Nothing was sent. Retry when available.'),
+    'not_sent': dict(_REVIEW_REFUSED,
+                     note='Bot Chat couldn’t be opened. Nothing was sent. Retry in a moment.'),
 }
 
 
@@ -9287,19 +9287,19 @@ def _retry_notification(store, broker, work, body):
 
     try:
         status, _ = broker.wake_admission(chat, text, still_current=current)
-    except work_broker.WakeSubmitUnavailable as error:
-        outcome = 'unknown' if error.submitted or error.uncertain else 'submit_unavailable'
-    except Exception as error:
-        if isinstance(error, work_broker.BrokerError) and error.owner_busy and not error.uncertain:
-            outcome = 'owner_busy'
+    except work_broker.BrokerError as error:
+        if _access_denied(error):
+            outcome = 'permission_denied'
+        elif not error.submitted:
+            outcome = 'not_sent'  # reopening the Bot Chat failed, however it did: nothing went out
         else:
-            outcome = 'permission_denied' if _access_denied(error) else 'unknown'
+            outcome = 'owner_busy' if error.owner_busy and not error.uncertain else 'unknown'
+    except Exception:  # noqa: BLE001 - it may have gone out
+        logger.warning("conduit_push: couldn't tell whether a report's notice went out", exc_info=True)
+        outcome = 'unknown'
     else:
-        # Only the broker's local preflight can establish that submit was unavailable.
-        if status and status in work_broker.WAKE_SENT:
-            outcome = 'queued'
-        else:
-            outcome = status if status in ('owner_busy', 'permission_denied') else 'unknown'
+        outcome = ('queued' if status and status in work_broker.WAKE_SENT
+                   else 'permission_denied' if status == 'permission_denied' else 'unknown')
     ok = outcome == 'queued'
     notice = _REVIEW_NOTICES.get(outcome)
     _finish_review(store, wake, outcome)
@@ -10807,7 +10807,6 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
     kind = "work" if kind == "call" else kind
     # Twice: an ask's row is how a refused wake finds it, so one passing
     # failure shouldn't leave the asking bot waiting.
-    expected = report + uuid.uuid4().hex[:16] if report else ''
     for _attempt in range(2):
         if item:
             break
@@ -10815,21 +10814,19 @@ def _queue_wake(home: Path, coordinator: str, line: str, kind: str = "work", ite
             item = work_store.Store(home).outbox_add(
                 ref, {"ask": "line_ask", "answer": "line_answer", "tell": "line_tell",
                       "check": "line_check"}.get(kind, "line"),
-                coordinator, line, due=due, **({'item': expected} if expected else {}))
+                coordinator, line, due=due, **({"item": report + uuid.uuid4().hex[:16]} if report else {}))
             if due and not item:
                 return  # already on its way
         except Exception:  # noqa: BLE001 — the digest still carries the work
             logger.debug("conduit_push: couldn't keep a work update line", exc_info=True)
             item = ""
-    if _review_line(expected) and item != expected:
-        return  # Only recovery-bound reports require a durable identity across holds.
     # An answer whose line couldn't be kept goes out all the same, though it's still due and may come again: twice is
     # better than waiting for a restart that may be days off.
     with _wake_lock:
         if _line_tracked(home, item):
             return  # replayed and handed on both: one copy of the line
-        # Keep positional slots even for an unrelated line whose write failed.
-        _wake_items.setdefault(key, []).append(item)
+        if item:
+            _wake_items.setdefault(key, []).append(item)
         if kind == "ask":
             _wake_asks.setdefault(key, set()).add(line)
         if kind == "answer":
@@ -10935,37 +10932,15 @@ def _send_wake(home: Path, coordinator: str) -> None:
             _wake_sending.difference_update(items)
 
 
-def _review_line(item):
-    return item.startswith('report-') and '-review-' in item
-
-
-def _claim_review_lines(store, coordinator, items, lines):
-    """Fence the report before submission. A restart may replay a hold, never an in-flight wake."""
-    kept = []
-    same_chat = coordinator == _bot_chat_of(store.home)
-    with store._db() as con:
-        for item, line in zip(items, lines):
-            if _review_line(item):
-                row = con.execute("SELECT ref, created_at FROM outbox WHERE id=? AND kind='line' AND target=? AND outcome=''",
-                                  (item, coordinator)).fetchone()
-                if not row:
-                    continue
-                if row['created_at'] < time.time() - REPLAY_MAX_S:
-                    con.execute("UPDATE outbox SET outcome='expired' WHERE id=?", (item,))
-                    continue
-                saved = con.execute('SELECT * FROM work WHERE ref=?', (row['ref'],)).fetchone()
-                key = saved and saved['status'] == 'waiting' and _review_key(con, work_store._work(saved))
-                valid = same_chat and key and item.startswith(key)
-                con.execute('UPDATE outbox SET outcome=? WHERE id=?', ('unknown' if valid else 'stale', item))
-                if not valid:
-                    continue
-            kept.append((item, line))
-    return kept
-
-
 def _access_denied(error) -> bool:
     return (isinstance(error, work_broker.BrokerError) and not error.uncertain
             and error.reason.lower() == 'permission_denied')
+
+
+def _undelivered(item: str, denied: bool) -> str:
+    """How an update line Hermes refused is kept. Only a report's own line says that access was denied (its card
+    then offers to send the notice again, notifier issue 2081); anything else is refused, as ever."""
+    return 'permission_denied' if denied and item.startswith('report-') and '-review-' in item else 'refused'
 
 
 def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Optional[float], asks: set[str],
@@ -11050,37 +11025,6 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
     # queued into it (the window is small); the hold narrows the duplicate
     # Hermes makes of it rather than closing it.
     store = work_store.Store(home)
-    if any(map(_review_line, items)):
-        kept = _claim_review_lines(store, coordinator, items, lines)
-        if not kept:
-            return
-        items, lines = map(list, zip(*kept))
-    reviews = [i for i in items if _review_line(i)]
-    # Keep placeholders for a possible busy hold, not for outbox settlement.
-    recorded = [i for i in items if i]
-
-    # Only action-bearing lines share the crash fence. Ordinary updates keep their restart replay.
-    fenced = []
-    if reviews:
-        actions = asks | answers | tells | checks
-        fenced = [i for i, line in zip(items, lines) if i and line in actions and i not in reviews]
-
-    def settle_unknown(wake):
-        for receipt in [wake, *recorded]:
-            if receipt and receipt not in reviews and receipt not in fenced:
-                try:
-                    _finish_review(store, receipt, 'unknown')
-                except Exception:  # A receipt failure is not evidence of refusal.
-                    logger.debug("conduit_push: couldn't mark an unconfirmed update", exc_info=True)
-
-    def settle_shutdown(wake, denied):
-        # Only the other lines may replay after a definitive review denial.
-        for review in reviews:
-            _finish_review(store, review, 'permission_denied' if denied else 'unknown')
-        for sibling in fenced:
-            _finish_review(store, sibling, '')
-        _finish_review(store, wake, 'refused')
-
     # A Bot Chat that keeps its work in step looks at its other work first,
     # and stays silent when the user has nothing to hear (work_coord).
     tail = WORK_TAIL if work_coord.mode(store) == "off" else work_coord.WAKE_TAIL + NEXT_STEP.lstrip() + " " + LINK_RULE
@@ -11131,36 +11075,25 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
         work_runtime.log_route(store,'coordinator-submit',outbox=item,inputs=items,lines=[work_runtime.token(x) for x in lines],
                                reasons=[kind for kind,group in [('ask',asks),('decision',answers),('tell',tells),
                                         ('check',checks),('work',rest)] if group])
-        if fenced:
-            # A crash during this submit must not replay the ask or approval without its report.
-            with store._db() as con:
-                con.executemany("UPDATE outbox SET outcome='unknown' WHERE id=? AND outcome=''",
-                                [(i,) for i in fenced])
         status = work_broker.Broker(home).wake(coordinator, text)
         sent = True
         outcome = "queued" if status in ("queued", "streaming", "started") else status or "accepted"
-        if reviews and status not in ('permission_denied', 'rejected', 'refused') and not (
-                isinstance(status, str) and status in work_broker.WAKE_SENT):
-            settle_unknown(item)
-            return  # Neither refuse asks nor replay on shutdown.
         if outcome not in ("queued", "accepted") and rowed and _is_shutting_down():
-            settle_shutdown(item, outcome == 'permission_denied')
-            return
+            store.outbox_done(item, "refused")
+            return  # Hermes began to stop meanwhile: the lines go out again after the restart
         store.outbox_done(item, outcome)
-        for line_item in recorded:
-            # Empty is legacy success for the wake and its other lines, not proof for a review.
-            if not status and line_item in reviews:
-                continue
-            denied = outcome == 'permission_denied' and line_item in reviews
-            store.outbox_done(line_item, outcome if denied or outcome in ("queued", "accepted") else "refused")
+        for line_item in items:
+            # As the wake went: a line it never delivered isn't marked delivered.
+            store.outbox_done(line_item, outcome if outcome in ("queued", "accepted")
+                              else _undelivered(line_item, outcome == "permission_denied"))
         if outcome not in ("queued", "accepted"):
             _forget_wait_wake(quiet)
             quiet = None
-            _asks_unreached(home, store, recorded, f"Hermes answered {outcome}")
+            _asks_unreached(home, store, items, f"Hermes answered {outcome}")
             told = True
     except Exception as error:  # noqa: BLE001 — the digest still carries it on the next turn
         broker_error = error if isinstance(error, work_broker.BrokerError) else None
-        if not sent and holding and broker_error is not None and broker_error.owner_busy and not broker_error.uncertain:
+        if not sent and holding and broker_error is not None and broker_error.owner_busy:
             # The process that holds the Bot Chat is mid-turn and sent
             # nothing (issue 2522): held for its turn's end, as a busy Bot
             # Chat here is. Its lines stay undelivered until then, and the
@@ -11172,56 +11105,35 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
                     store.outbox_drop(item)
             except Exception:  # noqa: BLE001
                 logger.debug("conduit_push: couldn't drop an update row", exc_info=True)
-            for held in reviews + fenced:
-                try:
-                    _finish_review(store, held, '')
-                except Exception:  # Leave this one fenced, not the rest of the batch.
-                    logger.debug("conduit_push: couldn't restore a held report", exc_info=True)
             _forget_wait_wake(quiet)
             _return_wait_tokens(lines, tokens)
             _return_peer_reports(home, coordinator, lines, reports)
             _hold_wake(home, coordinator, lines, asks, answers, tells, items, held_since or now,
                        WAKE_OWNER_BUSY_RETRY_S, checks)
             return
-        if reviews and not sent:
-            # A missing response or unexpected exception isn't a broker refusal.
-            rejected = (broker_error is not None and not broker_error.uncertain and
-                        (broker_error.code is not None or broker_error.owner_busy or _access_denied(error)))
-            if not rejected:
-                settle_unknown(item)
-                return
         if (rowed and not sent and broker_error is not None and not broker_error.uncertain and _is_shutting_down()):
             with contextlib.suppress(Exception):
-                settle_shutdown(item, bool(item) and _access_denied(error))
+                store.outbox_done(item, "refused")
             return  # as above
         # Not sent: none of it comes back as news after a restart. A write
         # that failed after Hermes took it tries once more to mark the rows
         # delivered, so a restart doesn't hand the same ask or yes over twice.
-        # Once wake returned, the exception is a bookkeeping failure, not Hermes' answer.
-        denied = outcome == 'permission_denied' if sent else bool(item) and _access_denied(error)
-        for row in ([item] if item else []) + recorded:
+        denied = outcome == "permission_denied" if sent else _access_denied(error)
+        for row in ([item] if item else []) + items:
             try:
-                if reviews and denied and (row == item or row in reviews):
-                    _finish_review(store, row, 'permission_denied')
-                elif row in reviews and (not sent or not status):
-                    continue  # Already fenced as unknown before submission.
-                else:
-                    store.outbox_done(row, "accepted" if sent and outcome in ("queued", "accepted") else "refused")
+                store.outbox_done(row, "accepted" if sent and outcome in ("queued", "accepted") else _undelivered(row, denied))
             except Exception:  # noqa: BLE001
                 logger.debug("conduit_push: couldn't mark an update row", exc_info=True)
-        reason = str(error) or type(error).__name__
-        if reviews:
-            reason = 'permission_denied' if denied else 'report delivery unconfirmed'
-        logger.warning("conduit_push: couldn't wake the Bot Chat with a work update: %s", reason)
+        logger.warning("conduit_push: couldn't wake the Bot Chat with a work update: %s", error)
         # Only when Hermes is known not to have taken it: a submit that timed
         # out may still queue the turn, and a write after the send changes nothing.
         if not sent and not (broker_error is not None and broker_error.uncertain):
             _forget_wait_wake(quiet)
-            _asks_unreached(home, store, recorded, reason)
+            _asks_unreached(home, store, items, str(error) or type(error).__name__)
         elif sent and not told and outcome and outcome not in ("queued", "accepted"):
             # Refused, and a write on the way failed: the asks still fail.
             _forget_wait_wake(quiet)
-            _asks_unreached(home, store, recorded, f"Hermes answered {outcome}")
+            _asks_unreached(home, store, items, f"Hermes answered {outcome}")
 
 
 def _hold_wake(home: Path, coordinator: str, lines: list[str], asks: set[str], answers: set[str],
@@ -11405,7 +11317,7 @@ def stop() -> None:
         handed: dict[str, list[str]] = {}
         for key in {*_wakes, *_call_held}:
             if key[0] != own:
-                handed.setdefault(key[0], []).extend(i for i in _wake_items.get(key, []) if i)
+                handed.setdefault(key[0], []).extend(_wake_items.get(key, []))
                 handed[key[0]].extend(item for _line, item in _call_held.get(key, []) if item)
         pending = list(_wakes.values())
         _wakes.clear()

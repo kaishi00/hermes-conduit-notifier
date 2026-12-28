@@ -51,7 +51,7 @@ def delivery_unconfirmed(store,w):
         return bool(last and last['outcome'] in _UNCONFIRMED)
 
 
-_UNCONFIRMED = ('refused', 'expired', 'unknown', 'permission_denied', 'owner_busy', 'submit_unavailable')
+_UNCONFIRMED = ('refused', 'expired', 'unknown', 'permission_denied', 'owner_busy', 'not_sent')
 
 
 def report_delivery(con, w, *, hint=False):
