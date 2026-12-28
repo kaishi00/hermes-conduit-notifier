@@ -164,15 +164,38 @@ def settle(home,store,ask,row):
     over, once, whoever gets here first."""
     from . import work_tool as t
     if row.status=='done' and row.last_result:
-        now=store.update(ask.ref,only_if=('waiting',),status='done',last_result=row.last_result,error='')
-        if now is not None:t._deliver_answer(home,store,now,t._ask_bot(ask),row.last_result)
+        now,due=t._ask_answered(store,ask,row.last_result)
+        if now is not None:t._deliver_answer(home,store,now,t._ask_bot(ask),row.last_result,due)
     else:
-        now=store.update(ask.ref,only_if=('waiting',),status='failed' if row.status=='failed' else 'stopped',error=row.error or 'closed without an answer')
-        chat=t._bot_chat_of(home) or ask.coordinator
-        if now is not None and chat:
-            t._queue_wake(home,chat,f"- {ask.ref}: your ask “{ask.title}” to {t._ask_bot(ask)} closed without an answer"
-                          +(f": {row.error}" if row.error else "")+". Some of it may have been done, so check before you ask again.")
+        now=t._ask_over(home,store,ask,f"- {ask.ref}: your ask “{ask.title}” to {t._ask_bot(ask)} closed without an answer"
+                        +(f": {row.error}" if row.error else "")+". Some of it may have been done, so check before you ask again.",
+                        status='failed' if row.status=='failed' else 'stopped',error=row.error or 'closed without an answer')
     if now is not None:rt.log_route(store,'ask-settled',ask=ask.ref,status=now.status)
+
+
+def bring_over(home,store):
+    """After a restart, for every bot whatever its switches: each request the other side is over with and this one still waits
+    on, settled now rather than at the next look, which only the assignment runtime has."""
+    from . import work_links, work_tool as t
+    for ask in sent_out(store):
+        try:
+            bot=(ask.executor or {}).get('bot');there=None if work_links.parse_far(bot) else t._home_of(home,bot)
+            row=work_store.Store(there).by_ask(ask.ask_id,'ask_in') if there is not None else None
+            if row is not None and (row.closed_at or row.status not in work_store.ACTIVE):settle(home,store,ask,row)
+        except Exception:log.warning("conduit_push: couldn't bring over the answer to a sent request",exc_info=True)
+
+
+def send_kept(home,store,now):
+    """Answers kept here but never sent on, a minute later: the other bot's own process wrote them and stopped, so no restart
+    of this one looks, or a write failed. Seconds until the next look, or None."""
+    from . import work_tool as t
+    wait=None
+    for r in store.outbox_pending():
+        if r['kind']!=work_store.ANSWER_DUE:continue
+        if now-r['created_at']<AGAIN_S:wait=AGAIN_S;continue  # on its way
+        try:t.deliver_due(home,store,r)
+        except Exception:log.warning("conduit_push: couldn't send on a kept answer",exc_info=True);wait=AGAIN_S
+    return wait
 
 
 def silence(home,store,ask,now):
@@ -258,12 +281,13 @@ def check(home):
     from . import work_tool as t, work_routes
     store=work_store.Store(home)
     if not rt.enabled(home) or not rt.coordinated(store) or store.policy()=='off':return None
+    now=time.time();again=send_kept(home,store,now)
     open_=asks(store)
-    if not open_ and not sent_out(store):return None
-    chat=t._bot_chat_of(home);now=time.time()
-    if not chat:return None
+    if not open_ and not sent_out(store):return again
+    chat=t._bot_chat_of(home)
+    if not chat:return again
     if t._coordinator_busy(home,chat):return AGAIN_S
-    waits=chase(home,store,chat,now)
+    waits=chase(home,store,chat,now)+([again] if again else [])
     for ask in open_:
         if store.get_meta(TOLD+ask.ref):continue
         w=lane(store,ask);since=idle_since(store,ask);going=on_job(store,w)

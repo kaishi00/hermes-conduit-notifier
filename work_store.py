@@ -169,6 +169,8 @@ def _model_kept(value: Any) -> bool:
 # When the bot an ask went to last said where it stands, by the ask's id.
 HEARD = "ask-heard:"
 KINDS = ("workstream", "ask_out", "ask_in")
+# An outbox row's kind: the ask ``ref`` was answered, and its answer (the row's last_result) isn't on its way yet.
+ANSWER_DUE = "answer_due"
 # "needs_you": waiting on an approval or a question from the user;
 # "waiting": an ask_out whose answer hasn't come; "ready": finished with
 # something for the user to look at (a draft, a diff); "interrupted": a
@@ -1265,10 +1267,14 @@ class Store:
                                   (time.time(), ref)).rowcount
         return bool(changed)
 
-    def update(self, ref: str, *, only_if: Optional[tuple[str, ...]] = None, **fields: Any) -> Optional[Work]:
+    def update(self, ref: str, *, only_if: Optional[tuple[str, ...]] = None,
+               outbox: Optional[tuple[str, str, str, str]] = None, **fields: Any) -> Optional[Work]:
         """Sets fields on a row and stamps it changed (unless only ``seen_at``
         or ``progress`` moves). Unknown fields raise. With ``only_if``, only while the row's
         status is one of those (a turn's end may have settled it meanwhile).
+        ``outbox`` (id, kind, target, text) is what someone has to hear of
+        the change: kept in the same write, so no restart falls between the
+        two (notifier issue 2107). A bot's line names no row, as its others do.
         The row as written, or None when nothing was (no row, or not in
         those states)."""
         allowed = {"session_id", "status", "last_result", "error", "title", "goal", "cwd", "repo", "seen_at",
@@ -1297,6 +1303,10 @@ class Store:
                 args.extend(only_if)
             changed = con.execute(f"UPDATE work SET {', '.join(f'{key} = ?' for key in values)} WHERE {where}",
                                   (*values.values(), *args)).rowcount
+            if changed and outbox is not None:
+                item, kind, target, text = outbox
+                con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, host) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (item, ref if kind == ANSWER_DUE else "", kind, target, text, time.time(), host_stamp()))
             row = con.execute("SELECT * FROM work WHERE ref = ?", (ref,)).fetchone() if changed else None
         return _work(row) if row else None
 
@@ -1405,13 +1415,18 @@ class Store:
     # The outbox
 
     def outbox_add(self, ref: str, kind: str, target: str, text: str, own: bool = False, *, item: str = "",
-                   wake_answer_chars: Optional[int] = None) -> str:
+                   wake_answer_chars: Optional[int] = None, due: str = "") -> str:
         """Written before Hermes is asked, so a send a restart cut off can be
         found and checked against the target's transcript. ``own``: sent
         from a turn the Bot Chat started itself. Its ``host`` is the process
-        writing it, which settles it while it runs (notifier#744)."""
+        writing it, which settles it while it runs (notifier#744). ``due``:
+        the ANSWER_DUE row this delivers, settled in the same write; "" (and
+        nothing written) when someone else delivered it."""
         item = item or f"out-{uuid.uuid4().hex[:16]}"
         with self._db() as con:
+            if due and not con.execute("UPDATE outbox SET outcome = 'handed' WHERE id = ? AND kind = ? AND outcome = ''",
+                                       (due, ANSWER_DUE)).rowcount:
+                return ""
             con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, own, host, wake_answer_chars) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (item, ref, kind, target, text, time.time(), 1 if own else 0, host_stamp(), wake_answer_chars))
@@ -2042,6 +2057,15 @@ class Store:
         with self._db() as con:
             con.execute("UPDATE outbox SET accepted_at = ?, outcome = ? WHERE id = ?",
                         (time.time() if outcome in ("accepted", "queued") else 0.0, outcome, item))
+
+    def answer_refused(self, item: str, ask_ref: str) -> str:
+        """An answer its workstream couldn't take, due again in the same write. The new ANSWER_DUE row."""
+        due = f"due-{uuid.uuid4().hex[:16]}"
+        with self._db() as con:
+            con.execute("UPDATE outbox SET accepted_at = 0, outcome = 'refused' WHERE id = ?", (item,))
+            con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, host) VALUES (?, ?, ?, '', '', ?, ?)",
+                        (due, ask_ref, ANSWER_DUE, time.time(), host_stamp()))
+        return due
 
     def outbox_drop(self, item: str) -> None:
         """Forgets a row that never went out and is tried again as a new one
