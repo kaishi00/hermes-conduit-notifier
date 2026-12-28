@@ -23,6 +23,7 @@ from test_guest_reminders import NY, ask, at, clock, fire, keep, lane, loop, not
 
 guest_push = sys.modules["conduit_push.guest_push"]
 reminders = sys.modules["conduit_push.guest_reminders"]
+handlers = sys.modules["conduit_push.guest_handlers"]
 
 
 class Relay(FakeRelay):
@@ -192,27 +193,6 @@ def test_the_end_never_goes_before_a_ring_on_its_way(loop, lane, records, relay,
     assert shows(records, relay, "dev-b") == [RINGS, outcome] and overs(lane, "dev-b")[0]["outcome"] == outcome
 
 
-def test_one_settled_just_before_its_ring_goes_is_ended_until_it_got_through(loop, lane, records, relay, store, clock, notes, two,
-                                                                            monkeypatch):
-    """Everyone was told, for no ring had gone there yet: this one still has to end, also when its end is refused first."""
-    kept = keep(store, two, how="call")
-    rung = loop.reminders.calls
-    start = rung.start_push
-
-    def settled_first(delivery, device, **more):
-        if device == "dev-b" and rung.get(delivery.id).outcome is None:
-            assert rung.settle(records.get(two.id), "dev-a", delivery.id, "answer")[0] == "ok"
-            calls.tell(loop, rung, rung.get(delivery.id), "Laifu")
-            relay.next["cred-dev-b"] = [None, "refused"]
-        return start(delivery, device, **more)
-
-    monkeypatch.setattr(rung, "start_push", settled_first)
-    fire(loop, clock, FIVE)
-    later(loop, clock, 20)
-    assert rung.get(f"{kept.id}.{DUE}").outcome == "answered"
-    assert shows(records, relay, "dev-b") == [RINGS, "answered"]
-
-
 def test_a_ring_waits_its_turn_and_never_follows_its_end(loop, records, relay, store, clock, two):
     """From two threads: while one push is going to a phone's place, the next waits; another phone's doesn't."""
     rung, order, inside, go = loop.reminders.calls, [], threading.Event(), threading.Event()
@@ -257,6 +237,200 @@ def test_taken_back_while_its_pushes_go_leaves_no_words(loop, lane, records, rel
     assert RINGS not in shows(records, relay, "dev-b")
     assert shows(records, relay, "dev-a") == [RINGS, "withdrawn"]
     assert ring(loop, lane, "dev-a", f"{kept.id}.{DUE}")["code"] == "gone"
+
+
+# --- Between the look and the send ---------------------------------------------------------------------------------
+#
+# ``at``: ``before`` it's decided what goes to dev-b, once that's ``noted``, or as its push is ``going``. Until it goes
+# nothing is shown; after that, the end that takes its place is all that can be done.
+
+
+def when(loop, relay, moment, do):
+    """Runs ``do`` once at that moment of dev-b's push."""
+    rung, done = loop.reminders.calls, []
+    start = rung.start_push
+
+    def once():
+        if not done:
+            done.append(1)
+            do()
+
+    def start_push(delivery, device, *more, **named):
+        if device == "dev-b" and moment == "before":
+            once()
+        started = start(delivery, device, *more, **named)
+        if device == "dev-b" and moment == "noted":
+            once()
+        return started
+
+    rung.start_push = start_push
+    if moment == "going":
+        relay.before = lambda credential, _payload: once() if credential == "cred-dev-b" else None
+    return done
+
+
+KINDS = {"rings": 0, "in the last seconds": 62, "missed": 75, "notification": 0}
+
+
+def due_soon(loop, records, relay, store, clock, kind, lost=False):
+    """Two phones with a reminder whose next look sends dev-b that kind of push. ``lost``: a ring went before it, unheard."""
+    guest = add_guest(records, "dev-a", bots=("laifu", "kumo"))
+    guest = rings(records, store, guest, "dev-a", "dev-b")
+    kept = keep(store, guest, how="notification" if kind == "notification" else "call")
+    if KINDS[kind]:
+        if lost:
+            relay.next = {"cred-dev-a": ["refused"], "cred-dev-b": ["lost"]}
+        else:
+            relay.status = 503
+        fire(loop, clock, FIVE)
+        relay.status = None
+        retry_at(store, DUE + KINDS[kind])
+    clock.now = DUE + KINDS[kind]
+    return guest, kept, RINGS if kind == "rings" else "reminder"
+
+
+def go_on_once(loop):
+    loop.reminders._told_at.clear()
+    tick(loop)
+
+
+def go_on(loop, clock):
+    go_on_once(loop)
+    for _ in range(3):
+        later(loop, clock, 16)
+
+
+@pytest.mark.parametrize("end", ["sent", "refused", "unheard"])
+@pytest.mark.parametrize("moment", ["before", "noted", "going"])
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("how", ["taken back", "revoked", "deleted"])
+def test_access_that_ends_as_a_push_goes(loop, lane, records, relay, store, clock, notes, root, how, kind, moment, end):
+    guest, kept, says = due_soon(loop, records, relay, store, clock, kind)
+
+    def ends():
+        if how == "taken back":
+            records.update(guest.id, bots=("kumo",))
+        elif how == "revoked":
+            handlers.revoke(root, guest.id, loop=loop)
+        else:
+            store.delete(records.get(guest.id), kept.id)
+        relay.next["cred-dev-b"] = [None] * (moment == "going") + ([] if end == "sent" else [end])
+
+    push = next(d.push for d in guest.devices if d.id == "dev-b")
+    done = when(loop, relay, moment, ends)
+    go_on(loop, clock)
+    assert done
+    keys = e2e.keys_from_state(push)
+    seen = [e2e.open_event(payload, keys, installation_id=push["installation_id"], gateway_id=push["gateway_id"])
+            for credential, payload in relay.shown if credential == push["credential"]]
+    if moment != "going":
+        assert seen == [], "its words never leave"
+        return
+    assert seen[0]["body"] == "Pick up the kids"
+    # Already handed over. Its end takes its place where one can still go: not once the phone's pairing went with
+    # the guest, nor for a reminder that never could ring, or one missed that they delete after: those stay as any
+    # that arrived.
+    if how == "revoked" or kind == "notification" or (how == "deleted" and kind == "missed"):
+        assert len(seen) == 1
+    else:
+        assert [one["ring"]["over"] for one in seen[1:]] == ["withdrawn"] and "kids" not in seen[-1]["body"]
+        assert loop.reminders.calls.to_tell() == []
+    if how == "taken back" and kind != "notification":
+        assert ring(loop, lane, "dev-b", f"{kept.id}.{DUE}")["code"] == "gone"
+
+
+@pytest.mark.parametrize("end", ["sent", "refused", "unheard"])
+@pytest.mark.parametrize("moment", ["before", "noted", "going"])
+@pytest.mark.parametrize("kind", ["rings", "in the last seconds"])
+@pytest.mark.parametrize("did, outcome", [("answer", "answered"), ("decline", "declined")])
+def test_another_phone_settles_it_as_a_push_goes(loop, lane, records, relay, store, clock, notes, did, outcome, kind, moment, end):
+    guest, kept, says = due_soon(loop, records, relay, store, clock, kind)
+    call_id = f"{kept.id}.{DUE}"
+
+    def settled():
+        assert loop.reminders.calls.settle(records.get(guest.id), "dev-a", call_id, did)[0] == "ok"
+        relay.next["cred-dev-b"] = [None] * (moment != "before") + ([] if end == "sent" else [end])
+
+    assert when(loop, relay, moment, settled) == []
+    go_on(loop, clock)
+    assert shows(records, relay, "dev-b") == ([] if moment == "before" else [says, outcome])
+    assert ring(loop, lane, "dev-b", call_id)["code"] == "taken" and loop.reminders.calls.to_tell() == []
+    assert overs(lane, "dev-b") == [{"id": call_id, "outcome": outcome}]
+
+
+@pytest.mark.parametrize("kind", ["rings", "in the last seconds"])
+@pytest.mark.parametrize("finish", ["before", "after"])
+def test_told_from_an_older_look_never_closes_a_phone_noted_since(loop, lane, records, relay, store, clock, notes, kind, finish):
+    """Everyone was told, by a look from before this phone's push was noted, and its own end is refused first."""
+    guest, kept, says = due_soon(loop, records, relay, store, clock, kind)
+    rung, held = loop.reminders.calls, []
+    call_id, finishes = f"{kept.id}.{DUE}", rung.finish
+
+    def told_everyone():
+        assert rung.settle(records.get(guest.id), "dev-a", call_id, "answer")[0] == "ok"
+        relay.next["cred-dev-b"] = [None, "refused"]
+        rung.finish = lambda *more: held.append(more)
+        calls.tell(loop, rung, rung.get(call_id), "Laifu")
+        rung.finish = finishes
+        if finish == "after":
+            finishes(*held.pop())
+
+    # What was read before the note is written just after it, or the other way round.
+    start = rung.start_push
+
+    def start_push(delivery, device, *more, **named):
+        if device == "dev-b" and finish == "before" and not held:
+            finishes(call_id, [], [])  # nothing had gone anywhere yet
+            assert rung.get(call_id).told.get("all") == 1
+        started = start(delivery, device, *more, **named)
+        if device == "dev-b" and not rung.get(call_id).outcome:
+            told_everyone()
+        return started
+
+    rung.start_push = start_push
+    go_on(loop, clock)
+    assert shows(records, relay, "dev-b") == [says, "answered"] and rung.to_tell() == []
+
+
+def test_what_ends_elsewhere_changes_nothing_here(loop, lane, records, relay, store, clock, notes):
+    """Another bot taken back, another reminder deleted and another guest revoked, all as the push goes."""
+    guest, kept, says = due_soon(loop, records, relay, store, clock, "rings")
+    other = add_guest(records, "dev-x", name="Kazuha")
+    spare = keep(store, records.get(guest.id), text="Tea", start="2026-12-26T19:00")
+
+    def elsewhere():
+        records.update(guest.id, bots=("laifu",))
+        store.delete(records.get(guest.id), spare.id)
+        records.revoke(other.id)
+
+    assert when(loop, relay, "noted", elsewhere) == []
+    go_on(loop, clock)
+    assert shows(records, relay, "dev-a") == shows(records, relay, "dev-b") == [says]
+    assert ring(loop, lane, "dev-b", f"{kept.id}.{DUE}")["ok"]
+
+
+def test_words_that_arrive_after_they_were_taken_back_are_covered_again(loop, lane, records, relay, store, clock, notes):
+    guest, _kept, says = due_soon(loop, records, relay, store, clock, "missed")
+    relay.next["cred-dev-b"] = ["held"]
+    assert when(loop, relay, "going", lambda: records.update(guest.id, bots=("kumo",))) == []
+    go_on_once(loop)
+    relay.arrive()
+    later(loop, clock, calls.LATE_S)
+    later(loop, clock, 20)
+    seen = shows(records, relay, "dev-b")
+    assert seen[-1] == "withdrawn" and seen.count(says) == 1, seen
+
+
+def test_taken_back_covers_words_after_an_end_that_said_missed(loop, lane, records, relay, store, clock, notes):
+    """Its lost ring was ended as missed; the reminder itself goes after, and the bot is taken back as it does."""
+    guest, _kept, says = due_soon(loop, records, relay, store, clock, "missed", lost=True)
+    rung = loop.reminders.calls
+    rung.end_due(records.get)
+    calls.tell(loop, rung, rung.to_tell()[0], "Laifu")
+    assert shows(records, relay, "dev-b") == ["missed"]
+    assert when(loop, relay, "going", lambda: records.update(guest.id, bots=("kumo",))) == []
+    go_on(loop, clock)
+    assert shows(records, relay, "dev-b") == ["missed", says, "withdrawn"]
 
 
 # --- The last seconds ----------------------------------------------------------------------------------------------
@@ -540,6 +714,50 @@ def test_a_ring_still_on_its_way_at_a_restart_is_ended_after_it(loop, lane, reco
     later(after, clock, 20)
     assert shows(records, relay, "dev-b") == ["answered", RINGS, "answered"]
     assert ring(after, lane, "dev-b", f"{kept.id}.{DUE}")["code"] == "taken"
+
+
+@pytest.mark.parametrize("stops", ["in the write", "after it"])
+def test_a_stop_before_the_push_goes(loop, lane, records, relay, store, clock, notes, monkeypatch, restarted, stops):
+    """Noted whole or not at all. Noted and never sent can't be told from sent: it's kept as it was, and goes once."""
+    guest = rings(records, store, add_guest(records, "dev-a"), "dev-a")
+    kept = keep(store, guest, how="call")
+    monkeypatch.setattr(lane, "peer", lambda _device: None)
+    clock.now = DUE
+    rung = loop.reminders.calls
+    start = rung.start_push
+
+    def stop(*_a, **_k):
+        raise Crash
+
+    def then_stop(*more, **named):
+        start(*more, **named)
+        raise Crash
+
+    if stops == "in the write":
+        rung._sent = stop
+    else:
+        rung.start_push = then_stop
+    store.claim_due()
+    with pytest.raises(Crash):
+        reminders.deliver(loop, store, store.waiting()[0])
+    noted = rung.get(f"{kept.id}.{DUE}").told
+    assert ("rang:dev-a" in noted) == ("maybe:dev-a" in store.waiting()[0].sent) == (stops == "after it")
+    after = restarted()
+    relay.status = 503
+    later(after, clock, 1)
+    relay.status = None
+    after_store = after.reminders.store
+    if stops == "in the write":
+        after_store.update(guest, kept.id, text="Pick up the cake")  # nothing went, so it's theirs to change
+    else:
+        with pytest.raises(reminders.ReminderError, match="going"):
+            after_store.update(guest, kept.id, text="Pick up the cake")
+    later(after, clock, 20)
+    later(after, clock, 40)
+    assert shows(records, relay, "dev-a") == [RINGS]
+    monkeypatch.setattr(lane, "peer", lambda device: peer(device))
+    said = ring(after, lane, "dev-a", f"{kept.id}.{DUE}")
+    assert said["data"]["text"] == ("Pick up the cake" if stops == "in the write" else "Pick up the kids")
 
 
 def test_after_a_restart_an_old_end_spares_the_ring_it_interrupted(loop, lane, records, relay, store, clock, notes, two, restarted):
