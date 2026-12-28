@@ -1368,7 +1368,7 @@ def test_a_cancel_the_server_drops_silently_holds_the_next_reply_only_briefly(cl
         _say(ws, first, "Once upon a time. ", done=False)
         _wait_for(lambda: len(upstream.creates()) == 1)
         upstream.push({"type": "input_audio_buffer.speech_started"})
-        _next(ws, "conduit.turn.cancel")
+        _next(ws, "response.done")
         upstream.unstarted = False
         _heard(upstream, "Stop")
         second, _ = _next(ws, "conduit.turn")
@@ -1579,12 +1579,49 @@ def test_a_server_that_says_nothing_of_a_noise_still_gets_the_reply_back(client,
     assert upstream.spoken() == ["Once upon a time, there was a fox."] * 2
 
 
+def _microphone(ws, level):
+    audio = base64.b64encode(int(level).to_bytes(2, "little", signed=True) * 480).decode()
+    ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": audio}))
+
+
+@pytest.mark.parametrize("room", [0, 400])
+def test_a_noise_the_server_never_ends_gives_the_reply_back_once_the_room_is_quiet(client, hermes, server, monkeypatch, room):
+    # Hugging Face speech-to-speech with faster-whisper: a noise's
+    # speech_started, then nothing. The noise is over before the server says
+    # it started, and the room has a hum of its own.
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_QUIET_S", 0.3)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _story(ws, upstream, "Once upon a time, there was a fox.", done=True)
+        _microphone(ws, 9000)
+        _microphone(ws, room)
+        time.sleep(0.05)
+        _sound(upstream)
+        _next(ws, "response.done")
+        upstream.hold = False
+        for _ in range(5):
+            _microphone(ws, room)
+            time.sleep(0.05)
+        done, seen = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "completed"
+    assert "conduit.turn.cancel" not in [frame["type"] for frame in seen]
+    assert upstream.spoken() == ["Once upon a time, there was a fox."] * 2
+
+
 def test_a_reply_isnt_said_over_a_user_who_keeps_talking(client, hermes, server, monkeypatch):
-    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_HOLD_S", 0.2)
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_QUIET_S", 0.2)
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_HOLD_S", 0.6)
     server.upstream = upstream = ReadBackUpstream()
     with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
         turn = _story(ws, upstream, "Once upon a time, there was a fox. ")
         _sound(upstream)
+        _next(ws, "response.done")
+        upstream.hold = False
+        # Speech, with the short pauses speech has.
+        for level in (9000, 0, 6000, 7000, 0, 8000) * 3:
+            _microphone(ws, level)
+            time.sleep(0.05)
         cancel, _ = _next(ws, "conduit.turn.cancel")
         assert cancel["turn_id"] == turn["turn_id"]
         _finish(ws)

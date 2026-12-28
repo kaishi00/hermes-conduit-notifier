@@ -1477,8 +1477,11 @@ class _LocalLiveWatchSession(watch_audio._WatchAudioSession):
         upstream = self.upstream
         if upstream is not None and pcm:
             with contextlib.suppress(Exception):
-                await upstream.send(json.dumps({"type": "input_audio_buffer.append",
-                                                "audio": base64.b64encode(pcm).decode("ascii")}))
+                text = json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode("ascii")})
+                if self.read_back is not None:
+                    # It only listens for the room going quiet.
+                    await self.read_back.from_client(text)
+                await upstream.send(text)
 
     async def event(self, data: bytes) -> None:
         upstream = self.upstream

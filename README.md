@@ -1656,8 +1656,9 @@ bridge alike:
   response, from the sentence the user was hearing (estimated from the audio
   sent, so a reply the server had finished but the call was still playing comes
   back too). A server that says nothing of a noise gets the reply back 5 s
-  after its `input_audio_buffer.speech_stopped`; speech still going after 10 s
-  lets the turn go. A sentence noises keep cutting is said three times at most,
+  after its `input_audio_buffer.speech_stopped`, or after the call's microphone
+  went quiet when it doesn't send that either (Hugging Face speech-to-speech
+  with faster-whisper); a microphone still loud after 10 s lets the turn go. A sentence noises keep cutting is said three times at most,
   then skipped. While nothing of the reply has been said yet, its first
   sentence waits the same way (10 s at most) and nothing is cancelled.
 - The call's own `response.cancel` (the Interrupt button) stops the reply
