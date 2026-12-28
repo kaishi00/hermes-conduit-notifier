@@ -4444,7 +4444,14 @@ with a `reason` (one spoken sentence, up to 200 characters) and
   another. `sync` takes every watch the What's worth a call note describes
   (Conduit's "Have Hermes watch for this"): it changes and adds watches to
   match and lists the ones the note no longer mentions, which Hermes asks
-  about before removing. With calls off, or Call when I ask off, no watch is
+  about before removing. `hours` are the user's own, in the time zone their
+  phone last shared (Hermes' clock when it shares none), and a watch's run is
+  told the phone's time when the host's differs, so both follow them when
+  they travel (notifier#2083). A new watch or place rule names the toolsets
+  scheduled jobs are allowed (`platform_toolsets.cron`) plus Conduit's, since
+  Hermes 1.x gives a job that names none only its look-up tools; one set up
+  before that and still quiet is fixed by setting it again.
+  With calls off, or Call when I ask off, no watch is
   set up (listing and removing still work), since its call could never ring
   (0.249.0).
 - **A watch's runs:** each run checks and calls `conduit_watch_report` with

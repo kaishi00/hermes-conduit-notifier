@@ -590,7 +590,7 @@ def test_the_store_survives_a_damaged_file(home, hermes, clock):
 
 def test_a_watch_gets_the_conduit_tools_when_scheduled_runs_leave_them_out(home, hermes, monkeypatch):
     job_id = _setup({"action": "set", "watch": HOMELAB})["watch"]["id"]
-    assert hermes.jobs[job_id]["enabled_toolsets"] is None, "runs get conduit: the job follows cron's toolsets"
+    assert hermes.jobs[job_id]["enabled_toolsets"] is None, "Hermes can't say what cron gets: its own choice stands"
     monkeypatch.setattr(watches, "_cron_toolsets", lambda: ["terminal", "web"])
     assert "Set each of those again" in _setup({"action": "list"})["note"]
     answer = _setup({"action": "set", "watch": HOMELAB})
@@ -600,6 +600,78 @@ def test_a_watch_gets_the_conduit_tools_when_scheduled_runs_leave_them_out(home,
     assert "can't report" not in _setup({"action": "list"})["note"]
     created = _setup({"action": "set", "watch": {**HOMELAB, "what": "site down"}})["watch"]["id"]
     assert hermes.jobs[created]["enabled_toolsets"] == ["terminal", "web", "conduit"]
+
+
+def test_a_new_watch_names_its_toolsets_even_when_cron_has_conduits(home, hermes, monkeypatch):
+    # A job that names none gets only Hermes's look-up toolsets (notifier#2083).
+    monkeypatch.setattr(watches, "_cron_toolsets", lambda: ["conduit", "terminal", "web"])
+    created = _setup({"action": "set", "watch": HOMELAB})["watch"]["id"]
+    assert hermes.jobs[created]["enabled_toolsets"] == ["conduit", "terminal", "web"]
+    assert _setup({"action": "set", "watch": HOMELAB})["result"] == "unchanged"
+    # One set up before this has Hermes's look-up list: set again, it can check and report.
+    hermes.jobs[created]["enabled_toolsets"] = ["web", "vision", "session_search", "no_mcp"]
+    assert "Set each of those again" in _setup({"action": "list"})["note"]
+    assert _setup({"action": "set", "watch": HOMELAB})["result"] == "changed"
+    assert hermes.jobs[created]["enabled_toolsets"] == ["conduit", "terminal", "web"]
+    # A list the user chose keeps its own toolsets.
+    hermes.jobs[created]["enabled_toolsets"] = ["web"]
+    _setup({"action": "set", "watch": HOMELAB})
+    assert hermes.jobs[created]["enabled_toolsets"] == ["web", "conduit"]
+
+
+@pytest.mark.parametrize("chosen, expected", [
+    (None, ["conduit", "web"]),
+    (["web", "conduit"], ["conduit", "web"]),
+    (["web", "conduit", "no_mcp"], ["conduit", "web", "no_mcp"]),
+])
+def test_crons_toolsets_as_a_jobs_own_list_keep_mcp_servers_out(monkeypatch, chosen, expected):
+    config = types.ModuleType("hermes_cli.config")
+    config.load_config = lambda: {} if chosen is None else {"platform_toolsets": {"cron": chosen}}
+    tools = types.ModuleType("hermes_cli.tools_config")
+    tools._get_platform_tools = lambda _config, _platform: {"web", "conduit"}
+    tools._get_plugin_toolset_keys = lambda: {"conduit"}
+    monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", config)
+    monkeypatch.setitem(sys.modules, "hermes_cli.tools_config", tools)
+    assert watches._cron_toolsets() == expected
+
+
+@pytest.fixture
+def travelling(monkeypatch):
+    """Noon UTC on the host; the phone's zone is ``zone[0]``."""
+    pulse_report = _load("conduit_push.pulse_report", ROOT / "pulse_report.py")
+    noon = datetime(2026, 10, 11, 12, 0, tzinfo=timezone.utc)
+    zone = ["Asia/Tokyo"]
+    monkeypatch.setattr(pulse_report, "phone_zone", lambda _home: zone[0])
+    monkeypatch.setattr(watches, "_clock", noon.timestamp)
+    monkeypatch.setattr(watches, "_host_now", lambda: noon)
+    return zone
+
+
+def test_allowed_hours_are_the_phones_not_the_hosts(home, hermes, travelling):
+    job_id = _homelab(hermes, for_minutes=0, hours="09:00-20:00")
+    assert _report(job_id, True)["status"] == "outside_hours", "21:00 in Tokyo, noon on the host"
+    travelling[0] = "Europe/Berlin"
+    assert _report(job_id, True)["status"] == "calling", "14:00 in Berlin"
+
+
+@pytest.mark.parametrize("zone", [None, "Not/AZone"])
+def test_without_a_phones_zone_the_hosts_clock_stands(home, travelling, zone):
+    travelling[0] = zone
+    assert watches._now().hour == 12
+    assert watches._clock_note() is None
+
+
+def test_a_run_and_a_setup_are_told_the_phones_time(home, hermes, travelling):
+    answer = _setup({"action": "set", "watch": HOMELAB})
+    assert "Asia/Tokyo" in answer["note"] and "2026-10-11 21:00" in answer["note"]
+    run = RUN.format(answer["watch"]["id"])
+    note = watches.run_note(run)
+    assert "Asia/Tokyo" in note and "21:00" in note and "Report before you reply" not in note
+    assert watches.run_note("chat-1") is None and watches.run_note(RUN.format("f" * 12)) is None
+    travelling[0] = "UTC"
+    assert watches.run_note(run) is None, "the same time on both: nothing to say"
+    assert "phone is in" not in _setup({"action": "set", "watch": HOMELAB})["note"]
 
 
 def test_a_long_sentence_is_cut_between_words():

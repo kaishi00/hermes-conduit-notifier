@@ -430,6 +430,7 @@ def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
         # A Hermes tool the plugin runs inside one of its own calls, which
         # this hook already checked: other plugins' guards decide it.
         return None
+    tool_dispatch.note_turn(kwargs.get("session_id"), kwargs.get("task_id"), kwargs.get("turn_id"))
     # Fence native parent attempts before any guard can return. Never use the
     # execute_code fallback below as authority for progress suppression.
     # A tool an execute_code script calls comes with no session id, only the
