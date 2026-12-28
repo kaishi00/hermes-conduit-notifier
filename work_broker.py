@@ -113,6 +113,10 @@ class BrokerError(Exception):
         return self.code == -32601 or "method not found" in message or "unknown method" in message
 
 
+class WakeSubmitUnavailable(BrokerError):
+    """The local method table lacked prompt.submit before any wake submission."""
+
+
 @dataclass(frozen=True)
 class Started:
     runtime_id: str
@@ -768,7 +772,8 @@ class Broker:
         bound, so the app keeps its stream. Hermes' status back."""
         return self.wake_admission(chat_id, text)[0]
 
-    def wake_admission(self, chat_id: str, text: str, submission_id: str = "") -> tuple[str, str]:
+    def wake_admission(self, chat_id: str, text: str, submission_id: str = "", *,
+                       still_current: Optional[Callable[[], bool]] = None) -> tuple[str, str]:
         """``wake``, also answering the gateway admission id Hermes gave the
         queued turn ('' when it names none). ``submission_id``: the id the
         gateway's queue keeps this turn to across retries, as a request a
@@ -783,7 +788,8 @@ class Broker:
         found = None if authority else self.live(chat_id)
         if authority:
             # Viewed on the broker's own connection, so the app keeps its stream.
-            runtime_id = str(self._snapshot(chat_id).get("session_id") or "")
+            resumed = self._snapshot(chat_id)
+            runtime_id = str(resumed.get("session_id") or "")
             if not runtime_id:
                 raise BrokerError("couldn't reopen the Bot Chat")
         elif found is not None:
@@ -797,8 +803,17 @@ class Broker:
             runtime_id = str(resumed.get("session_id") or "")
             if not runtime_id:
                 raise BrokerError("couldn't reopen the Bot Chat")
+        if still_current is not None:
+            # An owner retry names one exact Bot Chat. Don't follow a changed tip or profile during resume.
+            if found is None:
+                profile = (resumed.get('info') or {}).get('profile_name') or resumed.get('profile')
+                if ((profile and profile != self.profile) or
+                        (resumed.get('stored_session_id') or runtime_id) != chat_id):
+                    raise BrokerError('Bot Chat target changed')
+            if not still_current():
+                raise BrokerError('Work changed while opening Bot Chat')
         if "prompt.submit" not in methods:
-            raise BrokerError("unknown method prompt.submit", code=-32601)
+            raise WakeSubmitUnavailable("unknown method prompt.submit", code=-32601)
         from . import turn_surface
 
         submit = {"session_id": runtime_id, "text": text, "display_kind": "hidden", "queued": True}
