@@ -321,6 +321,9 @@ def test_one_file_is_found_only_where_the_list_has_it(tmp_path, monkeypatch):
     assert _file(conn, "/root/work.pdf", workstreams=["work"]) is None
     # Its ~ written either way.
     assert _file(conn, os.path.expanduser("~/notes.md"))["path"] == "~/notes.md"
+    # On another machine this host's home says nothing.
+    assert _file(conn, os.path.expanduser("~/notes.md"), stat=None) is None
+    assert _file(conn, "~/notes.md", stat=None)["path"] == "~/notes.md"
     assert _file(conn, "/root/plan.pdf", stat=lambda path: None)["exists"] is False
     # Taken out of Artifacts by the user.
     assert _file(conn, "/root/plan.pdf", removed={"/root/plan.pdf": 1_770_000_000}) is None

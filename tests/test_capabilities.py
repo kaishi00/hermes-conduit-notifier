@@ -212,6 +212,7 @@ def test_every_capability_names_a_served_route_family():
         "artifact-video-audio": "/artifacts",
         "artifact-remove": "/artifacts/removed",
         "artifact-delete": "/artifacts/files/delete",
+        "artifact-file": "/artifacts/file",
         "artifact-pins": "/artifacts/pins",
         "pages": "/pages",
         "card-pages": "/pages",

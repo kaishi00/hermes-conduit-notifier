@@ -640,7 +640,10 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
               f"{tool_name} AS tool_name, m.timestamp, {title} AS title "
               "FROM messages m LEFT JOIN sessions s ON s.id = m.session_id ")
     candidate = f" AND {_candidate_sql(message_columns)}"
-    only = _file_key(file) if file is not None else None
+    # Files on another machine have its home, which this host can't work out:
+    # a ~ there matches only as it's written.
+    file_key = _file_key if stat is not None else _artifact_key
+    only = file_key(file) if file is not None else None
     holds: list = []
     if file is not None and (words := _name_words(file)):
         # Rows that can't name the file aren't parsed, so a long history is
@@ -666,7 +669,7 @@ def _page(conn: sqlite3.Connection, *, before: Optional[int] = None,
             key = target.rstrip("/") if source != "link" else target
             if key in seen:
                 continue
-            if only is not None and (source == "link" or _file_key(target) != only):
+            if only is not None and (source == "link" or file_key(target) != only):
                 continue
             # By the address the row gives, which leaves out a URL's sign-in.
             out = bool(taken_out) and _number(row["timestamp"]) <= taken_out.get(
