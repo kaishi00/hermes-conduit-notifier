@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.357.1 (2026-12-28)
+
+### Fixes
+
+- A bot that asked another for work never heard it had gone quiet while the
+  other bot's work couldn't be read. It's now woken after four hours.
+
 ## 0.357.0 (2026-12-28)
 
 ### New and improved
