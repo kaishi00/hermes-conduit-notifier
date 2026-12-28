@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.361.0 (2026-12-28)
+
+### New and improved
+
+- When a bot's Bot Chat refused a workstream's report because access was denied, its card can now send just that
+  notice again once access is back. The work isn't run again. The button comes with the next Conduit app updates.
+
 ## 0.360.2 (2026-12-28)
 
 ### Fixes
