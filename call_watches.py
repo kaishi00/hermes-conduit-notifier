@@ -675,8 +675,8 @@ def _indented(text: str) -> str:
 
 def _time_check() -> str:
     clocks = _clock_note()
-    return (f" {clocks} If a watch waits for a time, its how has to name the time zone: if it doesn't, set it again "
-            "first." if clocks else "")
+    return (f" {clocks} If a watch waits for a time, its how has to give the date and time on the user's phone, with "
+            "that time zone: if it was worked out from this host's clock, set it again first." if clocks else "")
 
 
 def _tell(lead: str) -> str:
@@ -688,27 +688,46 @@ def _tell(lead: str) -> str:
             "spoken). They can ask you to change or stop a watch any time.")
 
 
-# What Hermes gives a job made by a chat that names no toolsets (its
-# cronjob_consent, since v1.0): these at most, with no_mcp.
-_LOOKUP_ONLY = {"web", "search", "x_search", "vision", "session_search"}
 _NO_MCP = "no_mcp"
+
+
+def _pins_unnamed() -> bool:
+    """Whether this Hermes gives a chat's job that names no toolsets only its
+    look-up ones (cronjob_consent.pin_notify_only, Hermes 1.x). An older one
+    gives it cron's, and follows later changes to them."""
+    try:
+        from tools import cronjob_consent
+    except Exception:  # noqa: BLE001
+        return False
+    return hasattr(cronjob_consent, "pin_notify_only")
+
+
+def _defaulted(job: dict[str, Any]) -> bool:
+    """Whether the job's toolsets are the ones Hermes gave it, not a choice
+    (cron.jobs_normalize.TOOLSETS_DEFAULTED; the job list doesn't say)."""
+    try:
+        from cron.jobs import get_job
+        return (get_job(str(job.get("job_id"))) or {}).get("enabled_toolsets_defaulted") is True
+    except Exception:  # noqa: BLE001 — can't tell: kept as a choice
+        return False
 
 
 def _toolsets_with_conduit(job: dict[str, Any] | None) -> list[str] | None:
     """The toolsets a job needs so its runs get this plugin's, or None when
     they already do (or it can't be told).
 
-    A new job (``None``) always names them: Hermes gives one that names none
-    only its look-up toolsets, so its runs had neither the report nor a
-    terminal to check with, and never called (notifier#2083)."""
-    if job is None:
+    On Hermes 1.x a new job (``None``) always names them: one that names none
+    gets only look-up toolsets there, so its runs had neither the report nor
+    a terminal to check with, and never called (notifier#2083)."""
+    if job is None and _pins_unnamed():
         cron = _cron_toolsets()
         return None if cron is None else _plus_conduit(cron)
+    job = job or {}
     own = job.get("enabled_toolsets")
     if isinstance(own, list):
         if TOOLSET in own:
             return None
-        if _NO_MCP in own and set(own) <= _LOOKUP_ONLY | {_NO_MCP}:
+        if _defaulted(job):
             # Hermes's own default, not a choice of the user's: as a new job.
             return _plus_conduit(_cron_toolsets() or own)
         return [*own, TOOLSET]
@@ -733,12 +752,15 @@ def _cron_toolsets() -> list[str] | None:
         config = load_config()
         tools = sorted(_get_platform_tools(config, "cron"))
         chosen = (config.get("platform_toolsets") or {}).get("cron")
+        servers = config.get("mcp_servers") or {}
     except Exception:  # noqa: BLE001
         return None
-    # A job's own list gets every MCP server unless it says no_mcp, so a
-    # cron platform without them has to say it here too.
-    if isinstance(chosen, list) and (not chosen or _NO_MCP in chosen) and _NO_MCP not in tools:
-        tools.append(_NO_MCP)
+    # A job's own list gets every MCP server unless it says no_mcp or names
+    # one, a turned-off one included: say here what the cron platform says.
+    if isinstance(chosen, list):
+        if (not chosen or _NO_MCP in chosen) and _NO_MCP not in tools:
+            tools.append(_NO_MCP)
+        tools += [name for name in map(str, chosen) if name not in tools and name.removeprefix("mcp-") in servers]
     return tools
 
 

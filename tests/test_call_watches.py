@@ -605,6 +605,10 @@ def test_a_watch_gets_the_conduit_tools_when_scheduled_runs_leave_them_out(home,
 def test_a_new_watch_names_its_toolsets_even_when_cron_has_conduits(home, hermes, monkeypatch):
     # A job that names none gets only Hermes's look-up toolsets (notifier#2083).
     monkeypatch.setattr(watches, "_cron_toolsets", lambda: ["conduit", "terminal", "web"])
+    assert watches._toolsets_with_conduit(None) is None, "an older Hermes gives it cron's own"
+    monkeypatch.setattr(watches, "_pins_unnamed", lambda: True)
+    defaulted = [True]
+    monkeypatch.setattr(watches, "_defaulted", lambda _job: defaulted[0])
     created = _setup({"action": "set", "watch": HOMELAB})["watch"]["id"]
     assert hermes.jobs[created]["enabled_toolsets"] == ["conduit", "terminal", "web"]
     assert _setup({"action": "set", "watch": HOMELAB})["result"] == "unchanged"
@@ -614,19 +618,23 @@ def test_a_new_watch_names_its_toolsets_even_when_cron_has_conduits(home, hermes
     assert _setup({"action": "set", "watch": HOMELAB})["result"] == "changed"
     assert hermes.jobs[created]["enabled_toolsets"] == ["conduit", "terminal", "web"]
     # A list the user chose keeps its own toolsets.
-    hermes.jobs[created]["enabled_toolsets"] = ["web"]
+    defaulted[0] = False
+    hermes.jobs[created]["enabled_toolsets"] = ["web", "no_mcp"]
     _setup({"action": "set", "watch": HOMELAB})
-    assert hermes.jobs[created]["enabled_toolsets"] == ["web", "conduit"]
+    assert hermes.jobs[created]["enabled_toolsets"] == ["web", "no_mcp", "conduit"]
 
 
 @pytest.mark.parametrize("chosen, expected", [
     (None, ["conduit", "web"]),
     (["web", "conduit"], ["conduit", "web"]),
     (["web", "conduit", "no_mcp"], ["conduit", "web", "no_mcp"]),
+    (["web", "conduit", "mcp-turned-off"], ["conduit", "web", "mcp-turned-off"]),
 ])
 def test_crons_toolsets_as_a_jobs_own_list_keep_mcp_servers_out(monkeypatch, chosen, expected):
     config = types.ModuleType("hermes_cli.config")
-    config.load_config = lambda: {} if chosen is None else {"platform_toolsets": {"cron": chosen}}
+    config.load_config = lambda: {
+        "mcp_servers": {"turned-off": {"enabled": False}, "on": {}},
+        **({} if chosen is None else {"platform_toolsets": {"cron": chosen}})}
     tools = types.ModuleType("hermes_cli.tools_config")
     tools._get_platform_tools = lambda _config, _platform: {"web", "conduit"}
     tools._get_plugin_toolset_keys = lambda: {"conduit"}

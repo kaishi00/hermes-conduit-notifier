@@ -1536,3 +1536,12 @@ def test_a_paused_or_old_location_stays_out_of_the_briefing(voice, tmp_path):
     store.ingest(phone.seal(phone.batch(sharing=sharing(voice_readers=["gemini-live"],
                                                         paused_until="2026-10-13T09:00:00+01:00"))))
     assert client.get(f"{BASE}/voice-context", params={"reader": "gemini-live"}).json()["context"] == ""
+
+
+def test_a_place_rules_cron_calls_keep_the_calls_task(monkeypatch):
+    # A guard that refuses calls in no turn finds the turn by it (notifier#2083).
+    seen = []
+    monkeypatch.setattr(tool.call_watches, "_cronjob", lambda *ids: seen.append(ids))
+    store = type("Store", (), {"remove_rule": lambda self, _id: {"id": _id}})()
+    assert tool._remove_rule(store, "r_1", "", "task-1")["ok"]
+    assert seen == [("", "task-1")]

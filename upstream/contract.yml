@@ -1396,7 +1396,7 @@ imports:
     optional: ["apply_wal_with_fallback"]
   tools:
     required: ["vision_tools"]
-    optional: ["drive_preview_tool", "mcp_tool", "subagent_worktree", "toolsets", "voice_live"]
+    optional: ["cronjob_consent", "drive_preview_tool", "mcp_tool", "subagent_worktree", "toolsets", "voice_live"]
   tools.approval:
     required: ["list_gateway_approvals", "resolve_gateway_approval"]
     optional: ["_get_approval_timeout"]

@@ -85,6 +85,11 @@ watches.calls.can_ring = watches._calls_when_asked = lambda: True
 handle_function_call = module(".tool_dispatch").dispatcher()
 watch = json.loads(handle_function_call("conduit_call_watch", {"action": "set", "watch": {
     "what": "homelab down", "how": "ping 192.168.1.10", "for_minutes": 10}}, session_id="chat-2083", turn_id="turn-2083"))
+# One Hermes gave its own look-up list is told from a list the user chose, and fixed when set again.
+unnamed = watches._call(cronjob, action="create", name="unnamed", prompt="probe", schedule="every 15m")
+unnamed_job = {"job_id": unnamed.get("job_id"), "enabled_toolsets": cron_jobs.get_job(unnamed["job_id"]).get("enabled_toolsets")}
+repaired = watches._toolsets_with_conduit(unnamed_job) if watches._pins_unnamed() else ["conduit", "terminal"]
+watches._call(cronjob, action="remove", job_id=unnamed["job_id"])
 [job] = [job for job in cron_jobs.load_jobs() if job["name"] == "Call watch: homelab down"]
 run_tools = sorted({tool for name in _resolve_cron_enabled_toolsets(job, load_config()) for tool in resolve_toolset(name)})
 cards = '[{"type": "table", "title": "Dinner", "table": {"columns": ["Dish"], "rows": [["Ramen"]]}}]'
@@ -92,7 +97,7 @@ reply = ("Here you go.<tool_call>\n<function=conduit_show>\n<parameter=title>Din
          "<parameter=cards>" + cards + "</parameter>\n</function>\n</tool_call>")
 outs = invoke_hook("transform_llm_output", response_text=reply, session_id="chat-1388", turn_id="turn-1388",
                    model="m", platform="api_server")
-print(json.dumps({"listed": listed, "created": created, "life": life, "after": after, "watch": watch, "run_tools": run_tools, "outs": [o for o in outs if isinstance(o, str)]}))
+print(json.dumps({"listed": listed, "created": created, "life": life, "after": after, "watch": watch, "run_tools": run_tools, "repaired": repaired, "outs": [o for o in outs if isinstance(o, str)]}))
 """
 
 
@@ -128,13 +133,15 @@ def test_another_plugins_guard_sees_and_can_refuse_conduits_tool_calls(tmp_path:
              if entry["tool"] == "cronjob_manage" and entry["session_id"] == "chat-1389"]
     assert crons == [("list", "chat-1389"), ("create", "chat-1389"), ("create", "chat-1389"),
                      ("update", "chat-1389"), ("pause", "chat-1389"), ("resume", "chat-1389"),
-                     ("remove", "chat-1389"), ("list", "chat-1389")], seen
+                     ("remove", "chat-1389"), ("list", "chat-1389"),
+                     ("create", "chat-1389"), ("remove", "chat-1389")], seen
     # A watch the tool set: its cron calls name the turn, and its runs can check and report.
     assert result["watch"].get("result") == "created", result["watch"]
     turns = [(entry["action"], entry["turn_id"]) for entry in seen
              if entry["tool"] == "cronjob_manage" and entry["session_id"] == "chat-2083"]
     assert turns == [("list", "turn-2083"), ("create", "turn-2083")], seen
     assert {"conduit_watch_report", "conduit_call_user", "terminal"} <= set(result["run_tools"]), result["run_tools"]
+    assert {"conduit", "terminal"} <= set(result["repaired"] or []), result["repaired"]
     # A written-out conduit_show: a real call the guard refused, its cards left as the reply's text.
     assert [entry["session_id"] for entry in seen if entry["tool"] == "conduit_show"] == ["chat-1388"], seen
     [reply] = result["outs"]

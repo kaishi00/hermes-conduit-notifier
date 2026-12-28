@@ -430,13 +430,14 @@ def _pre_tool_call(**kwargs: Any) -> dict[str, str] | None:
         # A Hermes tool the plugin runs inside one of its own calls, which
         # this hook already checked: other plugins' guards decide it.
         return None
-    tool_dispatch.note_turn(kwargs.get("session_id"), kwargs.get("task_id"), kwargs.get("turn_id"))
     # Fence native parent attempts before any guard can return. Never use the
     # execute_code fallback below as authority for progress suppression.
     # A tool an execute_code script calls comes with no session id, only the
     # execute_code call's task: every rule below reads it as that call's chat
     # and turn (notifier#784).
     session_id, turn_id = work_tool.code_chat(kwargs.get("session_id"), kwargs.get("turn_id"), kwargs.get("task_id"))
+    # Under the ids the call's handler gets.
+    tool_dispatch.note_turn(kwargs.get("session_id"), kwargs.get("task_id"), turn_id)
     if not _is_child(kwargs.get("session_id")):
         # The chat such a call is from can only take a mark back (never set one).
         owner = session_id
