@@ -894,7 +894,9 @@ class PulseStore:
     def add_daily_tokens(self, key: str, day: str, delta: int) -> int:
         """Atomically adds ``delta`` tokens to a daily counter setting
         (``memory_today``, ``followup_today``, ``reserve_today``) for ``day``,
-        resetting when the stored day differs, and returns the updated total."""
+        starting over on a new day, and returns the updated total. A run that
+        began the day before counts on the day another already started, which
+        it never takes back."""
         delta = int(delta or 0)
         if delta <= 0:
             return 0
@@ -905,8 +907,9 @@ class PulseStore:
             if row is not None:
                 try:
                     stored = json.loads(row["value_json"])
-                    if isinstance(stored, dict) and stored.get("day") == day:
+                    if isinstance(stored, dict) and str(stored.get("day") or "") >= day:
                         used = int(stored.get("tokens", 0) or 0)
+                        day = str(stored["day"])
                 except (ValueError, TypeError):
                     used = 0
             total = used + delta

@@ -136,6 +136,34 @@ def test_the_loop_waits_its_usual_time_with_no_reminder_soon(timed):
     assert pulse._pause(now) == pulse.TICK_S
 
 
+def test_one_added_between_ticks_and_due_soon_wakes_the_loop(timed):
+    now = 1_800_000_000.0
+    ask(timed, now, minutes=60)
+    assert not pulse._wake.is_set()
+    ask(timed, now, minutes=1)
+    assert pulse._wake.is_set()
+
+
+def test_one_given_a_place_during_its_check_waits_for_the_place(timed, monkeypatch):
+    now = time.time()
+    item_id, due = ask(timed, now)
+    timed.store.set("memory_run_at", due)
+    said, answer = timed.store.item, timed.llm.complete_structured
+    placed = []
+    monkeypatch.setattr(timed.store.__class__, "item",
+                        lambda self, wanted: {**said(wanted), "place_words": "at Costco" if placed else ""})
+    timed.llm.complete_structured = lambda **kwargs: (placed.append(1), answer(**kwargs))[1]
+    pulse.tick(due)
+    pulse._reminders_thread.join(5)
+    assert timed.llm.checks and timed.store.followup(item_id)["decision"] == ""
+
+
+def test_a_run_over_midnight_keeps_the_new_days_count(live):
+    live.store.add_daily_tokens("followup_today", "2026-12-11", 25)
+    assert live.store.add_daily_tokens("followup_today", "2026-12-10", 40) == 65
+    assert live.store.get("followup_today") == {"day": "2026-12-11", "tokens": 65}
+
+
 def test_only_a_commitment_with_a_time_has_its_own(live):
     plain = {"kind": "commitment", "due": "2026-12-04", "asked": "", "place_words": ""}
     assert not followup.has_its_time(plain)

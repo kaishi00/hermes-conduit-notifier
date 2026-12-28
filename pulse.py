@@ -1479,7 +1479,7 @@ def _maybe_reminders(pulse_store: store.PulseStore, home: Path, now: float) -> N
     global _reminders_thread, _next_reminder_at
     if not pulse_store.get("memory") or not pulse_store.get("followups"):
         return
-    due, _next_reminder_at = followup.reminders_due(pulse_store, now, TICK_S)
+    due, _next_reminder_at = followup.reminders_due(pulse_store, now, 2 * TICK_S)  # the tick itself takes a while
     if not due or (_reminders_thread is not None and _reminders_thread.is_alive()):
         return
     day = datetime.fromtimestamp(now, report_zone(pulse_store, home, now)).strftime("%Y-%m-%d")
@@ -1514,11 +1514,11 @@ def _reminders_run(home: Path, home_chat_id: str, now: float, due: Sequence[int]
                                                and bool(pulse_store.get("followups"))),
                          budget=cap - used, done=checked, only=due)
         finally:
+            if checked:
+                wake()  # what they decided to tell goes now, not at the next tick
             _count_checks(pulse_store, checked)
             if checked.get("tokens"):
                 pulse_store.add_daily_tokens("followup_today", day, checked["tokens"])
-        if checked:
-            wake()  # what they decided to tell goes now, not at the next tick
     except Exception:  # noqa: BLE001 — still due, so the next tick tries again
         logger.warning("conduit_push: Pulse reminder checks failed", exc_info=True)
 
@@ -1730,14 +1730,15 @@ def _memory_run(home: Path, home_chat_id: str, now: float, stopped: threading.Ev
                 followup.schedule(pulse_store, now, zone)
                 followup.check_all_now(pulse_store, now)
                 followup.check_watches_now(pulse_store, now)
+                wake()  # a reminder just scheduled may be due already (_maybe_reminders)
                 try:
                     followup.run(pulse_store, home, functools.partial(ask, purpose="pulse follow-up"), zone=zone, now=now,
                                  still_leader=lambda: (not stopped.is_set() and _leads(pulse_store)
                                                        and bool(pulse_store.get("followups"))),
                                  budget=follow_cap - follow_used, done=checked, skip=followup.has_its_time)
                 finally:
+                    wake()  # what they decided to tell goes now
                     _count_checks(pulse_store, checked)
-                wake()  # what they decided to tell, and a reminder just scheduled that's due, go now
             if founds:
                 try:
                     followup.check_found(pulse_store, home, functools.partial(ask, purpose="pulse follow-up"), zone=zone,

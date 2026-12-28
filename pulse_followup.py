@@ -1526,6 +1526,8 @@ def run(pulse_store: store.PulseStore, home: Path, llm: Llm, *, zone: tzinfo, no
             if current is None or current["status"] != "open" or current["superseded_at"] is not None:
                 pulse_store.end_followups(keep=set(), now=now, only=item["id"])
                 continue  # closed by the user (or the chat) during the call
+            if waits_for_place(current) and not place:
+                continue  # said with a place during the call: it waits for that (schedule)
             _tell(pulse_store, item, row, news=outcome["news"], why=outcome["why"], checks=checks, now=now,
                   timing=timing)
             continue
