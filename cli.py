@@ -2454,7 +2454,8 @@ def _pulse_dates(pulse_store: Any, home: Any) -> int:
     print("Dates that come back every year:")
     rows = [(entry, on) for entry in found if (on := pulse_dates.when_next(entry, today)) is not None]
     for entry, on in sorted(rows, key=lambda pair: (pair[1], pair[0].key)):
-        [coming] = pulse_dates.coming([entry], today, days=366)
+        # As far out as it is: a date in another calendar can skip a year.
+        [coming] = pulse_dates.coming([entry], today, days=(on - today).days)
         if entry.item is None:
             what = entry.what + (f" ({entry.relation}, picked in Conduit)" if entry.relation else " (picked in Conduit)")
         else:

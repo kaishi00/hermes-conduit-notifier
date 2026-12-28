@@ -209,6 +209,32 @@ def test_an_anniversary_said_in_a_chat_and_a_picked_persons_count_once(live):
     assert [entry.key for entry in dates.yearly(live.store, live.home)][3:] == [f"fact:{other}"]
 
 
+def test_the_dates_command_lists_a_date_over_a_year_out(live, capsys, monkeypatch):
+    picked(live.home, {"id": "p_luke", "name": "Luke Zhu", "dates": [lunar("2028-02-09")]})
+    monkeypatch.setattr(dates, "local_today", lambda zone, now: date(2026, 10, 14))
+    assert cli._pulse_dates(live.store, live.home) == 0
+    assert "Luke Zhu's birthday in the Chinese calendar (picked in Conduit): Wednesday 9 February 2028" in capsys.readouterr().out
+
+
+def test_an_anniversary_that_isnt_the_picked_persons_stays(live):
+    picked(live.home, {**LUKE, "relation": "brother"})
+    ours = fact(live, "Our wedding anniversary is 29 February", "our anniversary is 29 Feb", "02-29", "anniversary")
+    fact(live, "My brother's wedding anniversary is 29 February", "my brother's anniversary is 29 Feb", "02-29",
+         "anniversary")
+    assert [entry.key for entry in dates.yearly(live.store, live.home)][3:] == [f"fact:{ours}"]
+
+
+def test_two_anniversaries_on_a_day_are_two_and_one_that_cant_be_read_is_none(live):
+    day = {"kind": "anniversary", "calendar": "gregorian", "month": 6, "day": 12}
+    picked(live.home, {"id": "p_luke", "name": "Luke Zhu", "dates": [{**day, "year": 2015}, {**day, "year": 2020},
+                                                                     {**day, "year": 1413}]})
+    found = dates.coming(dates.people(live.home), date(2027, 6, 12), days=0)
+    assert len({entry.ref for entry in found}) == 3
+    assert sorted(dates.years_words(entry) for entry in found) == ["", " (12 years)", " (7 years)"]
+    person = {"id": "p_luke", "dates": [{"kind": "birthday"}, "x", lunar("not a day"), {**day, "year": 2015}]}
+    assert [entry.year for entry in dates._shared_dates(person, "Luke", "", None)] == [2015]
+
+
 @pytest.mark.parametrize("name, words", [
     ("", ""), ("hebrew", " in the Hebrew calendar"), ("islamic-umalqura", " in the Islamic calendar"),
     ("tamil", " in another calendar")])

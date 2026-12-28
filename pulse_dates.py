@@ -235,19 +235,29 @@ def _shared_dates(person: dict, who: str, relation: str,
     that day is left out here."""
     out = []
     for item in person.get("dates") or []:
-        occasion, month, day = item["kind"], item["month"], item["day"]
-        key = f"person:{person['id']}:{occasion}:{item['calendar']}:{month:02d}-{day:02d}"
-        if item["calendar"] == "gregorian":
-            year = item.get("year")
-            out.append(Yearly(key=key, occasion=occasion, month=month, day=day,
-                              year=year if year is not None and year >= MIN_YEAR else None, who=who, relation=relation))
+        try:
+            found = _shared_date(person, item, who, relation, birthday)
+        except (AttributeError, KeyError, TypeError, ValueError):  # not as phone_store keeps one
+            logger.debug("conduit_push: Pulse skipped a shared date it couldn't read", exc_info=True)
             continue
-        days = [date.fromisoformat(text) for text in item["occurrences"]]
-        if occasion == BIRTHDAY and birthday is not None:
-            days = [on for on in days if on != on_in(on.year, birthday[1], birthday[2])]
-        out.append(Yearly(key=key + (":leap" if item.get("leap") else ""), occasion=occasion, month=month, day=day,
-                          year=None, who=who, relation=relation, calendar=item["calendar"], occurrences=tuple(days)))
+        out.append(found)
     return out
+
+
+def _shared_date(person: dict, item: dict, who: str, relation: str,
+                 birthday: Optional[tuple[Optional[int], int, int]]) -> Yearly:
+    occasion, month, day = item["kind"], item["month"], item["day"]
+    key = f"person:{person['id']}:{occasion}:{item['calendar']}:{month:02d}-{day:02d}"
+    if item["calendar"] == "gregorian":
+        year = item.get("year")
+        # The year too: a card can have two on one day, each its own.
+        return Yearly(key=key + (f":{year}" if year is not None else ""), occasion=occasion, month=month, day=day,
+                      year=year if year is not None and year >= MIN_YEAR else None, who=who, relation=relation)
+    days = [date.fromisoformat(text) for text in item["occurrences"]]
+    if occasion == BIRTHDAY and birthday is not None:
+        days = [on for on in days if on != on_in(on.year, birthday[1], birthday[2])]
+    return Yearly(key=key + (":leap" if item.get("leap") else ""), occasion=occasion, month=month, day=day,
+                  year=None, who=who, relation=relation, calendar=item["calendar"], occurrences=tuple(days))
 
 
 def facts(pulse_store: store.PulseStore, profile: Optional[str] = None, without: Sequence[str] = ()) -> list[Yearly]:
@@ -268,16 +278,32 @@ def facts(pulse_store: store.PulseStore, profile: Optional[str] = None, without:
 def yearly(pulse_store: store.PulseStore, home: Path) -> list[Yearly]:
     """Every yearly date Pulse knows: the picked people's birthdays, then
     the facts from the profiles Pulse reads (`report_profiles`: this one
-    only, or every profile but the ones left out). A birthday or an
-    anniversary fact on the same day as a picked person's is that person's,
-    so it counts once."""
+    only, or every profile but the ones left out). A birthday fact on the
+    same day as a picked person's is that person's, so it counts once. So is
+    an anniversary fact that names them; one that doesn't may be the user's
+    own, and stays."""
     picked = people(home)
     # A date in another calendar has no Gregorian month and day to match by.
-    known = {(person.occasion, person.month, person.day) for person in picked if not person.calendar}
+    known: dict[tuple[str, int, int], list[Yearly]] = {}
+    for person in picked:
+        if not person.calendar:
+            known.setdefault((person.occasion, person.month, person.day), []).append(person)
     every = pulse_store.get("report_profiles") == "all"
     kept = facts(pulse_store, None if every else "", pulse_store.excluded_profiles() if every else ())
     return picked + [fact for fact in kept
-                     if (fact.occasion, fact.month, fact.day) not in known]
+                     if not any(fact.occasion != ANNIVERSARY or _names(fact.what, person)
+                                for person in known.get((fact.occasion, fact.month, fact.day), ()))]
+
+
+def _names(text: str, person: Yearly) -> bool:
+    """Whether a fact's words name a picked person, by a part of their name
+    or by what they are to the user ("my wife's")."""
+    text = text.casefold()
+    for part in f"{person.who} {person.relation}".casefold().split():
+        # Languages written without spaces have no word ends to look for.
+        if len(part) > 1 and (re.search(rf"\b{re.escape(part)}\b", text) if part.isascii() else part in text):
+            return True
+    return False
 
 
 def deadlines(pulse_store: store.PulseStore) -> list[Deadline]:
