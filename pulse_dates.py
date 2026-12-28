@@ -60,8 +60,8 @@ _DATE = re.compile(r"(?:(\d{4})-|--)?(\d{2})-(\d{2})")
 
 @dataclass(frozen=True)
 class Yearly:
-    """A date that comes back every year: a picked person's birthday, or a
-    fact memory kept."""
+    """A date that comes back every year: a picked person's birthday or
+    another date of theirs, or a fact memory kept."""
     key: str  # "person:<contact id>" or "fact:<item id>"
     occasion: str  # BIRTHDAY, ANNIVERSARY or OTHER
     month: int
@@ -70,11 +70,21 @@ class Yearly:
     who: str = ""  # a picked person's nickname, else their name
     relation: str = ""  # what they are to the user, as the user typed it ("wife")
     item: Optional[dict] = None  # the fact, for a fact's
+    calendar: str = ""  # a contact date's calendar (Apple's id, "chinese", "hebrew"); "" for Gregorian
+    occurrences: tuple[date, ...] = ()  # a contact date's next days, worked out on the phone
+    label: str = ""  # a contact date's own name ("Anniversary")
 
     @property
     def what(self) -> str:
-        """What it is, for code's words: a person's birthday, or a fact's own text."""
-        return f"{self.who}'s birthday" if self.item is None else str(self.item["text"])
+        """What it is, for code's words: a person's birthday or another date
+        of theirs, or a fact's own text."""
+        if self.item is not None:
+            return str(self.item["text"])
+        if self.occasion == BIRTHDAY:
+            return f"{self.who}'s birthday"
+        if self.occasion == ANNIVERSARY:
+            return f"{self.who}'s anniversary"
+        return f"{self.who}'s {self.label or 'date'}"
 
 
 @dataclass(frozen=True)
@@ -160,6 +170,16 @@ def next_on(month: int, day: int, today: date) -> date:
     return this if this >= today else on_in(today.year + 1, month, day)
 
 
+def when_next(found: Yearly, today: date) -> Optional[date]:
+    """When a yearly date next comes round, today included: the day the
+    phone worked out for a contact's other date, when it comes from another
+    calendar (the host converts none itself), else worked out here. None
+    when the days the phone sent have all passed."""
+    if found.occurrences:
+        return next((on for on in found.occurrences if on >= today), None)
+    return next_on(found.month, found.day, today)
+
+
 def stages(occasion: str) -> tuple[str, ...]:
     if occasion == DEADLINE:
         return SOON, LAST
@@ -192,13 +212,53 @@ def people(home: Path) -> list[Yearly]:
         return []
     out = []
     for person in found:
-        parsed = parse(person.get("birthday"))
         who = str(person.get("nickname") or person.get("name") or "").strip()
-        if parsed is None or not who or not person.get("id"):
+        if not who or not person.get("id"):
             continue
-        year, month, day = parsed
-        out.append(Yearly(key=f"person:{person['id']}", occasion=BIRTHDAY, month=month, day=day, year=year, who=who,
-                          relation=str(person.get("relation") or "").strip()))
+        relation = str(person.get("relation") or "").strip()
+        parsed = parse(person.get("birthday"))
+        if parsed is not None:
+            year, month, day = parsed
+            out.append(Yearly(key=f"person:{person['id']}", occasion=BIRTHDAY, month=month, day=day, year=year,
+                              who=who, relation=relation))
+        out.extend(_person_dates(person, who, relation))
+    return out
+
+
+def _person_dates(person: dict, who: str, relation: str) -> list[Yearly]:
+    """A picked person's other dates (an alternate birthday in another
+    calendar, an anniversary), each as the phone sent it: the calendar it's
+    in, its month and day there, and the days it next comes round on, which
+    the phone worked out."""
+    out: list[Yearly] = []
+    keys: set[str] = set()
+    for item in person.get("dates") or []:
+        if not isinstance(item, dict):
+            continue
+        occasion = item.get("kind") if item.get("kind") in (BIRTHDAY, ANNIVERSARY) else OTHER
+        month, day = item.get("month"), item.get("day")
+        calendar = str(item.get("calendar") or "").strip()
+        if isinstance(month, bool) or isinstance(day, bool) or not isinstance(month, int) or not isinstance(day, int):
+            continue
+        if not calendar:
+            continue
+        occurrences = []
+        for text in item.get("occurrences") or []:
+            try:
+                occurrences.append(date.fromisoformat(str(text)))
+            except ValueError:
+                continue
+        if not occurrences:
+            continue
+        year = item.get("year") if isinstance(item.get("year"), int) and not isinstance(item.get("year"), bool) else None
+        label = str(item.get("label") or "").strip()
+        base = f"person:{person['id']}:{occasion}:{calendar}:{month:02d}-{day:02d}" + ("-leap" if item.get("leap") else "")
+        key, n = base, 2
+        while key in keys:
+            key, n = f"{base}:{n}", n + 1
+        keys.add(key)
+        out.append(Yearly(key=key, occasion=occasion, month=month, day=day, year=year, who=who, relation=relation,
+                          calendar=calendar, occurrences=tuple(sorted(set(occurrences))), label=label))
     return out
 
 
@@ -224,7 +284,10 @@ def yearly(pulse_store: store.PulseStore, home: Path) -> list[Yearly]:
     same day as a picked person's birthday is that person's, so it counts
     once."""
     picked = people(home)
-    birthdays = {(person.month, person.day) for person in picked}
+    # Only a Gregorian birthday is on the same day by its month and day: a
+    # birthday in another calendar is checked by the days the phone sent.
+    birthdays = {(person.month, person.day) for person in picked
+                 if person.occasion == BIRTHDAY and not person.occurrences}
     every = pulse_store.get("report_profiles") == "all"
     kept = facts(pulse_store, None if every else "", pulse_store.excluded_profiles() if every else ())
     return picked + [fact for fact in kept
@@ -249,7 +312,12 @@ def coming(dates: Sequence[Yearly | Deadline], today: date, days: int = WINDOW_D
     whose day has passed comes round no more."""
     out = []
     for found in dates:
-        on = found.on if isinstance(found, Deadline) else next_on(found.month, found.day, today)
+        if isinstance(found, Deadline):
+            on = found.on
+        else:
+            on = when_next(found, today)
+            if on is None:
+                continue
         ahead = (on - today).days
         if ahead > days or ahead < 0:
             continue
@@ -325,13 +393,17 @@ def next_due(found: Yearly | Deadline, today: date, decided: Collection[str] = (
             if today <= found.on - timedelta(days=last) and ref(found.key, found.on, name) not in decided:
                 return max(found.on - timedelta(days=first), today), name
         return None
-    on = next_on(found.month, found.day, today)
+    on = when_next(found, today)
+    if on is None:
+        return None
     for name in stages(found.occasion):
         first, last = STAGES[name]
         if today <= on - timedelta(days=last) and ref(found.key, on, name) not in decided:
             return max(on - timedelta(days=first), today), name
     # Every lead time decided, the day's too: next year's first.
-    following = next_on(found.month, found.day, on + timedelta(days=1))
+    following = when_next(found, on + timedelta(days=1))
+    if following is None:
+        return None
     name = stages(found.occasion)[0]
     return following - timedelta(days=STAGES[name][0]), name
 
@@ -339,7 +411,12 @@ def next_due(found: Yearly | Deadline, today: date, decided: Collection[str] = (
 def refs_round(found: Yearly | Deadline, today: date) -> list[str]:
     """The refs of a date's lead times this time round, for ``next_due``'s
     ``decided``."""
-    on = found.on if isinstance(found, Deadline) else next_on(found.month, found.day, today)
+    if isinstance(found, Deadline):
+        on = found.on
+    else:
+        on = when_next(found, today)
+        if on is None:
+            return []
     return [ref(found.key, on, name) for name in stages(found.occasion)]
 
 
