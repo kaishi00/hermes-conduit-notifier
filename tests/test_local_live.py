@@ -766,6 +766,8 @@ class ReadBackUpstream:
         self.close_code = 1000
         self.close_reason = ""
         self.count = 0
+        # What each response's audio is.
+        self.pcm = PCM
 
     def push(self, event):
         self.events.put(json.dumps(event))
@@ -855,7 +857,7 @@ class ReadBackUpstream:
     def _speak(self, rid, text):
         said = self.says or text
         self.push({"type": "response.output_audio_transcript.delta", "response_id": rid, "delta": said})
-        self.push({"type": "response.output_audio.delta", "response_id": rid, "delta": PCM})
+        self.push({"type": "response.output_audio.delta", "response_id": rid, "delta": self.pcm})
         self.push({"type": "response.output_audio_transcript.done", "response_id": rid, "transcript": said})
         self.push({"type": "response.done", "response": {"id": rid, "status": "completed"}})
 
@@ -979,18 +981,18 @@ def test_speaking_over_the_reply_stops_it_and_lets_the_turn_go(client, hermes, s
                                  "text": "Once upon a time, there was a fox. "}))
         _next(ws, "response.created")
         upstream.push({"type": "input_audio_buffer.speech_started", "item_id": "item2"})
-        cancel, seen = _next(ws, "conduit.turn.cancel")
-        assert [frame["type"] for frame in seen] == ["input_audio_buffer.speech_started", "conduit.turn.cancel"]
-        assert cancel["turn_id"] == turn["turn_id"]
         done, seen = _next(ws, "response.done")
-        assert done["response"]["status"] == "cancelled" and seen == [done]
+        assert [frame["type"] for frame in seen] == ["input_audio_buffer.speech_started", "response.done"]
+        assert done["response"]["status"] == "cancelled"
         # The cancelled response's late audio and end stay with the plugin;
-        # the next turn speaks.
+        # the words let the old turn go, and the next one speaks.
         upstream.hold = False
         upstream.push({"type": "conversation.item.input_audio_transcription.completed", "transcript": "Stop"})
+        old = turn
         turn, seen = _next(ws, "conduit.turn")
         assert [frame["type"] for frame in seen] == ["conversation.item.input_audio_transcription.completed",
-                                                     "conduit.turn"]
+                                                     "conduit.turn.cancel", "conduit.turn"]
+        assert seen[1]["turn_id"] == old["turn_id"]
         ws.send_text(json.dumps({"type": "conduit.turn.delta", "turn_id": turn["turn_id"], "text": "Okay."}))
         ws.send_text(json.dumps({"type": "conduit.turn.done", "turn_id": turn["turn_id"]}))
         done, seen = _next(ws, "response.done")
@@ -1106,20 +1108,19 @@ def test_talking_over_a_filler_cancels_it_and_ends_the_reply(client, hermes, ser
         upstream.push({"type": "response.created", "response": {"id": "filler1", "status": "in_progress"}})
         upstream.push({"type": "response.output_audio.delta", "response_id": "filler1", "delta": PCM})
         _next(ws, "response.created")
-        # The user talks over the filler: it stops, and its turn goes.
+        # The user talks over the filler: it stops, and their words let its turn go.
         upstream.push({"type": "input_audio_buffer.speech_started", "item_id": "item2"})
-        cancel, _ = _next(ws, "conduit.turn.cancel")
-        assert cancel["turn_id"] == turn["turn_id"]
-        done, seen = _next(ws, "response.done")
+        done, _ = _next(ws, "response.done")
         assert done["response"]["id"] == "filler1" and done["response"]["status"] == "cancelled"
-        assert seen == [done]
         # The filler's late audio stays with the plugin.
         upstream.push({"type": "response.output_audio.delta", "response_id": "filler1", "delta": PCM})
         upstream.push({"type": "response.done", "response": {"id": "filler1", "status": "cancelled"}})
         upstream.push({"type": "conversation.item.input_audio_transcription.completed", "transcript": "Stop"})
+        old = turn
         turn, seen = _next(ws, "conduit.turn")
         assert [frame["type"] for frame in seen] == [
-            "conversation.item.input_audio_transcription.completed", "conduit.turn"]
+            "conversation.item.input_audio_transcription.completed", "conduit.turn.cancel", "conduit.turn"]
+        assert seen[1]["turn_id"] == old["turn_id"]
         _finish(ws)
     assert {"type": "response.cancel"} in upstream.sent
 
@@ -1367,7 +1368,7 @@ def test_a_cancel_the_server_drops_silently_holds_the_next_reply_only_briefly(cl
         _say(ws, first, "Once upon a time. ", done=False)
         _wait_for(lambda: len(upstream.creates()) == 1)
         upstream.push({"type": "input_audio_buffer.speech_started"})
-        _next(ws, "conduit.turn.cancel")
+        _next(ws, "response.done")
         upstream.unstarted = False
         _heard(upstream, "Stop")
         second, _ = _next(ws, "conduit.turn")
@@ -1458,6 +1459,229 @@ def test_speech_before_the_reply_says_anything_holds_it_until_the_words_are_in(c
         _next(ws, "response.done")
         _finish(ws)
     assert upstream.spoken() == ["Done, two at eight.", "You're welcome."]
+
+
+# A sound over a reply that's being said (notifier issue 2085).
+
+def _sound(upstream, item="noise"):
+    upstream.push({"type": "input_audio_buffer.speech_started", "item_id": item})
+
+
+def _nothing(upstream, item="noise"):
+    upstream.push({"type": "conversation.item.input_audio_transcription.completed", "item_id": item, "transcript": ""})
+
+
+def _story(ws, upstream, *sentences, done=False):
+    """A turn whose first sentence the server is held in the middle of."""
+    _ready(ws, upstream)
+    upstream.hold = True
+    _heard(upstream, "Tell me a story")
+    turn, _ = _next(ws, "conduit.turn")
+    _say(ws, turn, *sentences, done=done)
+    _next(ws, "response.created")
+    return turn
+
+
+def test_a_noise_over_the_reply_has_it_go_on_from_the_sentence_it_cut(client, hermes, server):
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        turn = _story(ws, upstream, "Once upon a time, there was a fox. ")
+        _sound(upstream)
+        done, seen = _next(ws, "response.done")
+        # The call stops playing at once, as when the user talks over it.
+        assert [frame["type"] for frame in seen] == ["input_audio_buffer.speech_started", "response.done"]
+        assert done["response"]["status"] == "cancelled"
+        # Hermes' turn goes on meanwhile.
+        _say(ws, turn, "It lived in a wood by the edge of the sea.")
+        upstream.hold = False
+        _nothing(upstream)
+        done, seen = _next(ws, "response.done")
+        _finish(ws)
+    kinds = [frame["type"] for frame in seen]
+    assert "conduit.turn.cancel" not in kinds and kinds.count("response.created") == 1
+    assert done["response"]["status"] == "completed"
+    assert upstream.spoken() == ["Once upon a time, there was a fox.", "Once upon a time, there was a fox.",
+                                 "It lived in a wood by the edge of the sea."]
+
+
+def test_a_noise_while_a_finished_reply_still_plays_has_its_unheard_sentences_said_again(client, hermes, server):
+    server.upstream = upstream = ReadBackUpstream()
+    # Ten seconds a sentence, sent at once: the first is still playing.
+    upstream.pcm = base64.b64encode(b"\x00" * 480_000).decode()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _ready(ws, upstream)
+        _heard(upstream, "Tell me a story")
+        turn, _ = _next(ws, "conduit.turn")
+        _say(ws, turn, "Once upon a time, there was a fox. ", "It lived in a wood by the edge of the sea.")
+        done, _ = _next(ws, "response.done")
+        assert done["response"]["status"] == "completed"
+        _sound(upstream)
+        _nothing(upstream)
+        done, seen = _next(ws, "response.done")
+        assert done["response"]["status"] == "completed"
+        # A reply the user has stopped doesn't come back.
+        ws.send_text(json.dumps({"type": "response.cancel"}))
+        deadline = time.monotonic() + 10
+        while {"type": "response.cancel"} not in upstream.sent and time.monotonic() < deadline:
+            time.sleep(0.01)
+        _sound(upstream)
+        _nothing(upstream)
+        time.sleep(0.2)
+        _finish(ws)
+    said = ["Once upon a time, there was a fox.", "It lived in a wood by the edge of the sea."]
+    assert upstream.spoken() == said + said
+
+
+def test_what_the_user_heard_isnt_said_again():
+    now = [100.0]
+    playback = api.local_live_read_back._ReadBackPlayback(lambda: now[0])
+    second = json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(b"\x00" * 48_000).decode()})
+    for sentence in ("One.", "Two.", "Three."):
+        playback.begin(sentence)
+        playback.sent(second, sentence=True)
+    now[0] += 1.5
+    assert playback.unheard() == ["Two.", "Three."]
+    now[0] += 5
+    assert playback.unheard() == []
+    # One the server is still saying counts, however little of it came.
+    assert playback.unheard(speaking=True) == ["Three."]
+
+
+def test_a_noise_after_the_reply_has_played_says_nothing_again(client, hermes, server, monkeypatch):
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_PLAYBACK_LAG_S", 0.0)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _ready(ws, upstream)
+        _heard(upstream, "Thanks")
+        turn, _ = _next(ws, "conduit.turn")
+        _say(ws, turn, "You're welcome.")
+        _next(ws, "response.done")
+        time.sleep(0.1)
+        _sound(upstream)
+        _nothing(upstream)
+        time.sleep(0.2)
+        _finish(ws)
+    assert upstream.spoken() == ["You're welcome."]
+
+
+def test_a_server_that_says_nothing_of_a_noise_still_gets_the_reply_back(client, hermes, server, monkeypatch):
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_QUIET_S", 0.1)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _story(ws, upstream, "Once upon a time, there was a fox.", done=True)
+        _sound(upstream)
+        _next(ws, "response.done")
+        upstream.hold = False
+        upstream.push({"type": "input_audio_buffer.speech_stopped", "item_id": "noise"})
+        done, _ = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "completed"
+    assert upstream.spoken() == ["Once upon a time, there was a fox."] * 2
+
+
+def _microphone(ws, level):
+    audio = base64.b64encode(int(level).to_bytes(2, "little", signed=True) * 480).decode()
+    ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": audio}))
+
+
+@pytest.mark.parametrize("room", [0, 400])
+def test_a_noise_the_server_never_ends_gives_the_reply_back_once_the_room_is_quiet(client, hermes, server, monkeypatch, room):
+    # Hugging Face speech-to-speech with faster-whisper: a noise's
+    # speech_started, then nothing. The noise is over before the server says
+    # it started, and the room has a hum of its own.
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_QUIET_S", 0.3)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _story(ws, upstream, "Once upon a time, there was a fox.", done=True)
+        _microphone(ws, 9000)
+        _microphone(ws, room)
+        time.sleep(0.05)
+        _sound(upstream)
+        _next(ws, "response.done")
+        upstream.hold = False
+        for _ in range(5):
+            _microphone(ws, room)
+            time.sleep(0.05)
+        done, seen = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "completed"
+    assert "conduit.turn.cancel" not in [frame["type"] for frame in seen]
+    assert upstream.spoken() == ["Once upon a time, there was a fox."] * 2
+
+
+def test_a_reply_isnt_said_over_a_user_who_keeps_talking(client, hermes, server, monkeypatch):
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_QUIET_S", 0.2)
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_HOLD_S", 0.6)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        turn = _story(ws, upstream, "Once upon a time, there was a fox. ")
+        _sound(upstream)
+        _next(ws, "response.done")
+        upstream.hold = False
+        # Speech, with the short pauses speech has.
+        for level in (9000, 0, 6000, 7000, 0, 8000) * 3:
+            _microphone(ws, level)
+            time.sleep(0.05)
+        cancel, _ = _next(ws, "conduit.turn.cancel")
+        assert cancel["turn_id"] == turn["turn_id"]
+        _finish(ws)
+    assert upstream.spoken() == ["Once upon a time, there was a fox."]
+
+
+def test_a_noises_empty_words_dont_bring_the_reply_back_over_new_speech(client, hermes, server):
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _story(ws, upstream, "Once upon a time, there was a fox. ")
+        _sound(upstream)
+        _next(ws, "response.done")
+        upstream.hold = False
+        _sound(upstream, "speech")
+        _nothing(upstream)
+        # Nor once that speech has ended and its words are on their way.
+        upstream.push({"type": "input_audio_buffer.speech_stopped", "item_id": "speech"})
+        _nothing(upstream)
+        time.sleep(0.2)
+        assert len(upstream.creates()) == 1
+        upstream.push({"type": "conversation.item.input_audio_transcription.completed", "item_id": "speech",
+                       "transcript": "Stop"})
+        _next(ws, "conduit.turn")
+        _finish(ws)
+    assert upstream.spoken() == ["Once upon a time, there was a fox."]
+
+
+def test_a_server_that_never_ends_a_cancelled_sentence_doesnt_keep_the_reply_waiting(client, hermes, server, monkeypatch):
+    monkeypatch.setattr(api.local_live_read_back, "LOCAL_LIVE_READ_BACK_QUIET_S", 0.3)
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _story(ws, upstream, "Once upon a time, there was a fox.", done=True)
+        upstream.defer_cancel = True
+        _sound(upstream)
+        _next(ws, "response.done")
+        upstream.hold = False
+        started = time.monotonic()
+        _nothing(upstream)
+        done, _ = _next(ws, "response.done")
+        assert time.monotonic() - started < 5
+        _finish(ws)
+    assert done["response"]["status"] == "completed"
+    assert upstream.spoken() == ["Once upon a time, there was a fox."] * 2
+
+
+def test_noise_after_noise_doesnt_keep_a_reply_on_one_sentence(client, hermes, server):
+    server.upstream = upstream = ReadBackUpstream()
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        _story(ws, upstream, "Once upon a time, there was a fox. ", "It lived in a wood by the edge of the sea.", done=True)
+        for again in range(3):
+            _sound(upstream)
+            _next(ws, "response.done")
+            if again == 2:
+                upstream.hold = False
+            _nothing(upstream)
+            _next(ws, "response.created")
+        done, _ = _next(ws, "response.done")
+        _finish(ws)
+    assert done["response"]["status"] == "completed"
+    assert upstream.spoken() == ["Once upon a time, there was a fox."] * 3 + ["It lived in a wood by the edge of the sea."]
 
 
 # --- Agent mode: a fast front model ------------------------------------------------
@@ -2020,7 +2244,7 @@ def test_on_a_read_back_server_new_words_let_the_fast_model_go_with_its_fallback
 
 
 def test_on_a_read_back_server_talking_over_the_fallback_lets_its_hermes_turn_go(client, hermes, server, front):
-    front.answers = [503]
+    front.answers = [503, [{"content": "Okay."}]]
     server.upstream = upstream = ReadBackUpstream()
     with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
         _agent_on_read_back(ws, upstream)
@@ -2030,12 +2254,16 @@ def test_on_a_read_back_server_talking_over_the_fallback_lets_its_hermes_turn_go
         _say(ws, turn, "Once upon a time, there was a fox. ", done=False)
         _next(ws, "response.created")
         upstream.push({"type": "input_audio_buffer.speech_started", "item_id": "item2"})
-        cancel, _ = _next(ws, "conduit.turn.cancel")
-        assert cancel["turn_id"] == turn["turn_id"]
         done, _ = _next(ws, "response.done")
         assert done["response"]["status"] == "cancelled"
+        upstream.hold = False
+        _heard(upstream, "Stop")
+        cancel, _ = _next(ws, "conduit.turn.cancel")
+        assert cancel["turn_id"] == turn["turn_id"]
+        # The words get their own answer.
+        _next(ws, "response.done")
         _finish(ws)
-    assert upstream.spoken() == [api.local_live_agent.LOCAL_LIVE_FRONT_UNREACHABLE_REPLY]
+    assert upstream.spoken() == [api.local_live_agent.LOCAL_LIVE_FRONT_UNREACHABLE_REPLY, "Okay."]
 
 
 def test_on_a_read_back_server_words_over_an_open_phone_turn_let_it_go(client, hermes, server, front):

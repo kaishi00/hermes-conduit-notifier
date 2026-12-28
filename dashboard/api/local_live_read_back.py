@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import array
 import asyncio
+import base64
+import binascii
 import difflib
 import json
 import re
@@ -12,7 +15,7 @@ from collections import deque
 import contextlib
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from . import core, local_live, local_live_agent, watch_local_live
+from . import core, grok_live, local_live, local_live_agent, watch_local_live
 
 logger = core.logger
 
@@ -30,7 +33,9 @@ logger = core.logger
 #     -> the call's turn (call.start_turn), as the model address starts one
 #   the turn's reply, as it streams, in sentences
 #     -> one read-back response.create per sentence (inline input)
-#   server: input_audio_buffer.speech_started -> the reply stops (barge-in)
+#   server: input_audio_buffer.speech_started -> the reply stops playing
+#     (barge-in), and waits: words end it, a sound that wasn't words has it go
+#     on from the sentence the user was hearing (notifier issue 2085)
 #
 # A server that starts a response of its own while a turn is open (a ConvFill
 # filler it speaks before the reply lands) is passed through: its response
@@ -79,6 +84,26 @@ LOCAL_LIVE_READ_BACK_CANCEL_TIMEOUT_S = 2.0
 # Speech heard before the reply says anything holds its first sentence until
 # the words are transcribed, at most this long.
 LOCAL_LIVE_READ_BACK_HOLD_S = 10.0
+# A reply cut by a sound goes on this long after the sound ended when the
+# server never says what it heard. The sound's end is the server's
+# speech_stopped or, sooner, the call's microphone going quiet: Hugging Face
+# speech-to-speech with faster-whisper sends nothing at all after a noise's
+# speech_started. Words that come later still stop it.
+LOCAL_LIVE_READ_BACK_QUIET_S = 5.0
+# A user is still talking while the microphone was last loud this recently.
+LOCAL_LIVE_READ_BACK_PAUSE_S = 1.0
+# The microphone is loud at this share of the sound's own peak, and never
+# below the floor (mean PCM16 level). The peak counts from this long before
+# the server announced the sound, which may be over by then.
+LOCAL_LIVE_READ_BACK_LOUD_SHARE = 0.15
+LOCAL_LIVE_READ_BACK_LOUD_FLOOR = 150.0
+LOCAL_LIVE_READ_BACK_LEVEL_WINDOW_S = 2.0
+# How far the call's playback runs behind the audio sent to it: a sentence
+# that ended this recently may not have been heard whole.
+LOCAL_LIVE_READ_BACK_PLAYBACK_LAG_S = 0.3
+# A sentence that sounds keep cutting is said again this many times, then
+# skipped, so a noisy room can't keep a reply on one sentence for good.
+LOCAL_LIVE_READ_BACK_MAX_REPEATS = 2
 # A sentence whose spoken transcript matches it this little was answered by a
 # server with a model of its own; sentences shorter than this many words (or
 # with digits, which a server may say in words) don't count, and it takes
@@ -250,6 +275,83 @@ def _local_live_read_back_response(status: Optional[str], response_id: str) -> s
     return json.dumps({"type": "response.done" if status else "response.created", "response": response})
 
 
+class _ReadBackPlayback:
+    """When each sentence sent to the call plays there, estimated from its
+    audio's length: a server sends a reply faster than it plays, so what the
+    server has finished, the user may not have heard."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self.clock = clock
+        # Reads the audio's format and length, and keeps when it all has played.
+        self.audio = grok_live.RealtimeIdleWatch(0.0, clock)
+        # Sentences with audio sent, oldest first: [text, when it has played].
+        self.sentences: List[List[Any]] = []
+
+    def begin(self, sentence: str) -> None:
+        self.sentences = [entry for entry in self.sentences if self._unheard(entry)]
+        self.sentences.append([sentence, None])
+
+    def sent(self, text: str, sentence: bool) -> None:
+        """An audio frame passed on to the call, ``sentence``'s or a filler's."""
+        self.audio.from_server(text)
+        if sentence and self.sentences:
+            self.sentences[-1][1] = self.audio.playing_until
+
+    def _unheard(self, entry: List[Any]) -> bool:
+        return entry[1] is not None and entry[1] + LOCAL_LIVE_READ_BACK_PLAYBACK_LAG_S > self.clock()
+
+    def unheard(self, speaking: bool = False) -> List[str]:
+        """The sentences not yet heard whole, the one playing first;
+        ``speaking`` when the server is still saying the last one."""
+        last = len(self.sentences) - 1
+        return [entry[0] for index, entry in enumerate(self.sentences)
+                if self._unheard(entry) or (speaking and index == last)]
+
+    def stop(self) -> None:
+        """The call stopped playing."""
+        self.sentences = []
+        self.audio.playing_until = 0.0
+
+
+class _ReadBackMicrophone:
+    """When the call's microphone last heard the sound the server announced,
+    from the level of the PCM16 audio on its way there."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self.clock = clock
+        # The latest frames: (when, level).
+        self.levels: deque = deque()
+        self.peak = 0.0
+        # When the sound was announced, and when it was last loud.
+        self.since = self.loud_at = 0.0
+
+    def frame(self, audio: Any) -> None:
+        """One input_audio_buffer.append's base64 audio."""
+        try:
+            data = base64.b64decode(audio)
+        except (TypeError, ValueError, binascii.Error):
+            return
+        samples = array.array("h", data[:len(data) // 2 * 2])[::8]
+        if not samples:
+            return
+        level = sum(map(abs, samples)) / len(samples)
+        now = self.clock()
+        self.levels.append((now, level))
+        while now - self.levels[0][0] > LOCAL_LIVE_READ_BACK_LEVEL_WINDOW_S:
+            self.levels.popleft()
+        self.peak = max(self.peak, level)
+        if level >= max(LOCAL_LIVE_READ_BACK_LOUD_FLOOR, self.peak * LOCAL_LIVE_READ_BACK_LOUD_SHARE):
+            self.loud_at = now
+
+    def sound(self) -> None:
+        """The server heard a sound start."""
+        self.since = self.loud_at = self.clock()
+        self.peak = max((level for _, level in self.levels), default=0.0)
+
+    def quiet_for(self) -> float:
+        return self.clock() - self.loud_at
+
+
 class _ReadBackFrontTurn:
     """A turn the call's fast model answers (agent mode), shaped like the
     phone's turn: its reply arrives on ``frames`` as ("delta", text) and ends
@@ -405,6 +507,16 @@ class _LocalLiveReadBack:
         # for their words (or for nothing to come of them).
         self.held = False
         self.hold_timer: Optional[asyncio.TimerHandle] = None
+        # The user's speech is still going, and the item it is.
+        self.hearing = False
+        self.hearing_item: Optional[str] = None
+        # A sound cut the reply while it was being said: it's over for the
+        # call, and its turn and unheard sentences wait to go on.
+        self.parked = False
+        self.playback = _ReadBackPlayback(clock)
+        self.microphone = _ReadBackMicrophone(clock)
+        # The sentence sounds keep cutting, and how often in a row.
+        self.repeats: Tuple[str, int] = ("", 0)
         # The call ended here (the server isn't reading back): nothing more
         # of the server's goes on.
         self.ended = False
@@ -446,6 +558,10 @@ class _LocalLiveReadBack:
 
     async def from_client(self, text: str) -> bool:
         """True for a frame that stays here (a turn this runs instead)."""
+        if self.on and not self.closed and '"input_audio_buffer.append"' in text:
+            with contextlib.suppress(ValueError, RecursionError, AttributeError):
+                self.microphone.frame(json.loads(text).get("audio"))
+            return False
         if self.closed or not any(kind in text for kind in _LOCAL_LIVE_READ_BACK_CLIENT_KINDS):
             return False
         try:
@@ -499,12 +615,17 @@ class _LocalLiveReadBack:
         if any(kind in text for kind in _LOCAL_LIVE_READ_BACK_AUDIO):
             if not self.on:
                 return text
-            if self.muting or (self.speaking is None and not self.filler_plays):
+            if self.muting:
+                # A cancelled response still being sent isn't over.
+                self.heard_at = self.clock()
+                return None
+            if self.speaking is None and not self.filler_plays:
                 return None
             self.heard_at = self.clock()
             if self.speaking is None:
                 # Filler audio is reply speech: talking over it stops the turn.
                 self.reply_said = True
+            self.playback.sent(text, sentence=self.speaking is not None)
             return text
         if not self.on and self.update is None:
             if '"response.done"' in text:
@@ -524,6 +645,8 @@ class _LocalLiveReadBack:
                 return None
             if kind in ("session.updated", "error"):
                 self.update = None
+        if kind == "session.updated":
+            self.playback.audio.from_server(text)
         if not self.on:
             return text
         if kind == "conversation.item.input_audio_transcription.completed":
@@ -531,27 +654,35 @@ class _LocalLiveReadBack:
             # The call shows the words before Hermes' turn for them starts.
             await self._tell(text)
             if words:
+                self.hearing = False
                 await self._start(words[:local_live.LOCAL_LIVE_MAX_TURN_CHARS])
-            elif self.held:
-                # Nothing came of the sound: the reply goes on.
-                self._release()
-                await self._pump()
+            else:
+                await self._heard_nothing(event)
             return None
         if kind == "conversation.item.input_audio_transcription.failed" and self.held:
             await self._tell(text)
-            self._release()
-            await self._pump()
+            await self._heard_nothing(event)
             return None
+        if kind == "input_audio_buffer.speech_stopped":
+            self.hearing = False
+            if self.parked:
+                self._hold(LOCAL_LIVE_READ_BACK_QUIET_S)
+            return text
         if kind == "input_audio_buffer.speech_started":
             await self._tell(text)
-            # The user talks over the reply: it stops, and its turn goes. While
-            # nothing of it has been said yet (Hermes still at work), only
-            # words make a new turn: a cough doesn't cost the reply.
-            if self.interrupts and self.reply_open:
-                if ((self.speaking is not None and not self.muting) or self.reply_said
-                        or self.server_response is not None):
-                    await self._stop(cancel_turn=True)
-                else:
+            # The call stops playing at once. Only words end the reply: until
+            # the sound is transcribed its turn goes on, unsaid, and a cough
+            # doesn't cost it, whether or not some of it was said already.
+            self.hearing = True
+            self.microphone.sound()
+            self.hearing_item = str(event.get("item_id") or "") or None
+            if self.interrupts:
+                if self.parked:
+                    self._hold()
+                elif self.playback.unheard() or (self.reply_open and (
+                        self.speaking is not None or self.reply_said or self.server_response is not None)):
+                    await self._park()
+                elif self.reply_open:
                     self._hold()
             return None
         if kind == "response.created":
@@ -814,19 +945,14 @@ class _LocalLiveReadBack:
         # A start still waiting on the call is overtaken.
         self.generation += 1
         self._release()
+        self.parked = False
+        self.repeats = ("", 0)
+        self.playback.stop()
         if self.follower is not None:
             self.follower.cancel()
             self.follower = None
         self.sentences.clear()
-        # A response already being cancelled was told before.
-        cancelled = self.muting
-        if (self.speaking is not None or self.server_response is not None) and not self.muting:
-            cancelled = True
-            self.muting = True
-            # A server may drop a response it hadn't started without a word.
-            self._arm_watchdog(LOCAL_LIVE_READ_BACK_CANCEL_TIMEOUT_S if not self.started
-                               else LOCAL_LIVE_READ_BACK_RESPONSE_TIMEOUT_S)
-            await self._send_server(json.dumps({"type": "response.cancel"}))
+        cancelled = await self._cancel_response()
         turn, self.turn = self.turn, None
         self.turn_over = True
         # A fast model's turn always stops here: the phone's start_turn lets
@@ -840,6 +966,22 @@ class _LocalLiveReadBack:
             kept = turn
         await self._end_reply("cancelled")
         return cancelled, kept
+
+    async def _cancel_response(self) -> bool:
+        """Cancels the server's response in progress; whether it was sent a
+        cancel for one, now or before."""
+        # A response already being cancelled was told before.
+        if self.muting or (self.speaking is None and self.server_response is None):
+            return self.muting
+        self.muting = True
+        # A server may drop a response it hadn't started without a word. One
+        # it had started ends in response.done, and a server that goes quiet
+        # instead mustn't keep the reply waiting any longer than a noise does.
+        self.heard_at = self.clock()
+        self._arm_watchdog(LOCAL_LIVE_READ_BACK_CANCEL_TIMEOUT_S if not self.started
+                           else LOCAL_LIVE_READ_BACK_QUIET_S)
+        await self._send_server(json.dumps({"type": "response.cancel"}))
+        return True
 
     async def _follow(self, turn: Any) -> None:
         """The turn's reply, sentence by sentence, as it streams."""
@@ -904,6 +1046,7 @@ class _LocalLiveReadBack:
             self.reply_said = True
             self.spaced = self.reply_sentences > 1 or self.filler_said
             self.heard_at = self.clock()
+            self.playback.begin(sentence)
             self._arm_watchdog(LOCAL_LIVE_READ_BACK_RESPONSE_TIMEOUT_S)
             item = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": sentence}]}
             create: Dict[str, Any] = {"type": "response.create", "response": {"conversation": "none", "input": [item]}}
@@ -943,18 +1086,78 @@ class _LocalLiveReadBack:
             except Exception:  # noqa: BLE001 — the relay sees the closed socket itself
                 return
 
-    def _hold(self) -> None:
-        """Holds the reply's first sentence while the user may be speaking."""
+    def _hold(self, seconds: Optional[float] = None) -> None:
+        """Holds what the reply says next while the user may be speaking."""
         self._release()
         self.held = True
 
         def expire() -> None:
             self.hold_timer = None
             if self.held and not self.closed:
-                self.held = False
-                local_live._local_live_spawn(self._pump())
+                local_live._local_live_spawn(self._hold_over())
 
-        self.hold_timer = asyncio.get_running_loop().call_later(LOCAL_LIVE_READ_BACK_HOLD_S, expire)
+        self.hold_timer = asyncio.get_running_loop().call_later(
+            min(LOCAL_LIVE_READ_BACK_QUIET_S, LOCAL_LIVE_READ_BACK_HOLD_S) if seconds is None else seconds, expire)
+
+    async def _hold_over(self) -> None:
+        if self.closed or not self.held or self.hold_timer is not None:
+            # Words, or another sound, came first.
+            return
+        quiet = self.microphone.quiet_for()
+        if self.hearing and quiet < LOCAL_LIVE_READ_BACK_QUIET_S:
+            # The server hasn't said the sound is over, nor has the room.
+            left = self.microphone.since + LOCAL_LIVE_READ_BACK_HOLD_S - self.clock()
+            if left > 0:
+                self._hold(max(0.05, min(left, LOCAL_LIVE_READ_BACK_QUIET_S - quiet)))
+                return
+            if self.parked:
+                if quiet < LOCAL_LIVE_READ_BACK_PAUSE_S:
+                    # Still speaking all this while: talked over, not a
+                    # passing sound.
+                    await self._stop(cancel_turn=True)
+                else:
+                    self._hold(LOCAL_LIVE_READ_BACK_QUIET_S - quiet)
+                return
+        self.hearing = False
+        await self._go_on()
+
+    async def _park(self) -> None:
+        """A sound over the reply: the call hears it end, while its turn runs
+        on and what the user hasn't heard of it waits, first in line."""
+        generation = self.generation
+        self._hold()
+        self.parked = True
+        unheard = self.playback.unheard(speaking=self.speaking is not None and not self.muting)
+        self.playback.stop()
+        if unheard:
+            cut = unheard[0]
+            times = self.repeats[1] + 1 if self.repeats[0] == cut else 1
+            self.repeats = (cut, times)
+            if times > LOCAL_LIVE_READ_BACK_MAX_REPEATS:
+                unheard.pop(0)
+                self.repeats = ("", 0)
+        self.sentences.extendleft(reversed(unheard))
+        await self._cancel_response()
+        if generation == self.generation and not self.closed:
+            await self._end_reply("cancelled")
+
+    async def _heard_nothing(self, event: Dict[str, Any]) -> None:
+        """A sound came to no words: the reply goes on, unless another sound
+        has started since, whose own words are still to come."""
+        item = str(event.get("item_id") or "")
+        if item and self.hearing_item and item != self.hearing_item:
+            return
+        self.hearing = False
+        if self.held:
+            await self._go_on()
+
+    async def _go_on(self) -> None:
+        """The held reply is said, a parked one as a new response."""
+        self._release()
+        if self.parked:
+            self.parked = False
+            self.reply_open = bool(self.sentences) or not self.turn_over
+        await self._pump()
 
     def _release(self) -> None:
         self.held = False
@@ -999,7 +1202,7 @@ class _LocalLiveReadBack:
             if self.closed:
                 return
             quiet = self.clock() - self.heard_at
-            if self.started and not self.muting and not self.blocked and quiet < timeout:
+            if self.started and not self.blocked and quiet < timeout:
                 self.watchdog = asyncio.get_running_loop().call_later(timeout - quiet, expire)
                 return
             logger.info("Local Live: the speech server went quiet on a read-back response; going on")
