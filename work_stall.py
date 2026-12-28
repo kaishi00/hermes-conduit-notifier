@@ -182,25 +182,31 @@ def silence(home,store,ask,now):
     bot=(ask.executor or {}).get('bot');said=heard(store,ask);who=t._ask_bot(ask)
     if work_links.parse_far(bot):
         return said,VAGUE_S,False,"nothing has been heard of it since (its work is on the user's other Hermes, so it can't be seen from here)"
-    there=t._home_of(home,bot);theirs=work_store.Store(there) if there is not None else None
-    row=theirs.by_ask(ask.ask_id,'ask_in') if theirs else None
-    if row is None:return said,QUIET_S,False,f"{who} has no record of it now, so no answer will come by itself"
-    if row.closed_at or row.status not in work_store.ACTIVE:
-        if now-max(row.updated_at,row.closed_at or 0)<AGAIN_S:return AGAIN_S  # on its way
-        settle(home,store,ask,row);return None
-    told=bool(theirs.get_meta(TOLD+row.ref));chat=t._bot_chat_of(there)
-    unread=[r['created_at'] for r in theirs.outbox_pending() if r['kind']=='line_ask' and r['ref']==row.ref]
-    if unread:return max(said,min(unread)),VAGUE_S,told,f"{who}'s Bot Chat hasn't read it yet"
-    if chat and t._coordinator_busy(there,chat):return IDLE_S
-    w=lane(theirs,row)
-    if w and moved_on(theirs,w,row):  # what it does now, or did last, says nothing about this one
-        return max(said,json.loads(theirs.get_meta(GIVEN+row.ref))['at']),VAGUE_S,told,f"its {w.ref}, which was given it, has gone on to other work"
-    since=idle_since(theirs,row)
-    if since is None:
-        if w is not None:return QUIET_S
-        return max(said,row.updated_at),VAGUE_S,told,f"{who} hasn't said which of its work, if any, is on it"
-    if on_job(theirs,w) and now-since<JOB_S:return QUIET_S
-    return max(since,said),QUIET_S,told,f"nothing is working on it there now (it's {row.ref} there)"
+    told=False
+    try:
+        there=t._home_of(home,bot);theirs=work_store.Store(there) if there is not None else None
+        row=theirs.by_ask(ask.ask_id,'ask_in') if theirs else None
+        if row is None:return said,QUIET_S,False,f"{who} has no record of it now, so no answer will come by itself"
+        over=bool(row.closed_at) or row.status not in work_store.ACTIVE
+        if over and now-max(row.updated_at,row.closed_at or 0)<AGAIN_S:return AGAIN_S  # on its way
+        if not over:
+            told=bool(theirs.get_meta(TOLD+row.ref));chat=t._bot_chat_of(there)
+            unread=[r['created_at'] for r in theirs.outbox_pending() if r['kind']=='line_ask' and r['ref']==row.ref]
+            if unread:return max(said,min(unread)),VAGUE_S,told,f"{who}'s Bot Chat hasn't read it yet"
+            if chat and t._coordinator_busy(there,chat):return IDLE_S
+            w=lane(theirs,row)
+            if w and moved_on(theirs,w,row):  # what it does now, or did last, says nothing about this one
+                return max(said,json.loads(theirs.get_meta(GIVEN+row.ref))['at']),VAGUE_S,told,f"its {w.ref}, which was given it, has gone on to other work"
+            since=idle_since(theirs,row)
+            if since is None:
+                if w is not None:return QUIET_S
+                return max(said,row.updated_at),VAGUE_S,told,f"{who} hasn't said which of its work, if any, is on it"
+            if on_job(theirs,w) and now-since<JOB_S:return QUIET_S
+            return max(since,said),QUIET_S,told,f"nothing is working on it there now (it's {row.ref} there)"
+    except Exception:  # its side can't be read just now: what this one was told of it still counts
+        log.warning("conduit_push: couldn't see where a sent request stands",exc_info=True)
+        return said,VAGUE_S,told,f"{who}'s work can't be read from here now"
+    settle(home,store,ask,row);return None
 
 
 def chase(home,store,chat,now):
@@ -210,13 +216,15 @@ def chase(home,store,chat,now):
     waits=[];stuck=[]
     for ask in sent_out(store):
         try:found=silence(home,store,ask,now)
-        except Exception:  # the other bot's work can't be read just now
-            log.debug("conduit_push: couldn't see where a sent request stands",exc_info=True);found=QUIET_S
+        except Exception:  # its answer couldn't be brought over: tried again, never taken for silence
+            log.warning("conduit_push: couldn't settle a sent request",exc_info=True);found=QUIET_S
         if found is None:continue
         if not isinstance(found,tuple) or on_hold(store,ask):
             waits.append(QUIET_S if isinstance(found,tuple) else found);continue
         since,limit,told,known=found;who=t._ask_bot(ask)
-        kept=store.get_meta(QUIET+ask.ref) or '';woke,times=json.loads(kept or '[0,0]')
+        kept=store.get_meta(QUIET+ask.ref) or ''
+        try:woke,times=json.loads(kept);woke,times=float(woke),int(times)
+        except (ValueError,TypeError):woke,times=0,0  # none yet, or one that can't be read, which the next wake replaces
         fresh=since>woke
         if not fresh and (told or store.get_meta(TOLD+ask.ref)):
             waits.append(QUIET_S);continue  # it may move again
