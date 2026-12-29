@@ -1,0 +1,164 @@
+"""A step the Bot Chat takes once a workstream is finished (work_start's and work_send's ``then``).
+
+A result is only stored in the Bot Chat, on purpose: no turn retells it. Nothing else started one either, so work that was
+to go on after a review sat there until something unrelated woke the bot (notifier issue 2139)."""
+import time
+
+import pytest
+from test_assignment_runtime import admit,end,launch,runtime  # noqa: F401 (fixtures)
+from test_work import BOT_CHAT,WORKER,bots,call,hermes,home,on,plugin,start,submitted_to,work  # noqa: F401 (fixtures)
+
+rt=work.work_runtime
+STEP='Send W2 the fixes the review asks for.'
+
+
+@pytest.fixture
+def wakes(runtime,monkeypatch):
+    out=[]
+    monkeypatch.setattr(work.work_broker.Broker,'wake',lambda _,sid,text:out.append((sid,text)) or 'queued')
+    return out
+
+
+def review(hermes,**args):
+    result=start('Review','Review the change.',**args)
+    assert result['ok'],result
+    work.turn_started(WORKER)
+    hermes.calls.clear()
+    return result
+
+
+def follow_up(on,**args):
+    """A send its worker has read, and the turn it starts."""
+    sent=call('work_send',{'ref':'W1',**args})
+    assert sent['ok'],sent
+    with on._db() as con:con.execute("UPDATE outbox SET delivered_at=? WHERE ref='W1' AND kind='send'",(time.time(),))
+    work.turn_started(WORKER)
+    return sent
+
+
+def test_a_finished_review_wakes_the_bot_chat_for_the_step_it_planned(runtime,on,hermes,wakes):
+    started=review(hermes,then=STEP)
+    assert STEP in started['note']
+    end(runtime,'Two fixes needed.','completed')
+    note,=runtime.messages[BOT_CHAT]
+    assert 'Two fixes needed.' in note['content']  # stored whole, once, as before
+    (chat,text),=wakes
+    assert chat==BOT_CHAT and STEP in text and 'W1' in text and 'Facts only' not in text
+    assert on.get('W1').closed_at and not on.outbox_pending() and not rt.planned(on,'W1')
+
+
+def test_a_result_nothing_follows_still_starts_no_turn(runtime,on,hermes,wakes):
+    started=review(hermes)
+    assert 'without starting a turn' in started['note'] and 'comes back to you' not in started['note']
+    end(runtime,'All good.','completed')
+    assert len(runtime.messages[BOT_CHAT])==1 and not wakes
+
+
+def test_the_step_waits_for_the_work_and_is_taken_once(runtime,on,hermes,wakes):
+    review(hermes,then=STEP)
+    job=launch(runtime,'proc_992dba986f95',61)
+    end(runtime)
+    assert not wakes and rt.planned(on,'W1')==STEP
+    admit(runtime,job)
+    work.turn_started(WORKER)
+    end(runtime,'Reviewed.','completed')
+    assert len(wakes)==1
+    follow_up(on,text='One more look.')
+    end(runtime,'Looked again.','completed')
+    assert len(runtime.messages[BOT_CHAT])==2 and len(wakes)==1
+
+
+def test_work_that_needs_judgment_keeps_the_step(runtime,on,hermes,wakes):
+    review(hermes,then=STEP)
+    end(runtime,'The build is broken.','blocked')
+    (_,text),=wakes
+    assert STEP not in text and rt.planned(on,'W1')==STEP
+
+
+def test_a_follow_up_can_carry_a_step(runtime,on,hermes,wakes):
+    review(hermes)
+    end(runtime,'Two fixes needed.','completed')
+    sent=follow_up(on,text='Review the fixes too.',then=STEP)
+    assert STEP in sent['note']
+    end(runtime,'Clean.','completed')
+    assert [STEP in text for _,text in wakes]==[True]
+
+
+def test_a_step_is_set_or_taken_back_without_sending_anything(runtime,on,hermes,wakes):
+    review(hermes)
+    assert call('work_send',{'ref':'W1','then':STEP})['ok']
+    assert rt.planned(on,'W1')==STEP and not submitted_to(hermes,WORKER)
+    assert call('work_send',{'ref':'W1','then':''})['ok'] and not rt.planned(on,'W1')
+    assert call('work_send',{'ref':'W1','then':'Publish it.'})['ok']
+    end(runtime,'Done.','completed')
+    assert len(wakes)==1 and 'Publish it.' in wakes[0][1]
+    late=call('work_send',{'ref':'W1','then':STEP})
+    assert not late['ok'] and late['error']=='not_running' and not rt.planned(on,'W1')
+    assert call('work_send',{'ref':'W1'})['error']=='missing'
+
+
+def test_a_refused_send_leaves_the_step_as_it_was(runtime,on,hermes,wakes,monkeypatch):
+    review(hermes,then=STEP)
+    def refuse(*a,**k):raise work.work_broker.BrokerError('no')
+    monkeypatch.setattr(work.work_broker.Broker,'send',refuse)
+    assert not call('work_send',{'ref':'W1','text':'More.','then':'Something else.'})['ok']
+    assert rt.planned(on,'W1')==STEP
+
+
+def test_stopped_work_leaves_its_step_behind(runtime,on,hermes,wakes):
+    review(hermes,then=STEP)
+    assert call('work_stop',{'ref':'W1'})['ok']
+    assert call('work_send',{'ref':'W1','text':'Start over.'})['ok'] and not rt.planned(on,'W1')
+
+
+def test_a_busy_bot_chat_hears_it_after_its_turn_and_never_before_the_result(runtime,on,hermes,wakes,monkeypatch):
+    review(hermes,then=STEP)
+    busy=[True,False,False,False]  # free again between the result's look and the step's
+    monkeypatch.setattr(work,'_coordinator_busy',lambda *a:busy.pop(0) if busy else False)
+    monkeypatch.setattr(work,'WAKE_BUSY_RETRY_S',60)
+    end(runtime,'Two fixes needed.','completed')
+    work.flush_wakes()
+    note,=runtime.messages[BOT_CHAT]
+    assert len(wakes)==1 and STEP in wakes[0][1] and not on.outbox_pending()
+
+
+def test_a_restart_before_the_wake_still_wakes_it(runtime,on,home,hermes,wakes,monkeypatch):
+    review(hermes,then=STEP)
+    monkeypatch.setattr(work,'_is_shutting_down',lambda:True)
+    end(runtime,'Two fixes needed.','completed')
+    assert not wakes and len(on.outbox_pending())==2
+    monkeypatch.setattr(work,'_is_shutting_down',lambda:False)
+    monkeypatch.setattr(work,'_PROCESS_STARTED',time.time()+1)
+    monkeypatch.setattr(work,'_hosted_elsewhere',lambda host:False)
+    work._replay(home,on)
+    work.flush_wakes()
+    assert len(runtime.messages[BOT_CHAT])==1 and len(wakes)==1 and STEP in wakes[0][1]
+
+
+def test_ask_me_first_still_holds_what_the_step_starts(runtime,on,hermes,wakes,monkeypatch):
+    on.set_coordination('ask')
+    review(hermes,then=STEP)
+    end(runtime,'Two fixes needed.','completed')
+    (_,text),=wakes
+    monkeypatch.setattr(work.work_coord,'_turn_prompts',lambda *a,**k:[(text,None)])
+    monkeypatch.setattr(work.work_coord,'user_wrote',lambda *a:False)
+    refused=start('Release','Publish it.')
+    assert refused['error']=='ask_first'
+
+
+def test_the_old_way_is_as_it_was():
+    for name in ('work_start','work_send'):
+        assert 'then' not in work.SCHEMAS[name]['parameters']['properties']
+    assert work.COMES_BACK in work.SCHEMAS['work_start']['description']
+
+
+def test_the_new_way_offers_it_with_words_that_are_true(runtime,home,monkeypatch):
+    monkeypatch.setattr(work,'_pinned_home',home)
+    tools={}
+    class Ctx:
+        def register_tool(self,name,schema,**_):tools[name]=schema
+    work._register_tools(Ctx())
+    for name in ('work_start','work_send'):
+        assert 'then' in tools[name]['parameters']['properties'],name
+    assert work.COMES_BACK not in tools['work_start']['description'] and work.LANDS_HERE in tools['work_start']['description']
+    assert tools['work_send']['parameters']['required']==['ref']
