@@ -2481,3 +2481,48 @@ def test_a_restart_an_earlier_load_refuses_takes_the_note_back(monkeypatch, tmp_
     assert store.restart_asked(tmp_path, "local-1", 1.0)
     assert client.post("/self/gateway-work/restart-now").status_code == 409
     assert answers == [True, True] and not store.restart_asked(tmp_path, "local-1", 1.0)
+
+
+def test_the_dashboard_still_serving_the_previous_version_needs_its_own_restart(monkeypatch, tmp_path):
+    # Two dashboards share a home. The gateway's new process finished the job
+    # while the separate dashboard was following that same update (issue 2137).
+    job, _, _ = _run_hosted_update(monkeypatch, tmp_path)
+    path = tmp_path / api.self_update.SELF_UPDATE_FILE
+    monkeypatch.setattr(api.self_update, "_self_update_path", lambda: path)
+    monkeypatch.setattr(api.capabilities, "BOOT_ID", "new-gateway")
+    monkeypatch.setattr(api.capabilities, "LOADED_VERSION", job["version"])
+    done = api.self_update.finish_self_update_after_restart(path, lambda job: None, delay=0)
+    assert done["step"] == "done"
+    saved = path.read_bytes()
+
+    def status():
+        return asyncio.run(api.self_update.get_self_update(None, types.SimpleNamespace(headers={})))
+
+    assert status()["job"] == done
+    monkeypatch.setattr(api.capabilities, "BOOT_ID", "standalone")
+    monkeypatch.setattr(api.capabilities, "LOADED_VERSION", job["from_version"])
+    answer = status()
+    assert answer["job"]["id"] == done["id"]
+    assert answer["job"]["step"] == "failed"
+    assert answer["job"]["code"] == "restart_needed"
+    assert answer["job"]["failed_step"] == "restarting_dashboard"
+    assert answer["loaded_version"] == job["from_version"]
+    assert path.read_bytes() == saved
+    monkeypatch.setattr(api.capabilities, "LOADED_VERSION", job["version"])
+    assert status()["job"] == done
+
+
+def test_dashboard_restart_isnt_inferred_from_an_unrelated_or_unverified_update(monkeypatch):
+    done = dict(id="j1", step="done", boot_id="origin", from_version="1.0.0", version="2.0.0", loaded_version="2.0.0")
+    monkeypatch.setattr(api.capabilities, "LOADED_VERSION", "1.0.0")
+    monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: "2.0.0")
+    for change in (dict(boot_id=None), dict(from_version="0.9.0"), dict(loaded_version=None),
+                   dict(step="failed"), dict(step="restarting_dashboard"), dict(pull_only=True)):
+        job = {**done, **change}
+        monkeypatch.setattr(api.self_update, "self_update_status", lambda: dict(job))
+        assert asyncio.run(api.self_update.get_self_update(None, types.SimpleNamespace(headers={})))["job"] == job
+    for loaded, installed in ((None, "2.0.0"), ("1.0.0", None), ("1.0.0", "3.0.0")):
+        monkeypatch.setattr(api.capabilities, "LOADED_VERSION", loaded)
+        monkeypatch.setattr(api.capabilities, "_plugin_version", lambda: installed)
+        monkeypatch.setattr(api.self_update, "self_update_status", lambda: dict(done))
+        assert asyncio.run(api.self_update.get_self_update(None, types.SimpleNamespace(headers={})))["job"] == done

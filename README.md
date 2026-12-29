@@ -8545,6 +8545,10 @@ while it runs:
   `local_edits_stashed: true`, in any step: the plugin's own local edits
   conflicted with the update, so Hermes' pull kept them in a git stash on
   the host and they're no longer in use.
+  Two dashboards can follow the same job on one Hermes home. If one
+  finishes it and the other still serves the previous version while the
+  completed version is on disk, that dashboard answers `failed` with
+  `restart_needed` until restarted. The shared job stays `done`.
   A `scan_blocked` job also has `scan_verdict` (`caution` can be accepted
   with `force=true`), `scan_findings` (the worst five: `severity`,
   `category`, `file`, `line`, `description`) and `scan_finding_count`.

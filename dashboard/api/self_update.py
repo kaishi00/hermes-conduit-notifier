@@ -1887,12 +1887,28 @@ async def post_gateway_restart_now(request: Request, response: Response, force: 
     return {"ok": True, "forced": True}
 
 
+def _dashboard_update_status() -> Optional[Dict[str, Any]]:
+    job = self_update_status()
+    # A gateway-hosted dashboard can finish an update that a separate
+    # dashboard on the same home is following. Conduit reads "done" as
+    # ready here. Only qualify this answer, never the shared job or push.
+    if not job or job.get("step") != "done" or job.get("pull_only"):
+        return job
+    loaded, target = capabilities.LOADED_VERSION, job.get("version")
+    if (job.get("boot_id") and job["boot_id"] != capabilities.BOOT_ID
+            and loaded and loaded == job.get("from_version") and loaded != target
+            and target and target == job.get("loaded_version") == capabilities._plugin_version()):
+        return dict(job, step="failed", failed_step="restarting_dashboard", code="restart_needed",
+                    detail="Restart this Hermes dashboard to load the updated plugin.")
+    return job
+
+
 @router.get("/self/update")
 async def get_self_update(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     core._owner_only(request, "Update status")
     try:
-        return {"ok": True, "job": await asyncio.to_thread(self_update_status), "boot_id": capabilities.BOOT_ID,
+        return {"ok": True, "job": await asyncio.to_thread(_dashboard_update_status), "boot_id": capabilities.BOOT_ID,
                 "loaded_version": capabilities.LOADED_VERSION}
     except Exception as exc:
         raise core._unexpected("update status", exc, feature="Update")
