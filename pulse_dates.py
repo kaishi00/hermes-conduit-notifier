@@ -3,9 +3,11 @@
 A birthday or an anniversary said in a chat is a fact memory keeps with its
 month and day (``every_year`` and ``occasion`` on the item, pulse_memory),
 and the people picked in Conduit's Settings > Calendar & phone > People send
-their birthday (phone_store's contacts). This lists them (``yearly``), works
-out when each comes round next (``next_on``: 29 February falls on the 28th
-in other years) and which lead time is due today (``coming``):
+their birthday, and the dates the user shares for one of them: a birthday in
+another calendar, or an anniversary (phone_store's contacts). This lists
+them (``yearly``), works out when each comes round next (``when_next``: 29
+February falls on the 28th in other years) and which lead time is due today
+(``coming``):
 
 - a birthday or an anniversary: two weeks ahead (AHEAD, from 14 days out
   until 2, so one Pulse learns of later still gets it), the day before (EVE)
@@ -49,6 +51,10 @@ SOON, LAST = "soon", "last"
 STAGES = {AHEAD: (14, 2), EVE: (1, 1), DAY: (0, 0), SOON: (7, 2), LAST: (1, 0)}
 STAGE_WORDS = {AHEAD: "two weeks ahead", EVE: "the day before", DAY: "on the day", SOON: "a week ahead",
                LAST: "the day before"}
+# The calendars a shared date may be in, by Apple's identifier.
+CALENDARS = {"chinese": "Chinese", "hebrew": "Hebrew", "persian": "Persian", "indian": "Indian", "coptic": "Coptic",
+             "buddhist": "Buddhist", "japanese": "Japanese", "roc": "Minguo", "vietnamese": "Vietnamese",
+             "dangi": "Korean"}
 # How far ahead the look ahead lists dates.
 WINDOW_DAYS = 14
 # A year before this is a placeholder or a typo, not when it began.
@@ -60,8 +66,8 @@ _DATE = re.compile(r"(?:(\d{4})-|--)?(\d{2})-(\d{2})")
 
 @dataclass(frozen=True)
 class Yearly:
-    """A date that comes back every year: a picked person's birthday, or a
-    fact memory kept."""
+    """A date that comes back every year: a picked person's birthday or
+    another date of theirs, or a fact memory kept."""
     key: str  # "person:<contact id>" or "fact:<item id>"
     occasion: str  # BIRTHDAY, ANNIVERSARY or OTHER
     month: int
@@ -70,11 +76,17 @@ class Yearly:
     who: str = ""  # a picked person's nickname, else their name
     relation: str = ""  # what they are to the user, as the user typed it ("wife")
     item: Optional[dict] = None  # the fact, for a fact's
+    calendar: str = ""  # another calendar it's in (Apple's id, "chinese"); "" for the Gregorian one
+    occurrences: tuple[date, ...] = ()  # with ``calendar``: the days it next falls on, from the phone
 
     @property
     def what(self) -> str:
-        """What it is, for code's words: a person's birthday, or a fact's own text."""
-        return f"{self.who}'s birthday" if self.item is None else str(self.item["text"])
+        """What it is, for code's words: a person's birthday or anniversary,
+        with its calendar when it isn't the Gregorian one (they may have
+        both birthdays), or a fact's own text."""
+        if self.item is not None:
+            return str(self.item["text"])
+        return f"{self.who}'s {self.occasion}{calendar_words(self.calendar)}"
 
 
 @dataclass(frozen=True)
@@ -160,6 +172,16 @@ def next_on(month: int, day: int, today: date) -> date:
     return this if this >= today else on_in(today.year + 1, month, day)
 
 
+def when_next(found: Yearly, today: date) -> Optional[date]:
+    """When a yearly date next comes round, today included: the day the
+    phone worked out for a date in another calendar (the host converts
+    none), else worked out here. None when the days the phone sent have all
+    passed: no guess until it syncs again."""
+    if found.calendar:
+        return next((on for on in found.occurrences if on >= today), None)
+    return next_on(found.month, found.day, today)
+
+
 def stages(occasion: str) -> tuple[str, ...]:
     if occasion == DEADLINE:
         return SOON, LAST
@@ -192,14 +214,50 @@ def people(home: Path) -> list[Yearly]:
         return []
     out = []
     for person in found:
-        parsed = parse(person.get("birthday"))
         who = str(person.get("nickname") or person.get("name") or "").strip()
-        if parsed is None or not who or not person.get("id"):
+        if not who or not person.get("id"):
             continue
-        year, month, day = parsed
-        out.append(Yearly(key=f"person:{person['id']}", occasion=BIRTHDAY, month=month, day=day, year=year, who=who,
-                          relation=str(person.get("relation") or "").strip()))
+        relation = str(person.get("relation") or "").strip()
+        parsed = parse(person.get("birthday"))
+        if parsed is not None:
+            year, month, day = parsed
+            out.append(Yearly(key=f"person:{person['id']}", occasion=BIRTHDAY, month=month, day=day, year=year,
+                              who=who, relation=relation))
+        out.extend(_shared_dates(person, who, relation, parsed))
     return out
+
+
+def _shared_dates(person: dict, who: str, relation: str,
+                  birthday: Optional[tuple[Optional[int], int, int]]) -> list[Yearly]:
+    """The dates the user shared for a picked person beside the birthday
+    (phone_store._contact_dates). A birthday in another calendar that falls
+    on the Gregorian one's day some year is that year's one birthday, so
+    that day is left out here."""
+    out = []
+    for item in person.get("dates") or []:
+        try:
+            found = _shared_date(person, item, who, relation, birthday)
+        except (AttributeError, KeyError, TypeError, ValueError):  # not as phone_store keeps one
+            logger.debug("conduit_push: Pulse skipped a shared date it couldn't read", exc_info=True)
+            continue
+        out.append(found)
+    return out
+
+
+def _shared_date(person: dict, item: dict, who: str, relation: str,
+                 birthday: Optional[tuple[Optional[int], int, int]]) -> Yearly:
+    occasion, month, day = item["kind"], item["month"], item["day"]
+    key = f"person:{person['id']}:{occasion}:{item['calendar']}:{month:02d}-{day:02d}"
+    if item["calendar"] == "gregorian":
+        year = item.get("year")
+        # The year too: a card can have two on one day, each its own.
+        return Yearly(key=key + (f":{year}" if year is not None else ""), occasion=occasion, month=month, day=day,
+                      year=year if year is not None and year >= MIN_YEAR else None, who=who, relation=relation)
+    days = [date.fromisoformat(text) for text in item["occurrences"]]
+    if occasion == BIRTHDAY and birthday is not None:
+        days = [on for on in days if on != on_in(on.year, birthday[1], birthday[2])]
+    return Yearly(key=key + (":leap" if item.get("leap") else ""), occasion=occasion, month=month, day=day,
+                  year=None, who=who, relation=relation, calendar=item["calendar"], occurrences=tuple(days))
 
 
 def facts(pulse_store: store.PulseStore, profile: Optional[str] = None, without: Sequence[str] = ()) -> list[Yearly]:
@@ -221,14 +279,31 @@ def yearly(pulse_store: store.PulseStore, home: Path) -> list[Yearly]:
     """Every yearly date Pulse knows: the picked people's birthdays, then
     the facts from the profiles Pulse reads (`report_profiles`: this one
     only, or every profile but the ones left out). A birthday fact on the
-    same day as a picked person's birthday is that person's, so it counts
-    once."""
+    same day as a picked person's is that person's, so it counts once. So is
+    an anniversary fact that names them; one that doesn't may be the user's
+    own, and stays."""
     picked = people(home)
-    birthdays = {(person.month, person.day) for person in picked}
+    # A date in another calendar has no Gregorian month and day to match by.
+    known: dict[tuple[str, int, int], list[Yearly]] = {}
+    for person in picked:
+        if not person.calendar:
+            known.setdefault((person.occasion, person.month, person.day), []).append(person)
     every = pulse_store.get("report_profiles") == "all"
     kept = facts(pulse_store, None if every else "", pulse_store.excluded_profiles() if every else ())
     return picked + [fact for fact in kept
-                     if not (fact.occasion == BIRTHDAY and (fact.month, fact.day) in birthdays)]
+                     if not any(fact.occasion != ANNIVERSARY or _names(fact.what, person)
+                                for person in known.get((fact.occasion, fact.month, fact.day), ()))]
+
+
+def _names(text: str, person: Yearly) -> bool:
+    """Whether a fact's words name a picked person, by a part of their name
+    or by what they are to the user ("my wife's")."""
+    text = text.casefold()
+    for part in f"{person.who} {person.relation}".casefold().split():
+        # Languages written without spaces have no word ends to look for.
+        if len(part) > 1 and (re.search(rf"\b{re.escape(part)}\b", text) if part.isascii() else part in text):
+            return True
+    return False
 
 
 def deadlines(pulse_store: store.PulseStore) -> list[Deadline]:
@@ -249,13 +324,28 @@ def coming(dates: Sequence[Yearly | Deadline], today: date, days: int = WINDOW_D
     whose day has passed comes round no more."""
     out = []
     for found in dates:
-        on = found.on if isinstance(found, Deadline) else next_on(found.month, found.day, today)
+        if isinstance(found, Deadline):
+            on = found.on
+        else:
+            on = when_next(found, today)
+            if on is None:
+                continue
         ahead = (on - today).days
         if ahead > days or ahead < 0:
             continue
         years = on.year - found.year if found.year is not None and on.year > found.year else None
         out.append(Coming(found, on, ahead, stage_on(found.occasion, ahead), years))
     return sorted(out, key=lambda entry: (entry.on, entry.date.key))
+
+
+def calendar_words(name: str) -> str:
+    """" in the Chinese calendar" for Apple's identifier of another
+    calendar; "" for the Gregorian one."""
+    if not name:
+        return ""
+    known = CALENDARS.get(name) or ("Islamic" if name.startswith("islamic") else
+                                    "Ethiopic" if name.startswith("ethiopic") else "")
+    return f" in the {known} calendar" if known else " in another calendar"
 
 
 def day_words(on: date) -> str:
@@ -325,13 +415,17 @@ def next_due(found: Yearly | Deadline, today: date, decided: Collection[str] = (
             if today <= found.on - timedelta(days=last) and ref(found.key, found.on, name) not in decided:
                 return max(found.on - timedelta(days=first), today), name
         return None
-    on = next_on(found.month, found.day, today)
+    on = when_next(found, today)
+    if on is None:
+        return None
     for name in stages(found.occasion):
         first, last = STAGES[name]
         if today <= on - timedelta(days=last) and ref(found.key, on, name) not in decided:
             return max(on - timedelta(days=first), today), name
     # Every lead time decided, the day's too: next year's first.
-    following = next_on(found.month, found.day, on + timedelta(days=1))
+    following = when_next(found, on + timedelta(days=1))
+    if following is None:
+        return None
     name = stages(found.occasion)[0]
     return following - timedelta(days=STAGES[name][0]), name
 
@@ -339,7 +433,12 @@ def next_due(found: Yearly | Deadline, today: date, decided: Collection[str] = (
 def refs_round(found: Yearly | Deadline, today: date) -> list[str]:
     """The refs of a date's lead times this time round, for ``next_due``'s
     ``decided``."""
-    on = found.on if isinstance(found, Deadline) else next_on(found.month, found.day, today)
+    if isinstance(found, Deadline):
+        on = found.on
+    else:
+        on = when_next(found, today)
+        if on is None:
+            return []
     return [ref(found.key, on, name) for name in stages(found.occasion)]
 
 

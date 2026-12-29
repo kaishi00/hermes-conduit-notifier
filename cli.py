@@ -2452,17 +2452,19 @@ def _pulse_dates(pulse_store: Any, home: Any) -> int:
         return 0
     decided = pulse_store.journaled_refs([ref for entry in found for ref in pulse_dates.refs_round(entry, today)])
     print("Dates that come back every year:")
-    for entry in sorted(found, key=lambda entry: pulse_dates.next_on(entry.month, entry.day, today)):
-        on = pulse_dates.next_on(entry.month, entry.day, today)
-        [coming] = pulse_dates.coming([entry], today, days=366)
+    rows = [(entry, on) for entry in found if (on := pulse_dates.when_next(entry, today)) is not None]
+    for entry, on in sorted(rows, key=lambda pair: (pair[1], pair[0].key)):
+        # As far out as it is: a date in another calendar can skip a year.
+        [coming] = pulse_dates.coming([entry], today, days=(on - today).days)
         if entry.item is None:
             what = entry.what + (f" ({entry.relation}, picked in Conduit)" if entry.relation else " (picked in Conduit)")
         else:
             what = f"{entry.what} (remembered #{entry.item['id']})"
-        up, stage = pulse_dates.next_due(entry, today, decided)
-        print(_printable(f"- {what}: {pulse_dates.day_words(on)} {on.year}{pulse_dates.years_words(coming)}; "
-                         f"comes up {'today' if up == today else pulse_dates.day_words(up)}, "
-                         f"{pulse_dates.STAGE_WORDS[stage]}"))
+        # None: its last day from the phone is all decided, until it syncs more.
+        due = pulse_dates.next_due(entry, today, decided)
+        when = (f"; comes up {'today' if due[0] == today else pulse_dates.day_words(due[0])}, "
+                f"{pulse_dates.STAGE_WORDS[due[1]]}") if due is not None else ""
+        print(_printable(f"- {what}: {pulse_dates.day_words(on)} {on.year}{pulse_dates.years_words(coming)}{when}"))
     if not pulse_ahead.enabled(pulse_store) or not pulse_store.get("memory"):
         print("They come up with the look ahead. " + _ahead_line(pulse_store, zone))
     return 0

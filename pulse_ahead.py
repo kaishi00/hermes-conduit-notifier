@@ -265,7 +265,7 @@ def _date_line(key: str, entry: pulse_dates.Coming, due_now: bool, zone: tzinfo)
         what = (f"{_clip(found.item['text'], 200)}{f' at {due[11:16]}' if 'T' in due else ''} (logged{sender}, "
                 f"{logged.day} {logged:%b %Y}: \"{_clip(found.item['evidence'], QUOTE_LIMIT)}\")")
     elif found.item is None:
-        what = (f"{found.who}'s birthday ({found.relation + ', ' if found.relation else ''}"
+        what = (f"{found.what} ({found.relation + ', ' if found.relation else ''}"
                 f"one of the people the user picked in Conduit)")
     else:
         said = datetime.fromtimestamp(found.item["valid_from"], zone)

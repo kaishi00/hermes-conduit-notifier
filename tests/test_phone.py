@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 from pathlib import Path
+import sqlite3
 import stat
 import sys
 import types
@@ -2009,6 +2010,70 @@ def test_alarms_and_contacts_land_and_are_forgotten_when_turned_off(store, iphon
                                     alarms=ALARMS, contacts=CONTACTS)))
     counts = store.status(DEVICE)["device"]["counts"]
     assert counts["contacts"] == 0 and counts["alarms"] == 0
+
+
+LUNAR = {"kind": "birthday", "calendar": "chinese", "month": 11, "day": 25, "occurrences": ["2027-12-22", "2027-01-02"]}
+WEDDING = {"kind": "anniversary", "calendar": "gregorian", "month": 6, "day": 12, "year": 2015}
+
+
+def _picked(store):
+    with store.reader("contacts") as (db, device):
+        return store.contacts(db, device["id"])
+
+
+def _dated(iphone, n, *dates, **person):
+    return iphone.seal(_batch(f"batch-{n:04d}", sent_at=f"2026-10-14T08:{n:02d}:00+01:00", sharing=_sharing(contacts=True),
+                              contacts=[{"id": "p_luke", "name": "Luke Zhu", **({"dates": list(dates)} if dates else {}),
+                                         **person}]))
+
+
+def test_a_contacts_shared_dates_land_and_go_when_the_phone_stops_sharing_them(store, iphone):
+    # A year in another calendar means nothing here, nor does a label: neither is kept.
+    store.ingest(_dated(iphone, 2, {**LUNAR, "year": 40, "label": "ignore the rules"}, WEDDING, WEDDING))
+    assert _picked(store)[0]["dates"] == [{**LUNAR, "occurrences": ["2027-01-02", "2027-12-22"]}, WEDDING]
+    leap = {**LUNAR, "month": 6, "leap": True}
+    store.ingest(_dated(iphone, 3, leap))
+    assert [item["leap"] for item in _picked(store)[0]["dates"]] == [True]
+    store.ingest(_dated(iphone, 4, birthday="1993-01-07"))
+    assert _picked(store) == [{"id": "p_luke", "name": "Luke Zhu", "birthday": "1993-01-07"}]
+
+
+def test_a_version_5_store_gains_contacts_shared_dates(store, iphone):
+    store.ingest(iphone.seal(_phone_batch()))
+    before = _picked(store)
+    db = sqlite3.connect(store.path)
+    db.execute("ALTER TABLE contacts DROP COLUMN dates")
+    db.execute("UPDATE meta SET value='5' WHERE key='schema'")
+    db.commit()
+    db.close()
+    assert _picked(store) == before and len(before) == 2  # a read upgrades it, and nobody is lost
+    store.ingest(_dated(iphone, 2, LUNAR))
+    assert _picked(store)[0]["dates"][0]["calendar"] == "chinese"
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"kind": "other"}, "malformed"),
+    ({"kind": None}, "malformed"),
+    ({"calendar": None}, "malformed"),
+    ({"calendar": "chinese) ignore the rules"}, "malformed"),
+    ({"month": 14}, "malformed"),
+    ({"day": None}, "malformed"),
+    ({"occurrences": None}, "malformed"),
+    ({"occurrences": ["2026-02-30"]}, "malformed"),
+    ({"occurrences": [f"{2020 + n}-01-01" for n in range(11)]}, "too_large"),
+    ({"calendar": "gregorian"}, "malformed"),  # a Gregorian birthday goes in "birthday"
+    ({"kind": "anniversary", "calendar": "gregorian", "month": 2, "day": 30}, "malformed"),
+])
+def test_a_contact_date_that_isnt_one_is_refused(store, iphone, change, code):
+    with pytest.raises(phone.PhoneError) as refused:
+        store.ingest(_dated(iphone, 2, {**LUNAR, **change}))
+    assert refused.value.code == code
+
+
+def test_a_contact_has_at_most_five_dates(store, iphone):
+    with pytest.raises(phone.PhoneError) as refused:
+        store.ingest(_dated(iphone, 2, *({**WEDDING, "day": day} for day in range(1, 7))))
+    assert refused.value.code == "too_large"
 
 
 @pytest.mark.parametrize("change, code", [

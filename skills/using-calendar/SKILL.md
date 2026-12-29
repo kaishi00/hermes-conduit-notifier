@@ -20,7 +20,8 @@ kind, which calendars and lists, and how far back and ahead.
   Focus, so set one only when the user asks or set it up.
 - `conduit_contacts` (`action: "people"`) lists the people the user picked
   for you to know (name, nickname, relation such as "wife", numbers,
-  emails, birthday). Use it to know who "my wife" or "Sam" is; never send
+  emails, birthday, and `dates`: an anniversary, or a birthday in another
+  calendar with the days it next falls on). Use it to know who "my wife" or "Sam" is; never send
   their details anywhere or into memory unless the user asks.
   When the user lets you change contacts, it also asks the phone to add a
   contact (`add`) or change or delete a picked person's card (`update`,
