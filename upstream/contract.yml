@@ -750,6 +750,10 @@ notes:
     gateway.status' get_process_start_time checks a gateway_state.json pid and start time against
     this process, so when the gateway hosts the dashboard an update lets that gateway's restart
     replace it instead of re-execing in the middle of its shutdown.
+    It also tells whether a gateway the update restarted is still the old process, which holds the
+    update open. An update names the `hermes dashboard` processes of this home still on a plugin from
+    before the dashboards' records, which it can't restart, from hermes_cli.process_identity's
+    ledger_entries and hermes_cli.dashboard_procs' _hermes_home_for_pid; without them it names none.
     Restart now's force (POST /self/gateway-work/restart-now?force=true) restarts a gateway systemd
     runs with `systemctl restart --no-block`, using hermes_cli.gateway's supports_systemd_services,
     _installed_service_kind_for, _systemctl_cmd, _select_systemd_scope and get_service_name: a
@@ -1335,6 +1339,8 @@ imports:
     optional: ["registry", "token_auth"]
   hermes_cli.dashboard_auth.base:
     required: ["DashboardAuthProvider", "TokenPrincipal"]
+  hermes_cli.dashboard_procs:
+    optional: ["_hermes_home_for_pid"]
   hermes_cli.gateway:
     optional: ["_installed_service_kind_for", "_select_systemd_scope", "_systemctl_cmd", "get_service_name", "supports_systemd_services"]
   hermes_cli.gateway_client:
@@ -1364,6 +1370,8 @@ imports:
     optional: ["_discover_all_plugins", "_get_disabled_set", "_get_enabled_set"]
   hermes_cli.plugins_cmd_catalog:
     optional: ["installed_catalog_state"]
+  hermes_cli.process_identity:
+    optional: ["ledger_entries"]
   hermes_cli.profiles:
     required: ["get_profile_dir"]
     optional: ["get_active_profile_name", "list_profile_names"]
@@ -1533,6 +1541,7 @@ module_paths:
   - hermes_cli/config_effective
   - hermes_cli/dashboard_auth
   - hermes_cli/dashboard_auth/base
+  - hermes_cli/dashboard_procs
   - hermes_cli/gateway
   - hermes_cli/gateway_client
   - hermes_cli/gateway_lifecycle_guards
@@ -1547,6 +1556,7 @@ module_paths:
   - hermes_cli/plugins
   - hermes_cli/plugins_cmd
   - hermes_cli/plugins_cmd_catalog
+  - hermes_cli/process_identity
   - hermes_cli/profiles
   - hermes_cli/providers
   - hermes_cli/tools_config
