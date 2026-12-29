@@ -272,6 +272,9 @@ class _WatchGrant:
         # Whether answer_call may approve or deny there: the user lets the
         # Watch answer approvals by voice.
         self.answer_approvals = False
+        # The user picked a fresh chat for this call: its requests go into a
+        # chat of the call's own, never the bot's Bot Chat.
+        self.fresh_chat = False
         self.seen: set = set()
         self.lock = threading.Lock()
         self.closed = threading.Event()
@@ -1204,6 +1207,10 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
     when the request's own profile is that home (403 otherwise), its list keeps only
     profiles on that home (_clean_job_profiles), and its renewal carries the
     call's jobs only while they all stay on that home (_carry_watch_jobs).
+    ``fresh_chat`` (true) keeps the call out of the bot's Bot Chat: its
+    requests run in a chat of the call's own. The answer repeats it, so the
+    iPhone knows this host understood it; a renewal that leaves it out keeps
+    the call's.
     """
     relay = relay or _relay_request
     start_audio = start_audio or (lambda grant: grant.audio.start())
@@ -1238,6 +1245,9 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
     carry_from = body.get("carry_jobs_from")
     if carry_from is not None and (not isinstance(carry_from, str) or not _WATCH_ID.match(carry_from)):
         raise core.TokenError(400, "carry_jobs_from must be a grant id")
+    fresh_chat = body.get("fresh_chat")
+    if fresh_chat is not None and not isinstance(fresh_chat, bool):
+        raise core.TokenError(400, "fresh_chat must be true or false")
     if ticket_home is not None:
         # Every tool the grant carries (chats, memory, live tokens, jobs)
         # runs on the request's profile: a ticket's only while that is its
@@ -1329,6 +1339,9 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
     grant = _WatchGrant(grant_id=grant_id, profile=profile, tools=tools, secret=secret, relay_url=relay_url,
                         credential=credential, expires_at=time.monotonic() + ttl, max_calls=max_calls)
     grant.memory_scoped = scoped
+    if fresh_chat is None:
+        fresh_chat = previous is not None and previous.profile == profile and previous.fresh_chat
+    grant.fresh_chat = fresh_chat
     if scoped and (not carry_from or previous is not None):
         grant.permission = watch_memory.admit(body, previous)
         if grant.permission is not None:
@@ -1394,6 +1407,7 @@ def open_watch_grant(body: Any, *, profile: Optional[str], ticket_home: Optional
         "expires_at": gemini_qwen_live._timestamp(expires_at),
         "tools": list(tools),
         **({"memory_scope": grant.permission.scope} if grant.permission is not None else {}),
+        **({"fresh_chat": True} if grant.fresh_chat else {}),
         "max_calls": max_calls,
         "max_jobs": grant.jobs.max_jobs if grant.jobs is not None else 0,
         # Present, even empty, where jobs can run on another profile: an

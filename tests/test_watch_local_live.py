@@ -227,8 +227,9 @@ def call(monkeypatch):
     return types.SimpleNamespace(speech=speech, hermes=hermes)
 
 
-def _bridge(profile=None):
+def _bridge(profile=None, fresh_chat=False):
     grant = types.SimpleNamespace(grant_id=GRANT_ID, profile=profile, relay_url="https://relay.example",
+                                  fresh_chat=fresh_chat,
                                   credential="c", expires_at=time.monotonic() + 600,
                                   closed=types.SimpleNamespace(is_set=lambda: False))
     return api.watch_audio._WatchAudioBridge(grant, SECRET, slots=api.watch_audio._WatchAudioSlots(4))
@@ -563,6 +564,26 @@ def test_a_bot_with_no_bot_chat_gets_a_chat_of_the_calls_own(call, row):
         assert started["session_id"] == "stored1"
         [created] = [params for method, params in call.hermes.calls if method == "session.create"]
         assert created["title"] == "Watch call"
+        await bridge._end_session("test")
+
+    _run(scenario())
+
+
+def test_a_call_on_a_fresh_chat_leaves_the_bots_bot_chat_alone(call, monkeypatch):
+    """Eric 2026-12-29: the user picked a fresh chat on the Watch, so the call
+    gets a chat of its own on the bot, whose Bot Chat isn't even looked up."""
+    monkeypatch.setattr(api.core, "_profile_scope", lambda profile: api.core.nullcontext())
+    call.hermes.bot_chat = {"id": "bot-root", "resolved_id": "bot-tip", "title": "Bot Chat #2", "root_title": "Bot Chat"}
+
+    async def scenario():
+        bridge = _bridge(profile="Raiden", fresh_chat=True)
+        socket = await _attach(bridge)
+        started = await _start(bridge, socket, Watch())
+        assert started["session_id"] == "stored1"
+        methods = [method for method, _ in call.hermes.calls]
+        assert "session.list" not in methods and "session.resume" not in methods
+        [created] = [params for method, params in call.hermes.calls if method == "session.create"]
+        assert created["title"] == "Watch call" and created["profile"] == "Raiden"
         await bridge._end_session("test")
 
     _run(scenario())

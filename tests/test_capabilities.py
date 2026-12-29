@@ -70,6 +70,7 @@ def test_every_capability_names_a_served_route_family():
         # Local Live on the Watch rides the audio bridge and its status route.
         "watch-local-live": "/watch-audio/",
         "watch-local-live-approvals": "/watch-audio/",
+        "watch-fresh-chat": "/watch-tools/",
         # Read-back servers ride the Local Live socket and the Watch bridge.
         "local-live-read-back": "/local-live/socket",
         "desktop-views": "/sessions/desktop-views",
