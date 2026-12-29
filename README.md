@@ -2828,6 +2828,10 @@ With it on:
   that workstream's direction, and the Bot Chat hears it in one line.
 - A workstream says itself when it waits, needs the user or is done. Its
   result goes to the Bot Chat once, without a turn to retell it.
+- When the Bot Chat has something to do with a result, it says so as it starts
+  or sends the work (`then`), and is woken once the work is finished to go on
+  with it. On Ask Me First it still asks before it starts or stops anything in
+  that turn.
 - A wait lasts until its job or answer comes. Four hours without a new turn, or
   a job nobody can account for, wakes the Bot Chat once; up to 32 jobs can be
   out at a time. A job notice that never arrived is sent again.
