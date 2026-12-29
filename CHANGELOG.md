@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.363.2 (2026-12-29)
+
+### Fixes
+
+- A bot's planned next step is no longer lost when Hermes turns its wake down
+  or restarts much later, and no longer runs for work you stopped or resolved.
+
 ## 0.363.1 (2026-12-29)
 
 ### Fixes
