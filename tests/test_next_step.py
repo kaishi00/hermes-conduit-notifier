@@ -209,3 +209,37 @@ def test_a_step_follows_a_report_that_goes_the_ordinary_way(runtime,on,hermes,wa
     assert order==[False,True]
     (_,text),=wakes
     assert text.index('Two fixes needed.')<text.index(STEP)
+
+
+@pytest.mark.parametrize('how',['answered','raised'])
+def test_a_refused_wake_is_tried_again(how,runtime,on,hermes,monkeypatch):
+    review(hermes,then=STEP)
+    tries=[]
+    def wake(_,sid,text):
+        tries.append(text)
+        if len(tries)>1:return 'queued'
+        if how=='raised':raise work.work_broker.BrokerError('no')
+        return 'permission_denied'
+    monkeypatch.setattr(work.work_broker.Broker,'wake',wake)
+    monkeypatch.setattr(work,'STEP_RETRY_S',.05)
+    end(runtime,'Two fixes needed.','completed')
+    until=time.monotonic()+5
+    while len(tries)<2 and time.monotonic()<until:
+        time.sleep(.05);work.flush_wakes()
+    assert len(tries)==2 and STEP in tries[1] and not on.outbox_pending()
+
+
+@pytest.mark.parametrize('how',['stop','resolve'])
+def test_a_step_goes_with_work_the_user_stops_or_puts_away(how,runtime,on,hermes,wakes,monkeypatch):
+    review(hermes,then=STEP)
+    if how=='stop':assert call('work_stop',{'ref':'W1'})['ok']
+    else:
+        end(runtime,'The build is broken.','blocked')
+        assert rt.planned(on,'W1')==STEP
+        assert work.app_act(on.home,'W1','resolve')['ok']
+    assert not rt.planned(on,'W1') and not rt.steps_due(on)
+
+
+def test_a_start_that_cant_keep_a_step_says_so(runtime,on,hermes,wakes):
+    on.set_coordination('off')
+    assert "wasn't kept" in start('Review','Review it.',then=STEP)['note']
