@@ -101,6 +101,11 @@ def digest(store,sid,history,told):
     # A replayed marker acknowledges context, not handling. Use only actual
     # stored injections, never a claimed cursor to dismiss a pending action.
     for w in store.list(limit=80,by_change=True,calls=False):
+        if w.requested_by.get("by") == "pulse" and w.requested_by.get("bot_chat") == sid:
+            row = f"Pulse task {w.ref} ({w.status}, for the user, no action required): {w.title}"
+            if row not in recent and (w.active or w.updated_at >= time.time() - 86400):
+                parts.append(row)
+            continue
         if w.coordinator!=sid or (w.kind=='workstream' and not t._watched(w)):continue
         if w.kind=='workstream' and not work_worker_ask.ordinary(w,sid):continue
         if w.ref in itself and w.status=='done':

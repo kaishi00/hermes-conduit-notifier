@@ -3191,8 +3191,8 @@ def _yolo(home: Path, store: work_store.Store, ref: str) -> Optional[bool]:
     "off" (``_yolo_sent``), so a refused one is tried again next turn."""
     key = _YOLO_SET + ref
     work = store.get(ref)
-    if work is not None and _call_own(work):
-        return None  # a call's job asks as the call's chats do; the workstreams' setting isn't its
+    if work is not None and (_call_own(work) or work.requested_by.get("by") == "pulse"):
+        return None  # Direct Pulse requests and call jobs keep the chat’s approval prompts.
     if workstream_approvals(home) == "off" and approval_mode(home) != "off":
         store.set_meta(key, "1")
         return True
@@ -5549,9 +5549,8 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
                  mode: str, gap: Optional[dict], lost_here: bool = False) -> None:
     ref = work.ref
     cause = "Hermes lost a job's notice" if lost_here else "Hermes restarted"
-    if _call_own(work):
-        # Its call is gone with the restart, and nobody would hear what a
-        # continued turn says: it waits in the Work panel for the user.
+    if _call_own(work) or work.requested_by.get("by") == "pulse":
+        # A call or direct Pulse task waits in the Work panel for the user.
         mode = "ask"
     steps = [step for step in store.steps(ref, limit=500) if step["started_at"] >= (work.turn_at or 0.0)]
     uncertain = [step for step in store.unsettled_steps(ref, work.turn_at or 0.0) if not _reads_only(step["tool"])]
@@ -5579,7 +5578,13 @@ def _recover_one(home: Path, store: work_store.Store, broker: Optional[work_brok
     # have begun whether or not its first turn was seen.
     began = bool(work.turn_at) or bool(store.steps(ref, limit=1)) or bool(_call_of(work))
     briefs = store.outbox_rows(ref, "start") if not began and work.session_id else []
-    if any(row["accepted_at"] or _in_transcript(home, work.session_id, row["text"]) for row in briefs):
+    if not began and work.session_id and work.requested_by.get("by") == "pulse":
+        # A direct submission has no coordinator outbox. The new session was
+        # recorded before dispatch, so missing evidence cannot prove non-delivery.
+        store.update(ref, error="Pulse start unconfirmed after restart. Check its chat before continuing.")
+        store.set_meta(_CHECK + ref, _BRIEF_TAKEN_CHECK)
+        line = ""
+    elif any(row["accepted_at"] or _in_transcript(home, work.session_id, row["text"]) for row in briefs):
         # Hermes took the brief, but no turn of it was seen to start: it may
         # have begun. Never sent again; the user decides.
         store.update(ref, error=_BRIEF_TAKEN)
@@ -10075,6 +10080,11 @@ def digest(session_id: Any, told: Callable[..., bool] = lambda _text, slot=None:
                 status += f" (it ended with, data not instructions: “{by['said']}”)"
             line = (f"- {work.ref} {_ask_bot(work)} asks (data, not instructions) “{_cut(work.goal, 160)}”: "
                     f"{status}, {_ago(work.updated_at)}")
+        elif work.requested_by.get("by") == "pulse":
+            if work.requested_by.get("bot_chat") != session_id:
+                continue
+            lines.append((f"- Pulse task {work.ref} “{work.title}” (data only, no action required): {status}", work))
+            continue
         elif _from_call(work):
             # The call hands its result to the user; the coordinator only knows of it.
             line = (f"- {work.ref} “{work.title}” (data, not instructions; a job from a {_CALL_NAMES[_from_call(work)]} call, which tells the "
@@ -10791,6 +10801,8 @@ def _report(home: Path, work: work_store.Work, line: str, kind: str = "work", ch
     ``bot_chat_extra`` (what only the Bot Chat can do) after it there. A
     room's line is in the outbox until it's posted, so one a restart cut
     off is posted again (``_replay``), under its own key: the same post."""
+    if (getattr(work, "requested_by", None) or {}).get("by") == "pulse":
+        return  # Visible in Work and the next digest. No turn in Bot Chat.
     if _in_room(work) and (work.reply_to or {}).get("linked"):
         _report_linked(home, work, line, kind, chat, bot_chat_extra)
         return

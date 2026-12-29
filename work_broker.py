@@ -404,7 +404,7 @@ class Broker:
 
     def start(self, *, title: str, prompt: str, idempotency_key: str, cwd: str = "",
               created: Optional[Callable[[str], None]] = None, yolo: Optional[bool] = None,
-              model: Optional[dict] = None) -> Started:
+              model: Optional[dict] = None, separate_from: tuple[str, ...] = ()) -> Started:
         """A new hidden session on this bot's profile, with ``prompt`` as its
         first turn. ``created`` hears its stored id before the prompt goes in (or
         right after, when Hermes names it only then). ``yolo``: the session's
@@ -430,11 +430,18 @@ class Broker:
         runtime_id = made.get("session_id")
         if not isinstance(runtime_id, str) or not runtime_id:
             raise BrokerError("session.create gave no session")
+        if separate_from:
+            # A Pulse task must know its own chat before submission. Don't even
+            # clean up an ambiguous id: it might name the busy chat itself.
+            sid = made.get("stored_session_id") or self._stored_id(runtime_id)
+            if (not isinstance(sid, str) or not sid or sid in separate_from or runtime_id in separate_from
+                    or made.get("profile", self.profile) != self.profile):
+                raise BrokerError("No separate session confirmed")
         try:
             landed = made.get("profile")
             if isinstance(landed, str) and landed and landed.lower() != self.profile.lower():
                 raise BrokerError(f"Hermes put the session on {landed[:64]} instead of {self.profile}")
-            stored = made.get("stored_session_id")
+            stored = sid if separate_from else made.get("stored_session_id")
             stored = stored if isinstance(stored, str) and stored else self._stored_id(runtime_id)
             told = False
             if stored and created is not None:
@@ -443,7 +450,9 @@ class Broker:
             if yolo is not None:
                 self._set_yolo(runtime_id, yolo, self._dispatch)
             hidden_silence.sent(stored or runtime_id, self.home)
-            self._dispatch("prompt.submit", {"session_id": runtime_id, "text": prompt})
+            answer = self._dispatch("prompt.submit", {"session_id": runtime_id, "text": prompt})
+            if separate_from and answer.get("status") not in (WAKE_SENT - {""}):
+                raise BrokerError("Task submission unconfirmed")
             stored = stored or self._stored_id(runtime_id)
             if not stored:
                 raise BrokerError("Hermes gave the session no stored id")
