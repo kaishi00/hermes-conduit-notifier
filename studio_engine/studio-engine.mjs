@@ -6084,12 +6084,12 @@ var Production = class extends EventEmitter {
 		this.push();
 	}
 	/**
-	* Resolves once the background work under way has ended (a render, a Cut build, a probe, a strip, the poster, an export), at most `ms`
+	* Resolves once the background work under way has ended (a render, a Cut build, a probe, a strip, a still, the poster, an export), at most `ms`
 	* later: after close() nothing new starts, so then the production's folder can go without FFmpeg still writing in it.
 	*/
 	async settled(ms = 15e3) {
 		const end = Date.now() + ms;
-		const busy = () => this.job || this.probing || this.probingRenders || this.stripping || this.posterRun || this.exportBusy() || Object.values(this.building).some((b) => b.run);
+		const busy = () => this.job || this.probing || this.probingRenders || this.stripping || this.stills.size || this.posterRun || this.exportBusy() || Object.values(this.building).some((b) => b.run);
 		while (busy() && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
 	}
 	close() {
@@ -6784,7 +6784,8 @@ var Production = class extends EventEmitter {
 							retried = true;
 							b.again = true;
 							this.log(`${kind === "working" ? "Working" : "Approved"} Cut retrying with the new encoder`);
-						} else throw e;
+						} else if (b.again && !this.closed) this.log(`${kind === "working" ? "Working" : "Approved"} Cut started again: ${e.message.slice(0, 160)}`);
+						else throw e;
 					}
 				} while (b.again);
 			} finally {
@@ -7575,7 +7576,7 @@ var Production = class extends EventEmitter {
 			scene: id,
 			version,
 			fps,
-			...renderDur !== void 0 ? { seconds: +renderDur.toFixed(4) } : {},
+			...renderDur !== void 0 ? { seconds: +(length !== void 0 && length > 0 ? length : renderDur).toFixed(4) } : {},
 			frames: reqs.map((x) => ({
 				scene: id,
 				version,
@@ -9281,6 +9282,7 @@ var Production = class extends EventEmitter {
 		const running = this.stills.get(out);
 		if (running) return running;
 		const made = this.stillRun.then(async () => {
+			if (this.closed) return null;
 			mkdirSync(join(this.data, STILLS_DIR), { recursive: true });
 			await poster(tools, f, 15, out, 30).catch(() => poster(tools, f, 0, out, 30));
 			return out;
