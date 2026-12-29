@@ -1031,8 +1031,10 @@ class _WatchJobs:
                 params["profile"] = profile
             # The call's first ordinary request runs in the bot's Bot Chat, as its
             # later ones then do; a bot with none (or a lookup that fails) gets a
-            # chat of the call's own, as before.
-            bot_chat = self._open_bot_chat(job, profile) if job.joins_call and job.profile is None else None
+            # chat of the call's own, as before, and so does a call the user
+            # started on a fresh chat.
+            bot_chat = (self._open_bot_chat(job, profile)
+                        if job.joins_call and job.profile is None and not self.grant.fresh_chat else None)
             if bot_chat is not None:
                 sid, stored = bot_chat
             else:

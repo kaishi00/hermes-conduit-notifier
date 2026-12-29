@@ -62,6 +62,9 @@ ROUTE_CAPABILITIES = (
     "watch-audio",
     "watch-local-live",
     "watch-local-live-approvals",
+    # POST /watch-tools/grant takes `fresh_chat`: the call runs in a chat of
+    # its own instead of the bot's Bot Chat.
+    "watch-fresh-chat",
     "local-live-read-back",
     "desktop-views",
     # POST /sessions/last-visible: when each chat last got a row it shows, so

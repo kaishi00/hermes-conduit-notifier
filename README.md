@@ -1774,7 +1774,8 @@ runs it as a spoken turn in the bot's Bot Chat (plugin 0.250+: found by its
 title, as Conduit finds it, and never made here), since a Watch can't run a
 Hermes turn. A bot with no Bot Chat yet, or one that can't be resumed, gets a
 chat of the call's own ("Watch call", with a short tag after it on the
-gateway's listener), as before. A turn sent while another device's turn runs
+gateway's listener), as before, and so does a call whose grant was opened
+with `fresh_chat` (capability `watch-fresh-chat`). A turn sent while another device's turn runs
 in the Bot Chat waits behind it, and the Watch says so. Only the readiness
 check's ask goes to the Watch, which answers it with its greeting. A Watch
 that rejoins on the same grant sends `resume_session_id` (from
@@ -6739,7 +6740,7 @@ seals the answers back. This host opens no inbound route of its own.
 
 | Method | Route | Returns |
 | --- | --- | --- |
-| POST | `/api/plugins/conduit_push/watch-tools/grant` with `{tools, max_jobs?, job_options?, job_profiles?, carry_jobs_from?, audio?, answer_sessions?, answer_approvals?, memory_scope?, memory_recall?}` | `{ok, grant_id, relay_url, key, watch_key, expires_at, tools, max_calls, max_jobs, job_profiles?, jobs_carried_from?, audio?, memory_scope?}` |
+| POST | `/api/plugins/conduit_push/watch-tools/grant` with `{tools, max_jobs?, job_options?, job_profiles?, carry_jobs_from?, audio?, answer_sessions?, answer_approvals?, memory_scope?, memory_recall?, fresh_chat?}` | `{ok, grant_id, relay_url, key, watch_key, expires_at, tools, max_calls, max_jobs, job_profiles?, jobs_carried_from?, audio?, memory_scope?, fresh_chat?}` |
 | POST | `/api/plugins/conduit_push/watch-tools/revoke` with `{grant_id}` | `{ok, revoked}` |
 | POST | `/api/plugins/conduit_push/watch-tools/memory-off` with `{memory_scope}` | `{ok, memory_scope, revoked: true}`; this call only, idempotent |
 
@@ -6833,6 +6834,12 @@ seals the answers back. This host opens no inbound route of its own.
   `not_started` if the call ends first. The chat closes after its last
   request settles once the call has ended. Without `joins_call`, or from an
   older Watch app, each job gets a chat of its own, as before.
+- **A fresh chat** (capability `watch-fresh-chat`): `fresh_chat: true` keeps
+  the call out of the bot's Bot Chat. Its ordinary requests, and a Local Live
+  call's turns, run in a chat of the call's own on the same profile, so with
+  the same tools and memory, and the answer repeats `fresh_chat: true`. An
+  older plugin leaves it out and would use the Bot Chat. A renewal that
+  leaves it out keeps the call's.
 - **Jobs on another profile** (plugin 0.11): `job_profiles` lists the user's
   other profiles (at most 32 names) a call's jobs may run on, as the phone's
   "for Fam, …" jobs do. A `start_job` with `profile` naming one of them runs

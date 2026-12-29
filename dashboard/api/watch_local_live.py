@@ -310,11 +310,13 @@ class _WatchCallChat:
 
     The calls block (as _WatchJobs.rpc): run them off the event loop. Hermes
     writes the chat's events from its own threads; ``listener`` gets them.
+    ``fresh``: a chat of the call's own, never the bot's Bot Chat.
     """
 
-    def __init__(self, server: Any, profile: Optional[str]) -> None:
+    def __init__(self, server: Any, profile: Optional[str], fresh: bool = False) -> None:
         self.server = server
         self.profile = profile
+        self.fresh = fresh
         self.session_id = ""
         self.stored_session_id = ""
         self.transport = _WatchChatTransport(self)
@@ -500,9 +502,9 @@ class _WatchCallChat:
     def open(self) -> None:
         """Resumes the bot's Bot Chat for the call (Eric, 2026-12-10, issue
         4309); a bot with none, or one that can't be resumed, gets a chat of the
-        call's own, as before."""
+        call's own, as before, and so does a call started on a fresh chat."""
         profile = {"profile": self.profile} if self.profile else {}
-        found = watch_jobs.bot_chat_session(self.rpc, self.profile)
+        found = None if self.fresh else watch_jobs.bot_chat_session(self.rpc, self.profile)
         if found:
             with self.lock:
                 self._seen = {}
@@ -1232,7 +1234,7 @@ class _LocalLiveWatchSession(watch_audio._WatchAudioSession):
                 return chat, True
         if len(chats) >= LOCAL_LIVE_WATCH_CHATS_PER_GRANT:
             raise watch_audio.WatchAudioFailure("busy", "This call has started as many chats as it may")
-        chat = _WatchCallChat(server, self.profile)
+        chat = _WatchCallChat(server, self.profile, fresh=self.bridge.grant.fresh_chat)
         opening = asyncio.get_running_loop().run_in_executor(_local_live_watch_executor, chat.open)
         try:
             await asyncio.wait_for(asyncio.shield(opening), LOCAL_LIVE_WATCH_CHAT_TIMEOUT_S)

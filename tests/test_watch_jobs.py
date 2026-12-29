@@ -2745,6 +2745,35 @@ def test_a_watch_calls_requests_run_in_the_bots_bot_chat(monkeypatch, tags):
     assert len(server.methods("session.create")) == 1
 
 
+def test_a_call_on_a_fresh_chat_leaves_the_bots_bot_chat_alone(tmp_path, tags):
+    """Eric 2026-12-29: a call the user started on a fresh chat runs its
+    ordinary requests in one chat of its own on the bot, and a renewal, which
+    may leave the choice out, keeps them there."""
+    server, relay = BotChatHermes(), RenewingRelay()
+    first, old = open_jobs_grant(tmp_path, server, relay, fresh_chat=True)
+    assert first["fresh_chat"] is True
+    assert start_joining(old, "how did I sleep")["status"] == "started"
+    server.emit("rt-1", "message.complete", {"text": "Well.", "status": "complete"})
+    renewed, new = open_jobs_grant(tmp_path, server, relay, carry_jobs_from=old.grant_id)
+    assert renewed["fresh_chat"] is True and new.fresh_chat is True
+    assert start_joining(new, "and today's plan")["status"] == "started"
+    assert [p["session_id"] for p in server.methods("prompt.submit")] == ["rt-1", "rt-1"]
+    [created] = server.methods("session.create")
+    assert created["profile"] == "coder"
+    assert server.methods("session.list") == [] and server.methods("session.resume") == []
+
+
+def test_a_grant_says_fresh_chat_only_when_asked(tmp_path):
+    server = FakeHermes()
+    plain, grant = open_jobs_grant(tmp_path, server, RenewingRelay())
+    assert "fresh_chat" not in plain and grant.fresh_chat is False
+    off, _ = open_jobs_grant(tmp_path, server, RenewingRelay(), fresh_chat=False)
+    assert "fresh_chat" not in off
+    with pytest.raises(api.core.TokenError) as refused:
+        open_jobs_grant(tmp_path, server, RenewingRelay(), fresh_chat="yes")
+    assert refused.value.status == 400
+
+
 def test_a_request_waits_for_another_devices_turn_in_the_bot_chat_to_end():
     """The Bot Chat is shared: a turn typed on the phone that runs when the call
     sends is never read as the job's, so the request waits for its end."""
