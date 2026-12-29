@@ -60,6 +60,7 @@ class _Model(BaseHTTPRequestHandler):
 
     holds: dict = {}
     heard: list = []  # each request's newest message
+    prompt_tokens = 7  # what it says a request's prompt took
 
     def log_message(self, *args: Any) -> None:
         pass
@@ -82,7 +83,7 @@ class _Model(BaseHTTPRequestHandler):
         text = content if isinstance(content, str) else " ".join(
             part.get("text", "") for part in content or [] if isinstance(part, dict))
         self.heard.append(text)
-        usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+        usage = {"prompt_tokens": self.prompt_tokens, "completion_tokens": 3, "total_tokens": self.prompt_tokens + 3}
         if not request.get("stream"):
             return self._json({"id": "x", "object": "chat.completion", "created": 0, "model": "fake-model",
                                "choices": [{"index": 0, "finish_reason": "stop",

@@ -167,7 +167,7 @@ def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], le
     else:
         profile, endpoint = _find_owner_chat(guest, chat_id, ledger, home)
     try:
-        page = guest_turns.read_messages(*endpoint, chat_id, before=before)
+        page = _read_page(endpoint, chat_id, before, _profile_home(home, profile), ledger)
     except guest_turns.GuestTurnError as exc:
         if exc.code == "not_found":
             raise GuestRefused("not_yours") from None
@@ -177,6 +177,31 @@ def page_for(guest: guest_records.Guest, chat_id: str, before: Optional[int], le
     raw = {m["id"]: m["text"] for m in page["messages"] if m["role"] == "user"}
     shown = with_media(page, guest, chat, files, chat_id, profile)
     return _with_authors(shown, chat, names or {}, ledger, chat_id, raw)
+
+
+_PAGE = 40  # messages, as guest_turns.read_messages reads
+
+
+def _read_page(endpoint: tuple, chat_id: str, before: Optional[int], profile_home: Path, ledger: guest_ledger.Ledger) -> dict:
+    """``guest_turns.read_messages``' page, a row Hermes joined shown as the messages it holds (guest_joined)."""
+    from . import guest_joined  # carried_display, which it reads, loads with Hermes' store alone
+
+    def sent(text: str) -> bool:
+        return guest_turns.prompt_digest(text) in ledger.sent_prompts(chat_id)
+
+    row = guest_joined.row_before(before)
+    whole = row == before  # asked with a row's own id: every message of the rows before it is before it
+    while True:
+        page = guest_turns.read_messages(*endpoint, chat_id, before=row, limit=_PAGE)
+        try:
+            messages = [message for message in guest_joined.split(page["messages"], profile_home, sent)
+                        if whole or message["id"] < before]
+        except (guest_joined.Unreadable, guest_ledger.LedgerReadError) as exc:
+            logger.info("Guest chat page unreadable (%s): refused", type(exc).__name__)
+            raise GuestRefused("unavailable") from None
+        if messages or not page["more"] or not page["messages"]:
+            return {**page, "messages": messages[-_PAGE:], "more": page["more"] or len(messages) > _PAGE}
+        row = page["messages"][0]["id"]  # none of these is shown: a page with none and more would end a client's paging
 
 
 def with_media(page: dict, guest: guest_records.Guest, chat: Optional[guest_ledger.Chat], files: Any,
@@ -325,6 +350,19 @@ _REMINDER = re.compile(r"\A\[Reminder for [^\]\n]{1,200}: shown in the chat, no 
 
 def reminder_note(name: str, text: str) -> str:
     return f"[Reminder for {name}: shown in the chat, no reply asked for]\n{text}"
+
+
+_INSIDE = re.compile(r"\n\n(?=\[)")
+
+
+def names_its_writer(text: str, noted: bool) -> bool:
+    """Whether a stored user row's first line says whose words it is: a guest's, or (``noted``) a reminder's."""
+    return bool(_FRAME.match(text) or (noted and _REMINDER.match(text.lstrip())))
+
+
+def starts_inside(text: str) -> bool:
+    """Whether another message's first line follows a blank line in ``text``."""
+    return any(_FRAME.match(text[at.end():]) or _REMINDER.match(text[at.end():]) for at in _INSIDE.finditer(text))
 
 
 def quote_guest_markers(text: str) -> str:

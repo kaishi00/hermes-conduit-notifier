@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import secrets
+import sqlite3
 import sys
 import threading
 import types
@@ -95,6 +96,15 @@ def api(monkeypatch):
     fake.close()
 
 
+def plain_store(root, *profiles):
+    """A store for each profile that joins no rows: a page is never read without one (test_guest_joined.py)."""
+    for profile in profiles:
+        home = root / "profiles" / profile
+        home.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(home / "state.db") as db:
+            db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, content TEXT)")
+
+
 @pytest.fixture
 def ledger(tmp_path):
     return ledger_module.Ledger(tmp_path / "root")
@@ -104,6 +114,7 @@ def ledger(tmp_path):
 def home(tmp_path, monkeypatch):
     monkeypatch.setattr(chats.room_rules, "in_a_room", lambda session_id, home=None: False)
     monkeypatch.setattr(chats, "_workstream_ids", lambda home: frozenset())
+    plain_store(tmp_path / "home", "laifu")
     return tmp_path / "home"
 
 

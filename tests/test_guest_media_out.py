@@ -9,6 +9,7 @@ import pytest
 
 from test_guest_loop import (FakeApi, FakeLane, KEY, _frame, _load, ROOT, add_guest, make_loop, peer,  # noqa: F401
                              replies, send, settle)
+from test_guest_chats import plain_store
 
 files = _load("conduit_push.guest_files", ROOT / "guest_files.py")
 handlers = _load("conduit_push.guest_handlers", ROOT / "guest_handlers.py")
@@ -35,6 +36,7 @@ def api(monkeypatch):
 
 @pytest.fixture
 def root(tmp_path):
+    plain_store(tmp_path / "hermes", "laifu", "kumo")
     return tmp_path / "hermes"
 
 

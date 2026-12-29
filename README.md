@@ -7382,6 +7382,13 @@ start from then on:
   the bot doesn't learn from them (no memory or skills), and the bot's other
   chats never see them.
 
+A guest's chat shows what was said in it, each message under whoever wrote it,
+also after Hermes compacts a long chat and keeps several messages as one. If
+Conduit can't tell what such a kept message is made of, it's left out for the
+guest. When a guest's message has the bot search or read past chats, it gets
+what that guest's chats show: the messages and the names of the tools used, not
+what a tool was given or answered. Your own chats and searches are unchanged.
+
 A guest can't change the bot's model or settings, and can't use its slash
 commands. In a guest's chat the bot can't use Conduit's tools that act for you
 (your phone, calls, notifications, rooms); it can still show cards, mark

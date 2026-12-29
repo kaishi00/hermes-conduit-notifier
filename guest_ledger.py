@@ -504,6 +504,12 @@ class Ledger:
                 "SELECT prompt_sha FROM turns WHERE chat_id=? AND retry_of IS NOT NULL AND prompt_sha IS NOT NULL",
                 (chat_id,))}
 
+    def sent_prompts(self, chat_id: str) -> set[str]:
+        """Digests of the complete prompts guests' turns sent in the chat."""
+        with self._read() as connection:
+            return set() if connection is None else {row[0] for row in connection.execute(
+                "SELECT prompt_sha FROM turns WHERE chat_id=? AND prompt_sha IS NOT NULL", (chat_id,))}
+
     def live_turns_of(self, guest_id: str) -> list[Turn]:
         """The guest's running or waiting turns, oldest first."""
         with self._read() as connection:
@@ -1132,6 +1138,12 @@ def guest_sessions_for_hooks(home: Path, guest_id: str) -> frozenset[str]:
         "SELECT id FROM chats WHERE started_by=? UNION SELECT s.session_id FROM turn_sessions s "
         "JOIN turns t ON t.id=s.turn_id JOIN chats c ON c.id=t.chat_id WHERE c.started_by=?",
         (guest_id, guest_id))), frozenset())
+
+
+def sent_for_hooks(home: Path, prompt_sha: str) -> bool:
+    """Whether a guest's turn sent a prompt with this digest."""
+    return _hook_read(home, lambda connection: connection.execute(
+        "SELECT 1 FROM turns WHERE prompt_sha=? LIMIT 1", (prompt_sha,)).fetchone() is not None, False)
 
 
 def chats_for_hooks(home: Path) -> tuple[dict[str, Chat], dict[str, str]]:

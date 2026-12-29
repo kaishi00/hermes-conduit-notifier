@@ -16,8 +16,9 @@ owner's bot.
 - Past-chat search in a guest's turn keeps only the chats
   ``guest_chats.can_see`` lets that guest see (the one rule: their record,
   their bots, their mode now, and the owner's plain chats only for a Shared
-  guest), and only on the turn's own bot. The owner's search drops every
-  Private chat's sessions.
+  guest), and only on the turn's own bot, and of those what their pages show
+  them (``guest_joined.seen``). The owner's search drops every Private
+  chat's sessions.
 
 A guest's turn in a chat the owner started runs with every tool that chat
 has, so there each call is also held to the tools the owner chose for guests
@@ -45,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import chat_done_tool, guest_chats, guest_ledger, guest_records, room_rules, show_tool
+from . import chat_done_tool, guest_chats, guest_ledger, guest_records, guest_turns, room_rules, show_tool
 
 REMINDERS_TOOL = "conduit_reminders"
 PHONE_TOOL = "conduit_guest_phone"
@@ -504,7 +505,7 @@ def _filtered(result: str, payload: Any, home: Path, turn: Any, profile: Any,
         if not isinstance(session_id, str) or not session_id:
             return _failed()
         if shown(session_id, ""):
-            return None
+            return _as_guests_see(payload, home, searched, payload) if guest else None
         return json.dumps({"success": False, "error": f"session_id not found: {session_id}"}, ensure_ascii=False)
     results = payload.get("results")
     if not isinstance(results, list) or not all(
@@ -513,12 +514,109 @@ def _filtered(result: str, payload: Any, home: Path, turn: Any, profile: Any,
         return _failed() if guest or any(session in result for session in hidden) else None
     kept = [entry for entry in results
             if shown(entry["session_id"], str(entry.get("parent_session_id") or ""))]
+    if guest:
+        return _as_guests_see({**payload, "results": kept, **({"count": len(kept)} if "count" in payload else {})}, home, searched, payload)
     if len(kept) == len(results):
         return None
     payload["results"] = kept
     if "count" in payload:
         payload["count"] = len(kept)
     return json.dumps(payload, ensure_ascii=False)
+
+
+# The lists of stored messages a past-chat search gives, in a chat it read or in each one it found.
+_MESSAGE_LISTS = ("bookend_start", "messages", "bookend_end", "later_user_messages")
+_MATCH = re.compile(r">>>(.*?)<<<", re.DOTALL)
+_BEFORE_MATCH, _AFTER_MATCH = 100, 200
+
+
+def _as_guests_see(payload: dict, home: Path, searched: Path, given: dict) -> Optional[str]:
+    """A search result with its chats' messages as their pages show them to a guest (``guest_joined``): what a user and
+    the bot said and the tools it used. No hidden note, compaction summary, tool's answer or what a tool was called with,
+    nor a match in one. None when that's all it had. ``given``: the result before its chats were chosen."""
+    from . import guest_joined  # Hermes' store loads with it
+
+    def sent(text: str) -> bool:
+        return guest_ledger.sent_for_hooks(home, guest_turns.prompt_digest(text))
+
+    found = isinstance(payload.get("results"), list)
+    chats = payload["results"] if found else [payload]
+    rows = guest_joined.seen(searched, [message["id"] for chat in chats for name in _MESSAGE_LISTS
+                                        for message in chat.get(name) or () if type(message.get("id")) is int], sent)
+    out = []
+    for chat in chats:
+        # What search finds comes back without what looks like a key: words read again here need the same.
+        chat = {**chat, **{name: [part for message in chat[name] for part in _shown_message(message, rows, found)]
+                           for name in _MESSAGE_LISTS if isinstance(chat.get(name), list)}}
+        for name in [name for name, value in chat.items() if name not in _MESSAGE_LISTS and isinstance(value, list)]:
+            del chat[name]  # nothing a Hermes that adds a list hasn't had checked
+        if chat.get("preview"):
+            start = " ".join(str(chat["preview"]).removesuffix("...").split())
+            if not any(start in " ".join(text.split()) for text in guest_joined.first_words(searched, chat["session_id"], sent)):
+                chat["preview"] = ""
+        if found and "snippet" in chat and chat.get("matched_role") != "session_title":
+            chat = _shown_match(chat, rows)
+        if chat is not None:
+            out.append(chat)
+    if found:
+        # Nor is it said that something hidden matched.
+        payload = {**payload, "results": out, **{name: len(out) for name in ("count", "sessions_searched")
+                                                 if name in payload and len(out) != len(given["results"])}}
+    else:
+        payload, = out
+    return None if payload == given else json.dumps(payload, ensure_ascii=False)
+
+
+def _shown_message(message: dict, rows: dict, redacted: bool) -> list[dict]:
+    row = rows.get(message.get("id"))
+    if row is None:
+        return []
+    message = dict(message)
+    calls = message.pop("tool_calls", None)
+    if row.role == "assistant" and isinstance(calls, list):
+        names = [{"function": {"name": name}} for name in guest_turns._tool_names(calls)]
+        message.update({"tool_calls": names} if names else {})
+    if row.as_stored or not row.texts:
+        return [message if row.as_stored else {**message, "content": ""}] if row.as_stored or message.get("tool_calls") else []
+    longest = len(message["content"]) if isinstance(message.get("content"), str) else 0
+    for key in ("content_truncated", "original_content_chars"):
+        message.pop(key, None)
+    texts = [_without_keys(text) if redacted else text for text in row.texts]
+    return [{**message, "content": text if len(text) <= longest else text[:longest] + "\u2026"} for text in texts if text]
+
+
+def _shown_match(chat: dict, rows: dict) -> Optional[dict]:
+    """The chat a search found with its match in words a guest sees, or None when it matched in none of them."""
+    given = str(chat.get("snippet") or "")
+    terms = [term for term in dict.fromkeys(_MATCH.findall(given)) if term.strip()] or [given.strip(". ")[:20]]
+    terms = [term for term in terms if term]
+    messages = [message if isinstance(message.get("content"), str) else {**message, "content": ""}  # a picture's
+                for name in _MESSAGE_LISTS for message in chat.get(name) or ()]
+    messages.sort(key=lambda message: message.get("id") != chat.get("match_message_id"))
+    for message in messages:
+        text, row = message["content"], rows[message["id"]]
+        if message["id"] == chat.get("match_message_id") and row.as_stored and (
+                row.role == "user" or any(term.lower() in row.texts[0].lower() for term in terms)):
+            return chat  # its own words, not what a tool of the bot's was called with
+        at = min((i for i in (text.lower().find(term.lower()) for term in terms) if i >= 0), default=-1)
+        if at < 0:
+            continue
+        start, end = max(0, at - _BEFORE_MATCH), at + _AFTER_MATCH
+        window = re.sub("|".join(re.escape(term) for term in sorted(terms, key=len, reverse=True)),
+                        lambda match: f">>>{match.group(0)}<<<", text[start:end], flags=re.IGNORECASE)
+        return {**chat, "match_message_id": message["id"], "matched_role": row.role,
+                "snippet": ("..." if start else "") + window + ("..." if end < len(text) else "")}
+    return None
+
+
+def _without_keys(text: str) -> str:
+    """The text as Hermes' search gives one: "" when this Hermes' own way of taking keys out can't be used."""
+    try:
+        from agent.redact import redact_derived_text
+
+        return str(redact_derived_text(text))
+    except Exception:  # noqa: BLE001 — never unredacted
+        return ""
 
 
 def _guest_view(home: Path, turn: GuestTurn, searched: Path,
