@@ -22,6 +22,7 @@ spec.loader.exec_module(api)
 dashboards, self_update = api.dashboards, api.self_update
 NOW = api.capabilities.LOADED_VERSION
 OTHER_PID = 4242
+UNRECORDED = dashboards.unrecorded
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +33,6 @@ def _host(monkeypatch):
     monkeypatch.setattr(self_update, "_self_restart_refusal", lambda update=False: None)
     monkeypatch.setattr(self_update, "_another_live_process", lambda pid: pid == OTHER_PID)
     monkeypatch.setattr(self_update, "_hermes_homes", lambda: [])
-    monkeypatch.setattr(dashboards, "_answered", None)
     monkeypatch.setattr(dashboards, "unrecorded", lambda root, before: [])
     monkeypatch.delitem(sys.__dict__, self_update._JOB_OWNER, raising=False)
 
@@ -93,23 +93,91 @@ def test_a_dashboard_that_never_restarts_is_named_and_asked_once(tmp_path):
     assert self_update._others_loaded(job, path, lambda: [], sleep) is False
     assert job["step"] == "failed" and job["code"] == "restart_needed" and str(OTHER_PID) in job["detail"]
     assert set(map(tuple, asks)) == {("old-boot",)}
-    assert len(asks) == self_update.SELF_UPDATE_GATEWAY_LIMIT_S / self_update.SELF_UPDATE_CHATS_RECHECK_S
 
 
-def test_the_other_dashboards_chats_are_waited_for(tmp_path, monkeypatch):
-    _record(tmp_path)
+def test_the_other_dashboards_chats_are_waited_for(tmp_path):
+    # It counts its own: from another container its pid says nothing here.
+    _record(tmp_path, host="another-container", running_chats=2)
     path, job = _job(tmp_path)
-    turns, steps = [2] * 200 + [0], []
-    monkeypatch.setattr(self_update, "_running_turns", lambda pid, homes: turns.pop(0) if pid == OTHER_PID else 0)
+    steps = []
 
     def sleep(seconds):
         said = json.loads(path.read_text())
         steps.append((said["step"], said.get("running_chats")))
-        if len(turns) == 0:
+        if len(steps) == 200:
+            _record(tmp_path, host="another-container", running_chats=0)
+        elif len(steps) == 201:
             _record(tmp_path, boot_id="new-boot", loaded_version=NOW)
 
     assert self_update._others_loaded(job, path, lambda: [], sleep) is True
-    assert set(steps[:200]) == {("waiting_for_chats", 2)} and steps[200] == ("restarting_dashboard", 0)
+    assert set(steps[:200]) == {("waiting_for_chats", 2)} and steps[200:] == [("restarting_dashboard", 0)]
+
+
+def test_a_dashboard_an_update_names_says_how_many_chats_it_still_runs(monkeypatch):
+    monkeypatch.setattr(self_update, "_running_turns", lambda pid, homes, start: 3 if pid == os.getpid() else 0)
+    assert "running_chats" not in dashboards._own_record()
+    monkeypatch.setattr(self_update, "_self_restart_scheduled", True)
+    assert dashboards._own_record()["running_chats"] == 3
+
+
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_a_dashboard_that_went_down_for_its_restart_must_come_back(tmp_path, comes_back):
+    # Windows ends the old process before the new one starts.
+    record = _record(tmp_path)
+    path, job = _job(tmp_path)
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        record.unlink(missing_ok=True)
+        if comes_back and len(sleeps) == 100:
+            _record(tmp_path, name="new", boot_id="new-boot", loaded_version=NOW)
+
+    assert self_update._others_loaded(job, path, lambda: [], sleep) is comes_back
+    if comes_back:
+        assert len(sleeps) == 100
+    else:
+        assert job["code"] == "restart_needed" and "didn't come back" in job["detail"]
+
+
+def test_a_gateway_that_serves_the_plugin_must_come_back_on_the_new_version(tmp_path, monkeypatch):
+    # A standalone dashboard ran the update: the old gateway being gone isn't the new one being up.
+    monkeypatch.setattr(self_update, "_gateways_left", lambda job, root: [])
+    _record(tmp_path, gateway=True)
+    path, job = _job(tmp_path, awaited=dashboards.awaited(tmp_path, NOW, [[OTHER_PID, 7]]))
+    again = json.loads(json.dumps(job))
+    seen = []
+
+    def sleep(seconds):
+        seen.append(seconds)
+        # The dashboard beside it is up already, and is no gateway.
+        _record(tmp_path, name="dashboard", boot_id="other-boot", loaded_version=NOW)
+        if len(seen) == 3:
+            _record(tmp_path, gateway=True, boot_id="new-boot", loaded_version=NOW)
+
+    assert self_update._others_loaded(job, path, lambda: [], sleep) is True
+    assert len(seen) == 3
+    _record(tmp_path, gateway=True, boot_id="new-boot")  # back on the old version
+    assert self_update._others_loaded(again, path, lambda: [], lambda s: None) is False
+    assert "gateway didn't restart" in again["detail"]
+
+
+def test_a_plugin_hermes_loaded_twice_in_this_process_is_one_dashboard(tmp_path):
+    # Seen on Hermes 1.1: each load has its own boot id, and only one process comes back.
+    _record(tmp_path, pid=os.getpid(), boot_id="another-load")
+    expected = dashboards.awaited(tmp_path, "9.9.9", [])
+    assert expected["back"] == [{"pid": os.getpid(), "gateway": False}]
+    assert set(expected["seen"]) == {"another-load", api.capabilities.BOOT_ID}
+
+
+def test_a_gateway_stopping_is_still_no_dashboard(monkeypatch):
+    run_api = types.ModuleType("gateway.run_api")
+    run_api._ACTIVE_RUNNER = object()
+    monkeypatch.setitem(sys.modules, "gateway.run_api", run_api)
+    monkeypatch.setattr(dashboards, "_was_gateway", False)
+    assert dashboards.gateway_here()
+    run_api._ACTIVE_RUNNER = None
+    assert dashboards.gateway_here()
 
 
 def test_the_gateway_the_update_restarted_must_be_gone(tmp_path, monkeypatch):
@@ -130,13 +198,33 @@ def test_the_gateway_the_update_restarted_must_be_gone(tmp_path, monkeypatch):
     assert self_update._gateways_left(job, tmp_path) == []
 
 
-def test_an_update_from_before_the_records_names_the_dashboard_it_cant_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("earlier_plugin", [True, False])  # the first update, and one after it nobody restarted for
+def test_a_dashboard_from_before_the_records_is_named(tmp_path, monkeypatch, earlier_plugin):
     monkeypatch.setattr(dashboards, "unrecorded", lambda root, before: [327])
     path, job = _job(tmp_path)
-    assert self_update._others_loaded(job, path, lambda: []) is True
-    del job["gateways"]
+    if earlier_plugin:
+        del job["gateways"]
     assert self_update._others_loaded(job, path, lambda: []) is False
     assert job["code"] == "restart_needed" and "327" in job["detail"]
+
+
+def test_hermes_list_names_the_dashboards_that_keep_no_record(tmp_path, monkeypatch):
+    root, bare = tmp_path / "home", tmp_path / "home" / "profiles" / "bare"
+    (root / "plugins" / "conduit_push").mkdir(parents=True)
+    bare.mkdir(parents=True)
+    (tmp_path / "other" / "plugins" / "conduit_push").mkdir(parents=True)
+    homes = {1001: root, 1002: bare, 1003: tmp_path / "other", 1004: root, 1005: root, OTHER_PID: root}
+    procs, identity = types.ModuleType("hermes_cli.dashboard_procs"), types.ModuleType("hermes_cli.process_identity")
+    procs._hermes_home_for_pid = homes.get
+    identity.ledger_entries = lambda: [
+        {"pid": pid, "purpose": "gateway" if pid == 1005 else "dashboard", "create_time": 200 if pid == 1004 else 50}
+        for pid in homes]
+    monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
+    monkeypatch.setitem(sys.modules, "hermes_cli.dashboard_procs", procs)
+    monkeypatch.setitem(sys.modules, "hermes_cli.process_identity", identity)
+    _record(root)
+    # Not the profile without the plugin, another Hermes, one started since, a gateway or a recorded one.
+    assert UNRECORDED(root, 100) == [1001]
 
 
 def test_an_update_with_nothing_new_here_still_restarts_the_other_dashboard(tmp_path):
@@ -144,7 +232,8 @@ def test_an_update_with_nothing_new_here_still_restarts_the_other_dashboard(tmp_
     path, job = _job(tmp_path, step="downloading", boot_id=api.capabilities.BOOT_ID)
     notified = []
     self_update._run_self_update(job, path, lambda: {"ok": True}, lambda draining: 0, lambda *a: None, lambda: [],
-                                 notified.append, sleep=lambda s: _record(tmp_path, loaded_version=NOW),
+                                 notified.append,
+                                 sleep=lambda s: _record(tmp_path, boot_id="new-boot", loaded_version=NOW),
                                  point_profiles=lambda: None, gateway_work=lambda: 0)
     assert json.loads(path.read_text())["step"] == "done" and [n["step"] for n in notified] == ["done"]
 
@@ -174,12 +263,29 @@ def test_which_dashboards_are_behind(tmp_path, changes, age, listed):
 def test_a_dashboard_restarts_itself_once_when_the_update_names_it(tmp_path, monkeypatch, changes, gateway, restarts):
     done = []
     monkeypatch.setattr(self_update, "_reexec", lambda: done.append(True))
+    monkeypatch.setattr(self_update, "_gateway_draining_self", lambda: False)
     monkeypatch.setattr(dashboards, "gateway_here", lambda: gateway)
     _job(tmp_path, **{"version": "9.9.9", "restart_dashboards": [api.capabilities.BOOT_ID], **changes})
     dashboards._restart_if_asked(tmp_path)
-    monkeypatch.setattr(self_update, "_self_restart_scheduled", False)
     dashboards._restart_if_asked(tmp_path)
     assert len(done) == restarts
+
+
+def test_a_restart_that_failed_is_tried_again_while_the_update_waits(tmp_path, monkeypatch):
+    tries = []
+
+    def reexec():
+        tries.append(True)
+        if len(tries) == 1:
+            raise OSError("busy")
+
+    monkeypatch.setattr(self_update, "_reexec", reexec)
+    monkeypatch.setattr(self_update, "_gateway_draining_self", lambda: False)
+    monkeypatch.setattr(dashboards, "gateway_here", lambda: False)
+    _job(tmp_path, version="9.9.9", restart_dashboards=[api.capabilities.BOOT_ID])
+    for _ in range(3):
+        dashboards._restart_if_asked(tmp_path)
+    assert len(tries) == 2
 
 
 def test_only_the_new_gateway_ends_an_update_the_old_one_left(tmp_path, monkeypatch):

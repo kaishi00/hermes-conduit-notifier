@@ -374,6 +374,9 @@ SELF_UPDATE_CHATS_LIMIT_S = 7200.0
 # While the update waits on another process, its job says so at least this often:
 # a quiet one reads as over (SELF_UPDATE_STALE_S).
 SELF_UPDATE_STILL_WAITING_S = 600.0
+# A process that stopped for its restart has this long to come up: Hermes may set up its
+# install first, which took two and a half minutes on a slow host.
+SELF_UPDATE_COMES_BACK_S = 600.0
 # The restarted dashboard notifies once it has had a moment to come up.
 SELF_UPDATE_NOTIFY_DELAY_S = 5.0
 # A job that hasn't moved for this long is over, however it was left.
@@ -1337,6 +1340,7 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
         # What must be gone before the update is done, whichever process ends it. On disk before
         # the restart, which can take this process with it.
         job["gateways"] = [list(gateway) for gateway in gateways_before]
+        job["awaited"] = dashboards.awaited(path.parent, version, job["gateways"])
         # When the gateway's own wait began, for Conduit's "restarts by".
         job["gateway_restart_at"] = time.time()
         with contextlib.suppress(OSError):
@@ -1430,10 +1434,10 @@ def _gateways_left(job: Dict[str, Any], root: Path) -> List[int]:
 
 
 def _others_behind(job: Dict[str, Any], root: Path) -> bool:
-    """Whether another process still runs the old plugin. A job from a plugin before the
-    dashboards' records names no gateways."""
+    """Whether another process still runs the old plugin, or hasn't come back with the new one."""
     return bool(dashboards.behind(root, job.get("version")) or _gateways_left(job, root)
-                or ("gateways" not in job and dashboards.unrecorded(root, _job_time(job.get("started_at")))))
+                or ("awaited" in job and dashboards.not_back(root, job.get("version"), job["awaited"]))
+                or dashboards.unrecorded(root, _job_time(job.get("started_at"))))
 
 
 def _others_loaded(job: Dict[str, Any], path: Path, homes: Callable[[], List[Path]],
@@ -1441,6 +1445,8 @@ def _others_loaded(job: Dict[str, Any], path: Path, homes: Callable[[], List[Pat
     """Waits until every other process of this Hermes runs the updated plugin, asking its
     dashboards to restart themselves. False once the job says which one didn't."""
     root = path.parent
+    if "awaited" not in job:
+        job["awaited"] = dashboards.awaited(root, job["version"], [])
     # Restarts a dashboard once: one that comes back on the old version isn't asked again.
     asked: Set[Tuple[Any, Any]] = set()
     said: Optional[Dict[str, Any]] = None
@@ -1448,13 +1454,14 @@ def _others_loaded(job: Dict[str, Any], path: Path, homes: Callable[[], List[Pat
     while True:
         late = dashboards.behind(root, job["version"])
         gateways = _gateways_left(job, root)
-        if not late and not gateways:
+        missing = dashboards.not_back(root, job["version"], job["awaited"])
+        if not late and not gateways and not missing:
             break
         for record in late:
             if (record.get("host"), record["pid"]) not in asked:
                 asked.add((record.get("host"), record["pid"]))
                 job["restart_dashboards"] = [*job.get("restart_dashboards", []), record.get("boot_id")]
-        chats_running = sum(_running_turns(record["pid"], homes()) for record in late)
+        chats_running = sum(record.get("running_chats") or 0 for record in late)
         draining = bool(gateways) and _gateway_draining()
         for key in ("gateway_stage", "running_chats"):
             job.pop(key, None)
@@ -1466,12 +1473,21 @@ def _others_loaded(job: Dict[str, Any], path: Path, homes: Callable[[], List[Pat
             job.update(step="restarting_dashboard", running_chats=0)
         # Work it lets finish is no sign that a restart isn't coming.
         idle = 0.0 if chats_running or draining else idle + SELF_UPDATE_CHATS_RECHECK_S
-        if idle > SELF_UPDATE_GATEWAY_LIMIT_S or waited >= SELF_UPDATE_CHATS_LIMIT_S:
-            if gateways:
+        limit = SELF_UPDATE_GATEWAY_LIMIT_S if late or gateways else SELF_UPDATE_COMES_BACK_S
+        if idle > limit or waited >= SELF_UPDATE_CHATS_LIMIT_S:
+            if gateways or (not late and any(one["gateway"] for one in missing)):
+                also = ", ".join(str(record["pid"]) for record in late)
                 _self_update_failed(job, "The plugin is updated, but the gateway didn't restart. "
-                                         "Run hermes gateway status on the host.")
-            else:
+                                         "Run hermes gateway status on the host."
+                                    + (f" The Hermes dashboard beside it (process {also}) needs a restart too"
+                                       if also else ""))
+            elif late:
                 _dashboard_left(job, [record["pid"] for record in late])
+            else:
+                named = ", ".join(str(one["pid"]) for one in missing)
+                _self_update_failed(job, "The plugin is updated, but another dashboard of this Hermes didn't come "
+                                         f"back from its restart (it was process {named}). Start it again",
+                                    "restart_needed")
             return False
         now_says = {key: job.get(key) for key in ("step", "running_chats", "restart_dashboards")}
         if now_says != said or quiet >= SELF_UPDATE_STILL_WAITING_S:
@@ -1480,21 +1496,19 @@ def _others_loaded(job: Dict[str, Any], path: Path, homes: Callable[[], List[Pat
         sleep(SELF_UPDATE_CHATS_RECHECK_S)
         waited += SELF_UPDATE_CHATS_RECHECK_S
         quiet += SELF_UPDATE_CHATS_RECHECK_S
-    for key in ("gateway_stage", "running_chats", "restart_dashboards"):
+    for key in ("gateway_stage", "running_chats", "restart_dashboards", "awaited"):
         job.pop(key, None)
-    if "gateways" not in job:
-        # This update started on a plugin from before the records: a dashboard that keeps none
-        # can't be asked, only named.
-        old = dashboards.unrecorded(root, _job_time(job.get("started_at")))
-        if old:
-            _dashboard_left(job, old)
-            return False
+    # One still on a plugin from before the records can't be asked, only named, until it's restarted.
+    old = dashboards.unrecorded(root, _job_time(job.get("started_at")))
+    if old:
+        _dashboard_left(job, old)
+        return False
     return True
 
 
 def _dashboard_left(job: Dict[str, Any], pids: List[int]) -> None:
     named = ", ".join(str(pid) for pid in pids)
-    _self_update_failed(job, f"Another Hermes dashboard on this host still runs the old plugin (process {named}). "
+    _self_update_failed(job, f"Another dashboard of this Hermes still runs the old plugin (process {named}). "
                              "Restart it to finish the update", "restart_needed")
 
 

@@ -438,6 +438,11 @@ def test_a_gateways_running_check_that_fails_keeps_todays_re_exec(monkeypatch, t
     assert execs == [True]
 
 
+def _by_an_earlier_boot(job):
+    """The job as the process before this one left it."""
+    return {**job, "boot_id": "old", "awaited": {**job["awaited"], "seen": ["old"]}}
+
+
 def test_a_hosted_gateway_update_stays_pending_while_it_drains_and_the_new_boot_finishes_it(monkeypatch, tmp_path):
     job, scheduled, execs = _run_hosted_update(monkeypatch, tmp_path, after_state="draining", limit=0.0)
     scheduled.pop(0)[1]()
@@ -446,8 +451,7 @@ def test_a_hosted_gateway_update_stays_pending_while_it_drains_and_the_new_boot_
     # The old process still draining reads the job as under way, not failed.
     assert api.self_update.self_update_status(path, notify=lambda job: None)["step"] == "restarting_dashboard"
     # The new boot (new boot_id, new pid) loads the updated plugin and finishes the job.
-    job.update(boot_id="old-boot", pid=2**31, version=api.capabilities.LOADED_VERSION)
-    path.write_text(json.dumps(job))
+    path.write_text(json.dumps(_by_an_earlier_boot({**job, "pid": 2**31, "version": api.capabilities.LOADED_VERSION})))
     notified = []
     done = api.self_update.finish_self_update_after_restart(path, notified.append, delay=0)
     assert done["step"] == "done" and done["loaded_version"] == api.capabilities.LOADED_VERSION
@@ -2375,7 +2379,7 @@ def test_edits_hermes_kept_in_a_stash_are_noted_through_the_reload(monkeypatch, 
     assert STASH_OUTPUT not in json.dumps(job)
     # The restarted dashboard (a new boot, the new version loaded) finishes the saved job and keeps it.
     path = tmp_path / api.self_update.SELF_UPDATE_FILE
-    path.write_text(json.dumps({**job, "boot_id": "old", "version": api.capabilities.LOADED_VERSION}))
+    path.write_text(json.dumps(_by_an_earlier_boot({**job, "version": api.capabilities.LOADED_VERSION})))
     notified = []
     finished = api.self_update.finish_self_update_after_restart(path, notified.append, delay=0)
     assert finished["step"] == "done" and finished["local_edits_stashed"] is True

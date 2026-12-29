@@ -751,8 +751,8 @@ notes:
     this process, so when the gateway hosts the dashboard an update lets that gateway's restart
     replace it instead of re-execing in the middle of its shutdown.
     It also tells whether a gateway the update restarted is still the old process, which holds the
-    update open. An update started on a plugin from before the dashboards' records names the other
-    `hermes dashboard` processes of this home it can't restart, from hermes_cli.process_identity's
+    update open. An update names the `hermes dashboard` processes of this home still on a plugin from
+    before the dashboards' records, which it can't restart, from hermes_cli.process_identity's
     ledger_entries and hermes_cli.dashboard_procs' _hermes_home_for_pid; without them it names none.
     Restart now's force (POST /self/gateway-work/restart-now?force=true) restarts a gateway systemd
     runs with `systemctl restart --no-block`, using hermes_cli.gateway's supports_systemd_services,

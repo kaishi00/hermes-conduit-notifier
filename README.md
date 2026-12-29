@@ -8501,9 +8501,9 @@ while it runs:
   itself in `<HERMES_HOME>/conduit-dashboards/`, and restarts itself, its own
   chats done, when an update started in another one names it. One that doesn't
   within three minutes of having no chat running ends the job `restart_needed`
-  with its process id. An update that starts on a plugin from before these
-  records can't restart the other dashboard and names it the same way: restart
-  that one by hand once. A second call while one
+  with its process id, and so does one that stops and isn't back within ten. A
+  dashboard still on a plugin from before these records can't be asked and is
+  named the same way: restart that one by hand once. A second call while one
   runs answers the same job. From Hermes 1.0.4 Hermes' pull loads the new
   files into the running dashboard; the job stays with the load that started
   it, and the new load answers for it from there. A host that can't restart itself (a Hermes
