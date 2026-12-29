@@ -269,9 +269,9 @@ def test_a_film_the_engine_holds_goes_back_to_a_computer(client):
     (folder / ".conduit-studio" / "state.json").write_bytes(STATE)
     (folder / ".conduit-studio" / "mirror.json").write_text("{}")
     (folder / ".conduit-studio" / "cuts" / "working.mp4").write_bytes(CLIP)
-    # Studio's small copies (one still being written) and exports, made again where the film goes, and the host's
+    # Studio's small copies (one still being written), exports and shelf stills, made again where the film goes, and the host's
     # own sessions: none of them go; a folder of the film's own named proxies does
-    for made in ("proxies/a1.mp4", "proxies/a1.mp4.3633971.1797332544798.mp4", "export/film.mp4"):
+    for made in ("proxies/a1.mp4", "proxies/a1.mp4.3633971.1797332544798.mp4", "export/film.mp4", "stills/a1.jpg"):
         (folder / ".conduit-studio" / made).parent.mkdir(parents=True, exist_ok=True)
         (folder / ".conduit-studio" / made).write_bytes(CLIP)
     (folder / ".conduit-studio" / "codex.json").write_text("{}")

@@ -58,10 +58,11 @@ _move_file_limiter = core._MintLimiter(MOVE_FILE_LIMIT, MOVE_FILE_WINDOW_S,
 SCAN_FILES = 400_000
 SCAN_S = 90.0
 SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", ".cache", "backups", "proc", "sys"}
-# Studio's own folders that stay where the film was, made again where it goes (the small copies it plays and its
-# exports, files the engine is still writing among them), and its own files that belong to the host (where its copy
-# for the phone went, Codex's and Claude Code's sessions here): as the desktop's move leaves them (move.ts)
-STAYS_IN_DATA = {"proxies", "export"}
+# Studio's own folders that stay where the film was, made again where it goes (the small copies it plays, its exports
+# and its shelf clips' stills, files the engine is still writing among them), and its own files that belong to the
+# host (where its copy for the phone went, Codex's and Claude Code's sessions here): as the desktop's move leaves
+# them (move.ts)
+STAYS_IN_DATA = {"proxies", "export", "stills"}
 LOCAL_FILES = {"mirror.json", "codex.json", "claude.json", "claude-mcp.json"}
 # files Studio is still writing in its own folder, gone before they'd be fetched, so a bring-back listing one would
 # stop (a render or cut before its rename, the picture before its sound, the frames it spills while composing, a
