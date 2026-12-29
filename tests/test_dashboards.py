@@ -27,6 +27,8 @@ UNRECORDED = dashboards.unrecorded
 
 @pytest.fixture(autouse=True)
 def _host(monkeypatch):
+    # This module's own watch may have seen another test's gateway in this process.
+    monkeypatch.setattr(dashboards, "_was_gateway", False)
     monkeypatch.setattr(self_update, "_self_restart_scheduled", False)
     monkeypatch.setattr(self_update, "_self_update_thread", None)
     monkeypatch.setattr(self_update, "_self_update_job", None)
@@ -138,6 +140,15 @@ def test_a_dashboard_that_went_down_for_its_restart_must_come_back(tmp_path, com
         assert len(sleeps) == 100
     else:
         assert job["code"] == "restart_needed" and "didn't come back" in job["detail"]
+
+
+def test_a_dashboard_that_went_down_is_named_beside_one_that_stayed_old(tmp_path):
+    down = _record(tmp_path, name="down", pid=5, host="another-container")
+    _record(tmp_path)
+    path, job = _job(tmp_path)
+    assert self_update._others_loaded(job, path, lambda: [], lambda s: down.unlink(missing_ok=True)) is False
+    assert job["code"] == "restart_needed" and f"(process {OTHER_PID})" in job["detail"]
+    assert "hasn't come back from its restart (it was process 5)" in job["detail"]
 
 
 def test_a_gateway_that_serves_the_plugin_must_come_back_on_the_new_version(tmp_path, monkeypatch):

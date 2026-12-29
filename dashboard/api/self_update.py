@@ -1482,7 +1482,11 @@ def _others_loaded(job: Dict[str, Any], path: Path, homes: Callable[[], List[Pat
                                     + (f" The Hermes dashboard beside it (process {also}) needs a restart too"
                                        if also else ""))
             elif late:
-                _dashboard_left(job, [record["pid"] for record in late])
+                old = [record["pid"] for record in late]
+                _dashboard_left(job, old)
+                down = ", ".join(str(one["pid"]) for one in missing if not one["gateway"] and one["pid"] not in old)
+                if down:
+                    job["detail"] += f". Another hasn't come back from its restart (it was process {down})"
             else:
                 named = ", ".join(str(one["pid"]) for one in missing)
                 _self_update_failed(job, "The plugin is updated, but another dashboard of this Hermes didn't come "
