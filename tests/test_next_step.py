@@ -162,3 +162,50 @@ def test_the_new_way_offers_it_with_words_that_are_true(runtime,home,monkeypatch
         assert 'then' in tools[name]['parameters']['properties'],name
     assert work.COMES_BACK not in tools['work_start']['description'] and work.LANDS_HERE in tools['work_start']['description']
     assert tools['work_send']['parameters']['required']==['ref']
+
+
+def test_only_the_bot_chat_plans_a_step_and_only_for_its_own_work(runtime,on,hermes,wakes,monkeypatch):
+    review(hermes)
+    with monkeypatch.context() as m:
+        m.setattr(work,'is_bot_chat',lambda *a:False)
+        sent=work._send(on.home,on,work.work_broker.Broker(on.home),on.get('W1'),{'text':'Look at this.','then':STEP},'another-chat')
+    assert sent['ok'] and "wasn't kept" in sent['note'] and not rt.planned(on,'W1')
+    on.update('W1',requested_by={'by':'user','via':'room','room':'r','session':'s'})
+    assert not call('work_send',{'ref':'W1','then':STEP})['ok'] and not rt.planned(on,'W1')
+
+
+def test_work_started_again_from_another_chat_leaves_its_step_behind(runtime,on,hermes,wakes):
+    review(hermes,then=STEP)
+    assert call('work_stop',{'ref':'W1'})['ok']
+    assert work._send(on.home,on,work.work_broker.Broker(on.home),on.get('W1'),{'text':'Start over.'},'another-chat')['ok']
+    assert not rt.planned(on,'W1')
+
+
+@pytest.mark.parametrize('how',['resolved','taken back'])
+def test_a_step_still_waiting_goes_with_its_result_or_when_taken_back(how,runtime,on,hermes,wakes,monkeypatch):
+    review(hermes,then=STEP)
+    monkeypatch.setattr(work,'WAKE_BUSY_RETRY_S',60)
+    busy=[True]
+    monkeypatch.setattr(work,'_coordinator_busy',lambda *a:busy[0])
+    end(runtime,'Two fixes needed.','completed')
+    assert not wakes
+    if how=='resolved':on.update('W1',closed_at=time.time(),resolved_by='user')
+    else:assert call('work_send',{'ref':'W1','then':''})['ok']
+    busy[0]=False
+    work.flush_wakes()
+    assert not wakes and not on.outbox_pending()
+    assert len(runtime.messages[BOT_CHAT])==(how!='resolved')
+
+
+def test_a_step_follows_a_report_that_goes_the_ordinary_way(runtime,on,hermes,wakes,monkeypatch):
+    review(hermes,then=STEP)
+    assert call('work_progress',{'assignment':'completed'},WORKER)['ok']
+    order=[]
+    queue=work._queue_wake
+    monkeypatch.setattr(work,'_queue_wake',lambda home,chat,line,*a,**k:order.append(STEP in line) or queue(home,chat,line,*a,**k))
+    call('work_read',{'ref':'W1'},WORKER)
+    work.step_started(WORKER,'terminal',{'command':'ls'},tool_call_id='late');work.step_ended(WORKER,'terminal',tool_call_id='late',status='ok',result={'exit_code':0})
+    end(runtime,'Two fixes needed.',None)
+    assert order==[False,True]
+    (_,text),=wakes
+    assert text.index('Two fixes needed.')<text.index(STEP)

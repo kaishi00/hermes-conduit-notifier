@@ -51,6 +51,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import contextlib
+import dataclasses
 import contextvars
 import hashlib
 import itertools
@@ -4599,7 +4600,8 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
     text = str(args.get("text") or "").strip()
     # The step the Bot Chat takes once this is finished: its own work's only, as the result it goes on from is.
     plans = (work_runtime.enabled(home) and work_runtime.coordinated(store) and not (in_room or origin or _call_of(work))
-             and _watched(work) and is_bot_chat(coordinator, home))
+             and is_bot_chat(coordinator, home)
+             and work_worker_ask.ordinary(dataclasses.replace(work, closed_at=0.0), work.coordinator))
     if not text and plans and "then" in args:
         return _plan_step(store, work, _next_step(args))
     if not text:
@@ -4666,9 +4668,9 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
     if newer:
         words += work_intent.NEWER
     # Before the send, since its turn may end before the send returns. Work put away or stopped leaves its old step behind.
-    planned = work_runtime.planned(store, work.ref) if plans else ""
-    step = _next_step(args) if "then" in args else "" if work.closed_at or work.status == "stopped" else planned
-    if step != planned:
+    planned = work_runtime.planned(store, work.ref)
+    step = _next_step(args) if plans and "then" in args else "" if work.closed_at or work.status == "stopped" else planned
+    if step != planned or plans and "then" in args and not step:
         work_runtime.plan(store, work.ref, step)
     sent = _deliver(store, broker, work, words, how, answer=text if quoted and since and not origin else "", since=since,
                     own=own, said=text, decision=decision, who=origin.ref if origin else "coordinator",
@@ -4677,6 +4679,8 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
         work_runtime.plan(store, work.ref, planned)
     if step and sent.get("ok"):
         sent["note"] += f" You're woken once it's finished, to go on: «{step}»."
+    if args.get("then") and not plans and sent.get("ok") and work_runtime.enabled(home):
+        sent["note"] += " then wasn't kept: only the Bot Chat plans a step, for work of its own."
     if newer and sent.get("ok"):
         sent["note"] += f" The user wrote in its chat since: «{_cut(newer, 220)}». That's newer and wins where it differs; {work.ref} was told so."
     if softened and sent.get("outcome") in ("steered", "queued"):
@@ -8097,7 +8101,9 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
                 and text in ('Still working.','[SILENT]') and work_runtime.enabled(home)
                 and line.startswith(f'- {work.ref} needs judgment; objective not confirmed. ')):
             from . import work_retired
-            if work_retired.duplicate(store,settled,line):return
+            if work_retired.duplicate(store,settled,line):
+                _queue_steps(store, work.ref)
+                return
         # Only for the Bot Chat: a group room can't show a review yet.
         options = _options_line(work, text, store) if not failed and not screen else ""
         if (text and not (failed or interrupted or screen or _call_of(work)) and _watched(work)
@@ -8114,8 +8120,16 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
                 with store._db(write=False) as con:
                     check = _review_key(con, settled) or check
         _report(home, work, line, kind="call" if _call_of(work) else "work", bot_chat_extra=options, check=check)
+        _queue_steps(store, work.ref)  # after the report it goes on from
         if shown:
             _shown_named(store, work.ref, shown_turn)
+
+
+def _queue_steps(store: work_store.Store, ref: str) -> None:
+    """What the Bot Chat planned to do once this workstream finished, for its next work update (work_runtime.finish)."""
+    if work_runtime.enabled(store.home):
+        for row in work_runtime.steps_due(store, ref):
+            _queue_line_row(store.home, row)
 
 
 def _keep_agent_work(session_id: str, works_for: tuple[str, str]) -> None:
@@ -9753,6 +9767,8 @@ def _app_manage_act(store: work_store.Store, ref: str, action: str) -> dict:
     else:
         # Stamps its change, so the coordinator's next note shows it's back.
         done = store.update(work.ref, closed_at=0.0, resolved_by="", reopened_at=now)
+        if done is not None and work_runtime.planned(store, work.ref):
+            work_runtime.plan(store, work.ref, "")  # the bot's plan was for before they resolved it
     if done is None:
         current = store.get(work.ref)
         status = current.status if current else work.status
@@ -11037,6 +11053,12 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
                 _hold_wake(home,coordinator,[line for _,line in steps],set(),set(),set(),[item for item,_ in steps],
                            held_since or time.monotonic(),WAKE_BUSY_RETRY_S,set())
                 keep=[pair for pair in keep if pair not in steps]
+        if not keep:return
+        items,lines=map(list,zip(*keep))
+    if len(items)==len(lines) and any(item.startswith(work_runtime.STEP) for item in items):
+        # One taken back since, or withdrawn with its result, isn't sent.
+        due={row['id'] for row in work_runtime.steps_due(work_store.Store(home))}
+        keep=[(item,line) for item,line in zip(items,lines) if not item.startswith(work_runtime.STEP) or item in due]
         if not keep:return
         items,lines=map(list,zip(*keep))
     # Before helper catch-up and before coordinator submission. Mixed batches
