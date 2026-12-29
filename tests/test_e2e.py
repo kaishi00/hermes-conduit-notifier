@@ -114,7 +114,8 @@ def test_sealed_event_hides_content_and_round_trips():
     event = _clarify_event()
     sealed = e2e.seal_event(event, keys, installation_id=INSTALLATION, gateway_id=GATEWAY, now=1_760_000_000)
     wire = json.dumps(sealed)
-    for secret_text in ("Deploy to prod?", "sess-1", "default", "Yes"):
+    # "Yes" in its quotes: three letters alone turn up in the ciphertext by chance now and then.
+    for secret_text in ("Deploy to prod?", "sess-1", "default", '"Yes"'):
         assert secret_text not in wire
     assert sealed["type"] == "input.needed"
     assert sealed["event_id"] == sealed["e2e"]["msg"]
