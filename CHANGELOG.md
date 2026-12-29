@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.362.0 (2026-12-29)
+
+### New and improved
+
+- Pulse can bring up the birthday someone keeps in another calendar, such as the Chinese or Hebrew one, and their
+  anniversary: two weeks ahead, the day before and on the day. Each is off until you turn it on for that person in
+  Conduit, under Settings > Calendar & phone > People. The next iPhone app version adds the switches.
+
 ## 0.361.0 (2026-12-28)
 
 ### New and improved
