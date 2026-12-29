@@ -294,8 +294,10 @@ class _Chat:
         return None if parts is None else [self._part(uid, *part) for uid, part in zip(uids, parts)]
 
     def _stored(self, uids: list[str]) -> list[Part]:
-        """Those of the messages ``uids`` names that the store has, as it first had each."""
-        first = ((uid, next((copy for copy in self.copies(uid) if copy[5] is None and copy[2].strip()), None)) for uid in uids)
+        """Those of the messages ``uids`` names that the store has, as it first had each. Not one with any row kept as
+        hidden, the joined one too: what that hid isn't known here."""
+        first = ((uid, next((copy for copy in self.copies(uid) if copy[5] is None and copy[2].strip()), None)) for uid in uids
+                 if not any(copy[3] == "hidden" for copy in self.copies(uid)))
         return [self._part(uid, copy[2], copy[3], carried_display._metadata(copy[4])) for uid, copy in first if copy]
 
     def _part(self, uid: str, text: str, kind: Any, metadata: dict) -> Part:

@@ -27,6 +27,7 @@ def rows(host: Host, sql: str, *values: object) -> list:  # noqa: F811
 def chat(host: Host) -> str:  # noqa: F811
     """An owner's chat with a hidden note, one Hermes joined to a guest's words, and a tool's call and answer."""
     chat = owners(host, "Talk about marmalade")[0]
+    early = joined(host, "Ada", "private")
     host.kill()
     with contextlib.closing(sqlite3.connect(host.bot_home / "state.db", timeout=20)) as db, db:
         def add(role: str, content: str, kind=None, live=1, uid=None, held=None, calls=None, tool=None) -> str:
@@ -45,6 +46,7 @@ def chat(host: Host) -> str:  # noqa: F811
         add("tool", "toolanswer rhodium", tool="read_file")
         add("assistant", "done with marzipan")
     host.start()
+    until_taken(early, "Are you back?")  # a join is refused, and not asked again, while the gateway still starts
     return chat
 
 

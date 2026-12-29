@@ -180,6 +180,12 @@ def test_of_a_row_that_cant_be_taken_apart_the_messages_the_store_has_are_shown(
     assert chat.seen() == [M]
 
 
+def test_of_a_row_kept_as_hidden_that_cant_be_taken_apart_its_own_message_stays_out(chat):
+    own, other = chat.put(*OWNER, live=False), chat.put(*MEI, live=False)
+    chat.put("Not their words", "hidden", uid=own, absorbed=[other])
+    assert chat.seen() == [M]
+
+
 def test_a_picture_sent_with_a_message_in_a_joined_row_is_no_text(chat):
     parts = [{"type": "text", "text": MEI[0]}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
     sent = chat.put("\x00json:" + json.dumps(parts), *SENT, live=False)
