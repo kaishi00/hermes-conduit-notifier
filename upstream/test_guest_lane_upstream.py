@@ -60,6 +60,7 @@ class _Model(BaseHTTPRequestHandler):
 
     holds: dict = {}
     heard: list = []  # each request's newest message
+    prompt_tokens = 7  # what it says a request's prompt took
 
     def log_message(self, *args: Any) -> None:
         pass
@@ -82,7 +83,7 @@ class _Model(BaseHTTPRequestHandler):
         text = content if isinstance(content, str) else " ".join(
             part.get("text", "") for part in content or [] if isinstance(part, dict))
         self.heard.append(text)
-        usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+        usage = {"prompt_tokens": self.prompt_tokens, "completion_tokens": 3, "total_tokens": self.prompt_tokens + 3}
         if not request.get("stream"):
             return self._json({"id": "x", "object": "chat.completion", "created": 0, "model": "fake-model",
                                "choices": [{"index": 0, "finish_reason": "stop",
@@ -109,7 +110,7 @@ class _Model(BaseHTTPRequestHandler):
             if call:
                 self.wfile.write(chunk({"tool_calls": [{
                     "index": 0, "id": "call_" + secrets.token_hex(3), "type": "function",
-                    "function": {"name": call[1], "arguments": call[2]}}]}) + chunk({}, "tool_calls") + b"data: [DONE]\n\n")
+                    "function": {"name": call[1], "arguments": call[2]}}]}) + chunk({}, "tool_calls", usage=usage) + b"data: [DONE]\n\n")
                 return
             said = "tool said: " + text[:600] if last.get("role") == "tool" else "Sunny and warm."
             self.wfile.write(chunk({"content": said}) + chunk({}, "stop", usage=usage) + b"data: [DONE]\n\n")

@@ -60,6 +60,7 @@ def home(tmp_path, monkeypatch, pushed):  # noqa: F811
     home.mkdir(parents=True)
     conn = sqlite3.connect(home / "state.db")
     conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO messages (id, session_id, role, content, timestamp) VALUES (7, 'owner_chat', 'user', 'otter-42', 1)")
     conn.commit()
     conn.close()
     for session_id in ("owner_chat", "api_priv_a", "api_priv_b", "api_shared_c"):
@@ -92,7 +93,7 @@ def _blocked(result):
 
 def _entry(session_id, **extra):
     return {"session_id": session_id, "when": "2026-12-18 12:00", "source": "api_server", "model": "m",
-            "title": "A chat", "snippet": "otter-42", "messages": [{"id": 7, "role": "user", "content": "otter"}],
+            "title": "A chat", "snippet": "otter-42", "match_message_id": 7, "messages": [{"id": 7, "role": "user", "content": "otter-42"}],
             "link": f"@session:default/{session_id}", **extra}
 
 
@@ -101,8 +102,8 @@ def _found(*session_ids):
             "count": len(session_ids)}
 
 
-def _search(session_id, result, **kwargs):
-    return plugin._transform_tool_result(tool_name="session_search", args={}, result=json.dumps(result),
+def _search(session_id, result, args=None, **kwargs):
+    return plugin._transform_tool_result(tool_name="session_search", args=args or {}, result=json.dumps(result),
                                          session_id=session_id, task_id="", tool_call_id="c1", turn_id="t1",
                                          api_request_id="", duration_ms=3, status="ok", error_type=None,
                                          error_message=None, **kwargs)

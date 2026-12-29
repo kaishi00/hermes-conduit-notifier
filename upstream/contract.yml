@@ -1024,6 +1024,9 @@ notes:
     with limit and offset; data rows id, role, content, tool_calls, timestamp, display_kind and
     pagination.has_more). guest_chats decides from those marks which sessions a guest may see; a
     renamed field would show a guest the owner's cron, child or hidden chat or an empty page.
+    guest_joined reads what a user row was joined from in state.db's messages (id, session_id, role, content,
+    message_uid, absorbed_message_uids, display_kind, display_metadata, active, timestamp) and
+    sessions.parent_session_id; upstream/test_guest_joined_upstream.py compacts real chats and holds it.
   guest lane stop: >-
     guest lane: Stop. The guest loop (guest_loop.py, guest access stage 2) stops a guest's run with
     guest_turns.stop_run (POST /v1/runs/{run_id}/stop on the profile's API server, with its
@@ -1060,7 +1063,11 @@ notes:
     parent_session_id with model_config _delegate_from or the subagent source, and through
     subagent_start's parent_session_id and child_session_id before the child's row is written. A
     guest's session_search keeps what guest_chats.can_see shows them, read from state.db's sessions
-    (source, parent_session_id, title, hidden, archived) and the search's profile argument. A
+    (source, parent_session_id, title, hidden, archived) and the search's profile argument, and of
+    those chats the messages their page shows: guest_rules reads the result's bookend_start, messages,
+    bookend_end and later_user_messages (id, content, tool_calls), snippet, match_message_id, matched_role,
+    preview, count and sessions_searched, and agent.redact.redact_derived_text.
+    upstream/test_guest_search_contents_upstream.py holds it. A
     Private guest's chat reaches no memory provider: room_memory also guards MemoryManager's
     handle_tool_call, on_delegation and on_memory_write where Hermes has them, and the review
     fence (review_notices) skips Hermes' background review of one.
@@ -1245,7 +1252,7 @@ imports:
   agent.prompt_builder:
     required: ["load_soul_md"]
   agent.redact:
-    optional: ["redact_sensitive_text"]
+    optional: ["redact_derived_text", "redact_sensitive_text"]
   agent.session_source:
     optional: ["session_source_for"]
   agent.side_question:
