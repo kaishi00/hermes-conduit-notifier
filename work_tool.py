@@ -587,6 +587,7 @@ THEN = ("What you do yourself once this is finished, in one line, when what the 
         "the fixes the review asks for, publish it if the review passes. The result is put in this chat without starting "
         "a turn for you, or goes to the bot that asked for it, so this is what wakes you to go on. Leave it out when the result is the end of it. Bot Chat "
         "only; never grants permission.")
+THEN_TEXT = "then is one line of text. Nothing was started or sent."
 THEN_NOT_KEPT = " then wasn't kept: only the Bot Chat plans a step, for work of its own."
 WORK_TAIL = ("Tell the user in a line or two what came back, with its link: the full report is in the workstream's "
              "chat, and work_read has it if they ask. Skip what they already know." + NEXT_STEP + " " + LINK_RULE)
@@ -2781,6 +2782,7 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     limit = store.max_running()
     cwd = str(args.get("cwd") or "").strip()
     if 'group_result' in args and type(args['group_result']) is not bool:return {'ok':False,'error':'group_result'}
+    if not isinstance(args.get('then') or '', str):return {'ok':False,'error':'then','note':THEN_TEXT}
     if work_trees.missing(cwd):
         # Hermes would ignore it without a word and work in its default
         # folder, with the workstream believing it was in this one.
@@ -4611,6 +4613,8 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
     plans = (work_runtime.enabled(home) and work_runtime.coordinated(store) and not (in_room or origin or _call_of(work))
              and is_bot_chat(coordinator, home)
              and work_worker_ask.ordinary(dataclasses.replace(work, closed_at=0.0), work.coordinator))
+    if not isinstance(args.get("then") or "", str):
+        return {"ok": False, "ref": work.ref, "error": "then", "note": THEN_TEXT}
     if not text and plans and "then" in args:
         return _plan_step(store, work, _next_step(args))
     if not text:
@@ -5812,7 +5816,7 @@ def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broke
         deliver_due(home, store, row)  # however old: nothing of it has gone anywhere
         return
     if row["created_at"] < oldest and not row["id"].startswith(_OVER) and not (work_runtime.enabled(home) and row['kind']=='line'
-                                            and row['id'].startswith(('result-','blocked-'))):
+                                            and row['id'].startswith(('result-','blocked-',work_runtime.STEP))):
         # Old, but it may have arrived before the process that sent it died: an open question goes by that.
         arrived = (work_runtime.enabled(home) and row["kind"] in ("send", "user_send") and row["target"]
                    and _in_transcript(home, row["target"], row["text"]))

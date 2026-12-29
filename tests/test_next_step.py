@@ -243,3 +243,9 @@ def test_a_step_goes_with_work_the_user_stops_or_puts_away(how,runtime,on,hermes
 def test_a_start_that_cant_keep_a_step_says_so(runtime,on,hermes,wakes):
     on.set_coordination('off')
     assert "wasn't kept" in start('Review','Review it.',then=STEP)['note']
+
+
+def test_a_step_is_words(runtime,on,hermes,wakes):
+    review(hermes,then=STEP)
+    assert call('work_send',{'ref':'W1','then':123})['error']=='then' and rt.planned(on,'W1')==STEP
+    assert start('Other','Other thing.',then=['x'])['error']=='then' and on.get('W2') is None
