@@ -287,10 +287,11 @@ def _decode_guest(guest_id: str, row: dict[str, Any]) -> Guest:
         raw_tombstones = ()
     if not isinstance(raw_tombstones, (list, tuple)) or not all(isinstance(bot, str) and bot for bot in raw_tombstones):
         raise ValueError("tombstones")
+    # A Watch's own pairing, kept before one was refused, is no longer used: its iPhone's notifications reach it.
     return Guest(id=guest_id, name=row["name"], mode=row["mode"], bots=bots, cap_per_day=row["cap"],
                  created_at=row["created"], revoked_at=row["revoked"],
                  devices=tuple(Device(id=d["id"], name=d["name"], joined_at=d["joined"], last_seen=d["seen"],
-                                      push=d["push"] if isinstance(d.get("push"), dict) else None,
+                                      push=d["push"] if isinstance(d.get("push"), dict) and not d.get("parent") else None,
                                       parent=d["parent"] if isinstance(d.get("parent"), str) else None)
                                for d in row["devices"]),
                  commands=row.get("commands") is True,

@@ -85,9 +85,9 @@ def _reached(event, args):
                 path = os.path.join(os.readlink(f"/proc/self/fd/{args[folder]}"), path)
             except OSError:
                 continue
-        elif event == "open" and path == GUEST_FILES and not os.path.lexists(path):
-            # Not from here: shutil.rmtree opens a folder from its parent, which this event leaves out.
-            # Refused, pytest could never clear its old runs away.
+        elif event == "open" and path == GUEST_FILES and not (args[2] or 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            # The folder itself, to read: shutil.rmtree opens one from its parent, which this event leaves out.
+            # Refused, pytest could never clear its old runs away. A file in the folder is still refused.
             continue
         yield path
 

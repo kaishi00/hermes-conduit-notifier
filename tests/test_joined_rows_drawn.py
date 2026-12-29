@@ -264,3 +264,46 @@ def test_a_message_hermes_withheld_is_left_to_it(carried, chat):
 def test_another_chats_rows_prove_nothing(carried, chat, session_id):
     kept = _compress(carried, [live("m2"), live("n1", "m1")], session_id)
     assert "display_metadata" not in kept[1] and "display_kind" not in kept[1]
+
+
+def test_a_joined_row_stored_without_its_marks_since_is_put_right_at_the_next_start(carried, tmp_path):
+    """The repair ran once per profile, so a row stored so later stayed the user's for good (notifier#2113)."""
+    home = tmp_path / "home"; filled(home / "state.db")
+    assert carried.repair_once(home) == 6 and carried.repair_once(home) is None
+    conn = sqlite3.connect(home / "state.db")
+    late = put(conn, "n1", NOTE + "\n\n" + MINE, active=1, compacted=0, absorbed=["m1"]); conn.commit(); conn.close()
+    assert carried.repair_once(home) == 1
+    assert look(home / "state.db")[late][:2] == (None, {DRAWN: MINE, MARK: ["m1"]})
+    assert carried.repair_once(home) is None
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_a_row_about_to_be_stored_gets_its_marks_unless_its_live_copy_has_none(carried, tmp_path, live):
+    conn = store(tmp_path / "state.db")
+    for uid in ("n1", "w1", "m1"):
+        put(conn, uid, *ROWS[uid])
+    if live:
+        put(conn, "n1", NOTE + "\n\n" + MINE, active=1, compacted=0, absorbed=["m1"])
+        put(conn, "w1", WAKE, active=1, compacted=0)
+    conn.commit()
+    rows = [{"role": "user", "content": NOTE + "\n\n" + MINE, "message_uid": "n1", "_absorbed_message_uids": ["m1"]},
+            {"role": "user", "content": WAKE, "message_uid": "w1"}, {"role": "user", "content": MINE, "message_uid": "m1"}]
+    before = [dict(row) for row in rows]
+    assert carried.put_back_stored(conn, "chat", rows) == (0 if live else 2)
+    conn.close()
+    assert rows == (before if live else [{**before[0], "display_metadata": {DRAWN: MINE, MARK: ["m1"]}},
+                                         {**before[1], "display_kind": "hidden", "display_metadata": META}, before[2]])
+
+
+def test_a_row_about_to_be_stored_keeps_the_kind_its_live_unmarked_copy_has(carried, tmp_path):
+    """Hermes compares the two by their display fields, so a mark on one alone would store the row twice."""
+    conn = store(tmp_path / "state.db")
+    for uid in ("w1", "m1"):
+        put(conn, uid, *ROWS[uid])
+    text = WAKE + "\n\n" + MINE
+    put(conn, "w1", text, "hidden", META, active=1, compacted=0, absorbed=["m1"]); conn.commit()
+    row = {"role": "user", "content": text, "message_uid": "w1", "_absorbed_message_uids": ["m1"],
+           "display_kind": "hidden", "display_metadata": META}
+    before = dict(row)
+    assert carried.put_back_stored(conn, "chat", [row]) == 0 and row == before
+    conn.close()

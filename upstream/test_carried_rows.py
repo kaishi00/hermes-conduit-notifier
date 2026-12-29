@@ -194,3 +194,46 @@ def test_hermes_stores_what_an_engine_keeps_once(db, tmp_path, known_failure: An
         _compact(db)
     copies = _archived(tmp_path, "line 11")
     known_failure(copies <= 1, "kept rows archived again", f"{copies} archived copies after 3 compactions")
+
+
+@pytest.mark.parametrize("how", ["compaction", "/compress"])
+def test_a_joined_row_is_stored_with_the_words_it_draws(db, tmp_path, monkeypatch, how: str) -> None:
+    """Hermes joins a hidden update and the user's next message before a turn, and an engine that changed nothing it was
+    given was not looked at, so the row was stored as all the user's own, for good (notifier#2113)."""
+    import json
+
+    from persistence.conversation.messages import NewMessage
+    from session_rules import turns
+
+    update, mine = "[Conduit update: W7 finished]", "Ship it"
+    db.messages.append_batch(SID, [NewMessage.from_live({"role": "assistant", "content": "ready"}), NewMessage.from_live(
+        {"role": "user", "content": update, "display_kind": "hidden"}), NewMessage.from_live({"role": "user", "content": mine})])
+    module = _load()
+    assert module.install()
+    try:
+        for turn in range(3):
+            # As the gateway rebuilds the history: no display fields (gateway.run._build_replay_entry).
+            held, _ = turns._merge_consecutive_users([{key: value for key, value in row.items() if not key.startswith("display_")}
+                                                      for row in _held(db)])
+            joined = next(row for row in held if row["content"] == f"{update}\n\n{mine}")
+            assert joined[turns.ABSORBED_MESSAGE_UIDS]
+            if how == "compaction":
+                module._installed[0][1].commit_compaction(None, db, SID, held)
+            else:
+                from persistence.sqlite.authority import _mutation_publish as publish
+
+                monkeypatch.setattr(publish, "validate_prepared", lambda *a: {"target": SID, "receipt": {"policy": {}}})
+                connection = sqlite3.connect(tmp_path / "state.db", isolation_level=None)
+                connection.row_factory = sqlite3.Row
+                connection.execute("BEGIN IMMEDIATE")
+                publish.compress_in_transaction(types.SimpleNamespace(), connection, SID, {}, {"in_place": True, "messages": held})
+                connection.execute("COMMIT")
+                connection.close()
+            with sqlite3.connect(tmp_path / "state.db") as conn:
+                stored = conn.execute("SELECT display_kind, display_metadata FROM messages WHERE session_id = ? AND active = 1 "
+                                      "AND content = ?", (SID, f"{update}\n\n{mine}")).fetchall()
+            conn.close()
+            assert len(stored) == 1 and stored[0][0] is None, stored
+            assert json.loads(stored[0][1])["withheld_prompt"] == mine, turn
+    finally:
+        module.uninstall()

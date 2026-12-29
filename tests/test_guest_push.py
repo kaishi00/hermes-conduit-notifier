@@ -127,6 +127,19 @@ def test_a_push_request_claims_and_keeps_the_pairing_on_the_device(loop, lane, r
     assert not [p for p in root.rglob("*") if "conduit-push" in p.name]  # no profile pairing file
 
 
+def test_a_watch_gets_no_pairing_of_its_own(loop, lane, records, relay):
+    guest = add_guest(records, "dev-a")
+    invite, secret = records.invite("Ann", "shared", ("laifu",), guest_id=guest.id, parent="dev-a")
+    records.join(invite.id, secret, records_module.Device("dev-w", "Apple Watch", 0, 0))
+    lane.deliver(peer("dev-w"), protocol.PUSH, _push_request())
+    assert loop.poll_once(wait=0) == 1
+    settle(loop)
+    assert replies(lane, "dev-w")[-1] == protocol.reply_body("push-0001", code="not_yours")
+    assert relay.calls == [] and not any(device.push for device in records.get(guest.id).devices)
+    _paired(records, guest, "dev-w")  # one kept before a Watch was refused
+    assert not any(device.push for device in records.get(guest.id).devices)
+
+
 def test_a_guest_turns_close_pushes_only_that_guests_devices(loop, lane, api, records, relay):
     guest = add_guest(records, "dev-a")
     other = add_guest(records, "dev-b", name="Kai")
