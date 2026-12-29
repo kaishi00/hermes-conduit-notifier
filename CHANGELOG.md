@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.363.3 (2026-12-29)
+
+### Fixes
+
+- An update no longer says it's done while a second Hermes dashboard on the host still runs the old plugin (a
+  gateway with the Webapp on and a `hermes dashboard` beside it, as in Hermes' Docker image). It restarts that
+  dashboard too and waits until both run the new version. The update that brings this fix can't do it yet: if a
+  second dashboard is left, it says so, and you restart that one by hand once.
+
 ## 0.363.2 (2026-12-29)
 
 ### Fixes
