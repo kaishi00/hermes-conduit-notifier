@@ -15,6 +15,15 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.363.1 (2026-12-29)
+
+### Fixes
+
+- With the new way of working on, work no longer stalls once a review or
+  another workstream finishes: a bot that planned a next step is woken to take
+  it, instead of the result waiting in its Bot Chat until something else woke
+  it.
+
 ## 0.363.0 (2026-12-29)
 
 ### New and improved

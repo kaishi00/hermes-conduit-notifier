@@ -64,7 +64,7 @@ def outcome(con,a,w,body):
     return '\n'.join(lines)+f'\nwork_read {w.ref} has the full text.'
 
 
-COORD='Coordinate goals, priority, scope and conflicts. Use work_send to amend existing work. Workers own verification and final delivery. The user also directs workstreams in their own chats: their newest words win wherever said, so never steer one back to an older plan. Use group_result for a combined assignment. Do not repeat effects or turn internal recovery into an owner decision. Holds and action approvals still apply. Keep Studio, screen and private prompts in their own chat.'
+COORD='Coordinate goals, priority, scope and conflicts. Use work_send to amend existing work. Workers own verification and final delivery. The user also directs workstreams in their own chats: their newest words win wherever said, so never steer one back to an older plan. Use group_result for a combined assignment. A result is put in this chat without starting a turn for you: when you go on from it yourself, give that step in then. Do not repeat effects or turn internal recovery into an owner decision. Holds and action approvals still apply. Keep Studio, screen and private prompts in their own chat.'
 
 
 def count(store,kind,**fields):

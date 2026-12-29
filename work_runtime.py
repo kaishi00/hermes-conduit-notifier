@@ -20,6 +20,9 @@ from . import hermes_store, work_passive, work_store, work_worker_ask
 
 log = logging.getLogger(__name__)
 PREFIX = 'assignment:v1:'
+NEXT = 'next-step:'  # what the Bot Chat said it does once this work is finished
+NEXT_CHARS = 500
+STEP = 'step-'  # that step's outbox row, once it's due
 GRACE = 45
 LIMIT = 4 * 3600  # how long one wait may go without a new turn, never how long the work or a turn may take
 JOBS = 32  # outstanding at once
@@ -113,6 +116,42 @@ def current(con,a):
             or w.created_at!=a['created'] or w.reopened_at!=a['reopened'] or w.turn_at!=a['turn']):
         return None
     return w
+
+
+def plan(store,ref,text):
+    """What the Bot Chat goes on with once this work is finished, '' for nothing, one already on its way to it included. A
+    result alone starts no turn there."""
+    store.set_meta(NEXT+ref,text)
+    if not text:
+        with store._db() as con:withdraw(con,ref)
+
+
+def withdraw(con,ref):
+    con.execute("UPDATE outbox SET outcome='cancelled' WHERE ref=? AND kind='line' AND outcome='' AND accepted_at=0 AND id LIKE ?",(ref,STEP+'%'))
+
+
+def steps_due(store,ref=''):
+    """The planned steps not yet sent, as outbox rows: of one workstream, or all."""
+    return [row for row in store.outbox_pending() if row['id'].startswith(STEP) and (not ref or row['ref']==ref)]
+
+
+def planned(store,ref):
+    return store.get_meta(NEXT+ref)
+
+
+def finish(con,a,w,reason):
+    """The assignment is finished. The step the Bot Chat had planned for then is taken with it, once, as a line of its own
+    that wakes it (notifier issue 2139: a review's result was stored and nobody went on from it for 15 minutes)."""
+    save(con,a,'completed',reason)
+    row=con.execute('SELECT value FROM meta WHERE key=?',(NEXT+a['ref'],)).fetchone()
+    if not row or not row[0]:return
+    from . import work_tool as t
+    con.execute('DELETE FROM meta WHERE key=?',(NEXT+a['ref'],))
+    item=STEP+token(a['id'],a['turn'])
+    line=t.STEP_LINE.format(ref=w.ref,title=w.title,step=row[0])
+    con.execute("INSERT INTO outbox(id,ref,kind,target,text,created_at,host) VALUES (?,?,'line',?,?,?,?)",
+                (item,w.ref,w.coordinator,line,time.time(),work_store.host_stamp()))
+    trace(con,a['ref'],'next-step-due',item=item)
 
 
 def attach(store,w,direct=False,*,group=False,since=None):
@@ -1124,6 +1163,9 @@ def yielded(store,w,began,said=False):
 def settle(store,w,body,began,failed):
     """Called before ledger/helper, after the native owner releases the turn."""
     done=_settle(store,w,body,began,failed)
+    if done is True:
+        from . import work_tool as t
+        t._queue_steps(store,w.ref)  # after its result; the ordinary route queues it after its own report
     if type(done) is bool:return done
     # It stays between the user and this chat. A question nobody asked it for there still has to reach them.
     if done['here'] or not done['news']:return True
@@ -1183,7 +1225,7 @@ def _settle(store,w,body,began,failed):
             except ValueError:
                 if not chatting:save(con,a,'blocked','dependency-receipt-missing');return False
                 waiting=[]
-            due=set();going=list(waiting)  # what surely starts it again: an answer to come, a job that runs or was just told of
+            noticed=set();going=list(waiting)  # what surely starts it again: an answer to come, a job that runs or was just told of
             for name,j in a['jobs'].items():
                 if j['seen']:continue
                 if withdrawn(a,name,j):
@@ -1224,7 +1266,7 @@ def _settle(store,w,body,began,failed):
                 else:
                     waiting.append(name)
                     if status in ('running','pending') and not bad:going.append(name)
-                    if status=='pending' and not bad and job.exited is True and job.exit_code==0:due.add(name)
+                    if status=='pending' and not bad and job.exited is True and job.exit_code==0:noticed.add(name)
             if intent=='waiting' and body=='[SILENT]':body=''
             if chatting:
                 # Read here: no coordinator turn, and not a completion.
@@ -1259,7 +1301,7 @@ def _settle(store,w,body,began,failed):
             if a.get('after') and silent and not waiting and intent in ('',None):
                 # A late job's notice after the report that answered another bot: nothing new to tell.
                 con.execute("UPDATE work SET status='done',updated_at=? WHERE ref=?",(time.time(),w.ref))
-                save(con,a,'completed','nothing-new')
+                finish(con,a,w,'nothing-new')
                 return True
             peer=(owed or gave) and not waiting and intent in ('',None,'working','completed')
             if peer and gave and work_worker_ask.settled(store,con,a,w,gave,'' if sent else body.strip()):
@@ -1267,18 +1309,18 @@ def _settle(store,w,body,began,failed):
                 con.execute("UPDATE work SET status='done',last_result=?,updated_at=? WHERE ref=?",
                             (w.last_result if silent else work_store._clip(body,work_store.KEPT_CHARS),time.time(),w.ref))
                 a.update(intent='',told=began)
-                save(con,a,'completed','answered-itself')
+                finish(con,a,w,'answered-itself')
                 return True
             if peer and not silent:
                 # Another bot hears only what it's answered, so the ordinary report wakes the coordinator, declared done or not.
                 a.update(intent='',told=began)
-                save(con,a,'completed','peer-report')
+                finish(con,a,w,'peer-report')
                 return False
-            if (intent=='completed' and waiting and set(waiting)==due and not silent and len(body)<=32000
+            if (intent=='completed' and waiting and set(waiting)==noticed and not silent and len(body)<=32000
                     and not unsafe(store,con,dict(a,jobs={}),w,after=True) and a['frontier']==frontier(con,w)):
                 # Its jobs ended well while it wrote, and their notice is its next turn: finished, and that turn may still add to it.
                 a.update(intent='',told=began)
-                save(con,a,'completed','finished-notice-due')
+                finish(con,a,w,'finished-notice-due')
                 return False
             if (going and not silent and intent in ('',None,'working') and same_task(store.home,a,w) and coordinated(store) and store.policy(raise_unreadable=True)!='off'
                     and not t._shown_untold(store,w.ref) and not w.closed_at and len(body)<=32000):
@@ -1304,7 +1346,7 @@ def _settle(store,w,body,began,failed):
             if stepped(con,a):
                 # It tidied up after saying it was done, and then gave its answer: finished, but its bot puts it away, not this.
                 a.update(intent='',told=began)
-                save(con,a,'completed','finished-then-stepped')
+                finish(con,a,w,'finished-then-stepped')
                 return False
             item='result-'+token(a['id'],began,last['id'],body)
             label='group result' if a.get('group') else 'result'
@@ -1314,7 +1356,7 @@ def _settle(store,w,body,began,failed):
                         (item,w.ref,a['chat'],line,time.time(),work_store.host_stamp()))
             con.execute("UPDATE work SET status='done',last_result=?,updated_at=? WHERE ref=?",(body,time.time(),w.ref))
             a['delivery_frontier']=frontier(con,w)
-            save(con,a,'completed','result-pending')
+            finish(con,a,w,'result-pending')
     except Exception:
         log.warning('assignment: ordinary delivery required',exc_info=True)
         with store._db() as con:
@@ -1399,6 +1441,7 @@ def deliver(store,chat,item,line):
                 w=current(con,a)
                 if a['state']=='stopped' or con.execute("SELECT 1 FROM work WHERE ref=? AND (closed_at>0 OR status='stopped')",(a['ref'],)).fetchone():
                     con.execute("UPDATE outbox SET outcome='cancelled' WHERE id=?",(item,))
+                    withdraw(con,row[0])
                     trace(con,row[0],'result-withdrawn');return 'stored'
                 if (a['state']!='completed' or not safe(store,con,a,w)
                         or a.get('delivery_frontier')!=frontier(con,w)):return None
