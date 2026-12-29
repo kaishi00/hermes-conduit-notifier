@@ -8051,6 +8051,15 @@ def _settle(home: Path, store: work_store.Store, work: work_store.Work, text: st
             if settled.status == 'waiting':
                 with store._db(write=False) as con:
                     check = _review_key(con, settled) or check
+        elif (settled.status == "waiting" and began == current.turn_at and current.last_result and settled.last_result
+              and text in ("", "[SILENT]", "Still working.") and settled.last_result != text
+              and not _in_room(work) and not _call_of(work)):
+            # _after_report kept a report. Track this line without the review/notification capability.
+            from . import work_resolution
+            try:
+                check = work_resolution.kept_report_key(store, current, settled)
+            except sqlite3.Error:  # A presentation lookup must not cost the Bot Chat its update.
+                logger.debug("conduit_push: couldn't check the previous report notice", exc_info=True)
         _report(home, work, line, kind="call" if _call_of(work) else "work", bot_chat_extra=options, check=check)
         if shown:
             _shown_named(store, work.ref, shown_turn)
