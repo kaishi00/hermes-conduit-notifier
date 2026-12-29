@@ -9,8 +9,9 @@ them (``absorbed_message_uids``); when one had no id yet as Hermes joined it (a 
 names none: the row then has the id of its first message, whose own copy is shorter, and the rest are the messages
 stored right after that copy. A compaction can also fold its summary into a message's row, or take its marks off: the
 stored copy says what it is. Here the row is taken apart by those, exactly (``carried_display``), and each message is
-shown as one that stands alone is: its writer, its time, its files. A row known to be joined that can't be taken apart
-whole isn't shown: whose words it holds, and which were hidden, isn't known.
+shown as one that stands alone is: its writer, its time, its files. Of a row that can't be taken apart whole, the
+messages it names that the store has are shown, by their own copies: a compaction in the middle of a turn folds that
+turn's message into its summary. The rest isn't: whose words it is, and whether they were hidden, isn't known.
 
 A client orders, replaces and pages messages by whole-number ids, and the rows around a joined one leave no number
 free. So every message of a chat with such a row, in any session it goes on from, goes out under a wide id: the row's,
@@ -54,6 +55,7 @@ class Part(NamedTuple):
     kind: Any
     metadata: dict
     at: Any
+    pictures: tuple = ()  # the picture parts of one sent with some
 
 
 def row_before(before: Optional[int]) -> Optional[int]:
@@ -101,7 +103,7 @@ def _shown(parts: Any) -> list[dict]:
 
     out = []
     for part in parts:
-        message = guest_turns._message({"id": 0, "role": "user", "content": part.text, "timestamp": part.at,
+        message = guest_turns._message({"id": 0, "role": "user", "content": [{"type": "text", "text": part.text}, *part.pictures], "timestamp": part.at,
                                         "display_kind": part.kind, "display_metadata": part.metadata})
         if message is None:
             continue
@@ -206,14 +208,24 @@ def _names_kept(conn: sqlite3.Connection) -> bool:
     return carried_display.ABSORBED_COLUMN in carried_display._columns(conn)
 
 
-def _words_of(content: str) -> str:
-    """The words of a stored message: Hermes keeps one of several parts, a picture's, as marked JSON."""
+def _decoded(content: str) -> Any:
+    """A stored message's text or parts: Hermes keeps one of several parts, a picture's, as marked JSON."""
     if not content.startswith(_PARTS):
         return content
     try:
-        return guest_turns._content_text(json.loads(content[len(_PARTS):]))
+        return json.loads(content[len(_PARTS):])
     except ValueError:
         return ""
+
+
+def _words_of(content: str) -> str:
+    return guest_turns._content_text(_decoded(content))
+
+
+def _pictures_of(content: str) -> tuple:
+    parts = _decoded(content)
+    return tuple(part for part in parts if isinstance(part, dict) and part.get("type") in ("image_url", "input_image")) \
+        if isinstance(parts, list) else ()
 
 
 def _own_words(content: str) -> str:
@@ -260,6 +272,8 @@ class _Chat:
             found = self._named([uid, *carried_display._uids(absorbed)], words)
         if found is None:
             found = self._unnamed(row, uid, words)
+            if not found and absorbed is not None:
+                found = self._stored([uid, *carried_display._uids(absorbed)]) or found
             if found is False and (absorbed is not None or self._looks_joined(words)):
                 return None
         if found is False:
@@ -277,12 +291,19 @@ class _Chat:
             return None
         whole = {uid: [tuple(copy[2:5]) for copy in self.copies(uid) if copy[5] is None] for uid in uids}
         parts = carried_display._parts(uids, content, whole)
-        if parts is None:
-            return None
-        # A copy can have lost its mark: hidden in one is hidden.
-        return [Part(_asked(text, metadata), "hidden" if any(copy[1] == "hidden" and copy[0].strip() == text.strip() for copy in whole[uid]) else kind,
-                     metadata, min((copy[6] for copy in self.copies(uid) if copy[6] is not None), default=None))
-                for uid, (text, kind, metadata) in zip(uids, parts)]
+        return None if parts is None else [self._part(uid, *part) for uid, part in zip(uids, parts)]
+
+    def _stored(self, uids: list[str]) -> list[Part]:
+        """Those of the messages ``uids`` names that the store has, as it first had each."""
+        first = ((uid, next((copy for copy in self.copies(uid) if copy[5] is None and copy[2].strip()), None)) for uid in uids)
+        return [self._part(uid, copy[2], copy[3], carried_display._metadata(copy[4])) for uid, copy in first if copy]
+
+    def _part(self, uid: str, text: str, kind: Any, metadata: dict) -> Part:
+        copies = self.copies(uid)
+        hidden = any(copy[3] == "hidden" and copy[2].strip() == text.strip() for copy in copies)  # a copy can have lost its mark
+        return Part(_asked(_words_of(text), metadata), "hidden" if hidden else kind, metadata,
+                    min((copy[6] for copy in copies if copy[6] is not None), default=None),
+                    next((found for copy in copies if (found := _pictures_of(copy[2]))), ()))
 
     def _unnamed(self, row: int, uid: Any, content: str) -> Any:
         """The messages a row that names none (or not all) of them holds, None when it holds more than its first and what

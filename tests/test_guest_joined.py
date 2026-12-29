@@ -125,7 +125,8 @@ def test_what_cannot_be_taken_apart_is_left_out_and_the_rest_stays(chat, why):
     else:
         chat.join((HIDDEN, "hidden", None), MEI, chat="another")
     chat.put("After", role="assistant")
-    assert chat.seen() == [("user", "owner", "Before"), ("assistant", None, "After")]
+    known = [M] if why == "the text isn't its originals'" else []  # the store has that message itself
+    assert chat.seen() == [("user", "owner", "Before"), *known, ("assistant", None, "After")]
 
 
 @pytest.mark.parametrize("parts,shown", [
@@ -162,6 +163,30 @@ def test_one_message_with_paragraphs_and_an_archived_copy_stays_whole(chat):
     chat.put("Another", live=False)
     chat.put(text, uid=uid)
     assert chat.seen() == [("user", "owner", text)]
+
+
+def test_a_message_a_compaction_folded_into_its_summary_is_shown_by_its_own_copy(chat):
+    """As one in the middle of a turn leaves it: the summary's own row, whose list has the turn's message."""
+    asked = chat.put(*MEI, live=False)
+    marker = guest_joined.carried_display.artifacts_index.SUMMARY_END_MARKER
+    chat.put(f"[CONTEXT COMPACTION] They talked.\n\n{marker}\n\nThe task under way:\n{MEI[0]}", uid="summary", absorbed=[asked])
+    chat.served[-1]["content"] = "The task under way:\n" + MEI[0]
+    assert chat.seen() == [M]
+
+
+def test_of_a_row_that_cant_be_taken_apart_the_messages_the_store_has_are_shown(chat):
+    known, hidden = chat.put(*MEI, live=False), chat.put(HIDDEN, "hidden", live=False)
+    chat.put("\n\n".join((MEI[0], HIDDEN, "Not known")), uid=known, absorbed=[hidden, "gone"])
+    assert chat.seen() == [M]
+
+
+def test_a_picture_sent_with_a_message_in_a_joined_row_is_no_text(chat):
+    parts = [{"type": "text", "text": MEI[0]}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    sent = chat.put("\x00json:" + json.dumps(parts), *SENT, live=False)
+    note = chat.put(HIDDEN, "hidden", live=False)
+    chat.put(HIDDEN + "\n\n" + MEI[0] + "\n[image]", uid=note, absorbed=[sent])
+    page = chat.page()
+    assert [(m["author"], m["text"], m["missing_pictures"]) for m in page] == [(BY_MEI, "mine", 1)]
 
 
 def test_a_chat_that_went_on_under_a_new_id_finds_its_first_messages(chat):

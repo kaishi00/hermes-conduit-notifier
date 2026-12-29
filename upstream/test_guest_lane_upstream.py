@@ -110,7 +110,7 @@ class _Model(BaseHTTPRequestHandler):
             if call:
                 self.wfile.write(chunk({"tool_calls": [{
                     "index": 0, "id": "call_" + secrets.token_hex(3), "type": "function",
-                    "function": {"name": call[1], "arguments": call[2]}}]}) + chunk({}, "tool_calls") + b"data: [DONE]\n\n")
+                    "function": {"name": call[1], "arguments": call[2]}}]}) + chunk({}, "tool_calls", usage=usage) + b"data: [DONE]\n\n")
                 return
             said = "tool said: " + text[:600] if last.get("role") == "tool" else "Sunny and warm."
             self.wfile.write(chunk({"content": said}) + chunk({}, "stop", usage=usage) + b"data: [DONE]\n\n")

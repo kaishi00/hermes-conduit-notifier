@@ -143,3 +143,26 @@ def test_a_message_joined_to_the_next_is_its_own_writers_or_hidden(host: Host, w
         assert around(page, "After the note", 1) == [mine]
     else:
         assert around(page, "After the note", 2) == [("user", "owner", words), mine], (row, page)
+
+
+def test_the_message_of_a_turn_compacted_midway_stays(host: Host) -> None:  # noqa: F811
+    """Hermes compacts between the turn's tool call and its reply: its message is shown once, under its writer."""
+    mei = newcomer(host)
+    kept = yaml.safe_load((host.home / "config.yaml").read_text())
+    host.kill()
+    (host.home / "config.yaml").write_text(yaml.safe_dump({**kept, "compression": {"threshold_tokens": 9000}}))
+    try:
+        host.start()
+        until_taken(mei, "Ready?")
+        _Model.prompt_tokens = 20_000
+        set_one(mei, "Water the plants", how="message")
+    finally:
+        _Model.prompt_tokens = 7
+        host.kill()
+        (host.home / "config.yaml").write_text(yaml.safe_dump(kept))
+        host.start()
+    assert rows(host, "session_id=? AND active=0", mei.chat), f"nothing compacted:\n{host.log()[-3000:]}"
+    page = pages(mei)
+    asked = [m for m in page if m["role"] == "user" and "Water the plants" in m["text"]]
+    assert [m["author"] for m in asked] == [{"id": mei.id, "name": "Mei"}], (rows(host, "session_id=? AND active=1", mei.chat), page)
+    assert asked[0]["text"].startswith("CALL"), asked
