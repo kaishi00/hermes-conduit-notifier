@@ -209,3 +209,98 @@ def test_a_step_follows_a_report_that_goes_the_ordinary_way(runtime,on,hermes,wa
     assert order==[False,True]
     (_,text),=wakes
     assert text.index('Two fixes needed.')<text.index(STEP)
+
+
+@pytest.mark.parametrize('how',['answered','raised','slow to open'])
+def test_a_refused_wake_is_tried_again(how,runtime,on,hermes,monkeypatch):
+    review(hermes,then=STEP)
+    tries=[]
+    def wake(_,sid,text):
+        tries.append(text)
+        if len(tries)>1:return 'queued'
+        if how!='answered':raise work.work_broker.BrokerError('no',timed_out=how!='raised')
+        return 'permission_denied'
+    monkeypatch.setattr(work.work_broker.Broker,'wake',wake)
+    monkeypatch.setattr(work,'STEP_RETRY_S',.05)
+    end(runtime,'Two fixes needed.','completed')
+    until=time.monotonic()+5
+    while len(tries)<2 and time.monotonic()<until:
+        time.sleep(.05);work.flush_wakes()
+    assert len(tries)==2 and STEP in tries[1] and not on.outbox_pending()
+
+
+@pytest.mark.parametrize('how',['stop','resolve'])
+def test_a_step_goes_with_work_the_user_stops_or_puts_away(how,runtime,on,hermes,wakes,monkeypatch):
+    review(hermes,then=STEP)
+    if how=='stop':assert call('work_stop',{'ref':'W1'})['ok']
+    else:
+        end(runtime,'The build is broken.','blocked')
+        assert rt.planned(on,'W1')==STEP
+        assert work.app_act(on.home,'W1','resolve')['ok']
+    assert not rt.planned(on,'W1') and not rt.steps_due(on)
+
+
+def test_a_start_that_cant_keep_a_step_says_so(runtime,on,hermes,wakes):
+    on.set_coordination('off')
+    assert "wasn't kept" in start('Review','Review it.',then=STEP)['note']
+
+
+def test_a_step_is_words(runtime,on,hermes,wakes):
+    review(hermes,then=STEP)
+    for then in (123,[],0,False):
+        assert call('work_send',{'ref':'W1','then':then})['error']=='then' and rt.planned(on,'W1')==STEP
+    assert call('work_send',{'ref':'W1','then':None})['error']=='missing' and rt.planned(on,'W1')==STEP
+    assert start('Other','Other thing.',then=['x'])['error']=='then' and on.get('W2') is None
+
+
+@pytest.mark.parametrize('how',['answered','timed out'])
+def test_a_wake_that_may_still_run_is_not_sent_again(how,runtime,on,hermes,monkeypatch):
+    review(hermes,then=STEP)
+    tries=[]
+    def wake(_,sid,text):
+        tries.append(text)
+        if how=='answered':return 'unknown'
+        error=work.work_broker.BrokerError('no',timed_out=True);error.submitted=True
+        raise error
+    monkeypatch.setattr(work.work_broker.Broker,'wake',wake)
+    end(runtime,'Two fixes needed.','completed')
+    work.flush_wakes()
+    assert len(tries)==1 and not work._step_timers and not rt.steps_due(on)
+
+
+def refused_step(runtime,hermes,monkeypatch):
+    review(hermes,then=STEP)
+    monkeypatch.setattr(work.work_broker.Broker,'wake',lambda *a:'permission_denied')
+    end(runtime,'Two fixes needed.','completed')
+    work.flush_wakes()
+
+
+def test_unloading_leaves_a_refused_step_to_the_next_copy(runtime,on,hermes,monkeypatch):
+    refused_step(runtime,hermes,monkeypatch)
+    timer,=work._step_timers
+    work.stop()
+    assert timer.finished.is_set() and not work._step_timers and rt.steps_due(on)
+
+
+def test_an_old_step_is_tried_for_an_hour_from_its_first_refusal(runtime,on,hermes,monkeypatch):
+    refused_step(runtime,hermes,monkeypatch)
+    item=rt.steps_due(on)[0]['id']
+    for timer in work._step_timers:timer.cancel()
+    work._step_timers.clear()
+    with on._db() as con:con.execute('UPDATE outbox SET created_at=1 WHERE id=?',(item,))
+    assert work._steps_again(on.home,BOT_CHAT,[item])=={item} and len(work._step_timers)==1
+    for timer in work._step_timers:timer.cancel()
+    work._step_timers.clear()
+    work._steps_refused[item]-=work.STEP_RETRY_MAX_S
+    assert work._steps_again(on.home,BOT_CHAT,[item])=={item} and not work._step_timers
+
+
+def test_stopping_finished_work_drops_a_step_still_waiting(runtime,on,hermes,monkeypatch):
+    refused_step(runtime,hermes,monkeypatch)
+    assert rt.steps_due(on) and call('work_stop',{'ref':'W1'})['ok']
+    assert not rt.steps_due(on)
+
+
+def test_a_blank_step_is_no_step(runtime,on,hermes,wakes):
+    on.set_coordination('off')
+    assert "wasn't kept" not in start('Review','Review it.',then='  ')['note']

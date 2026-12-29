@@ -578,11 +578,17 @@ STEP_TAIL = ("Read the result, then take that step now if it's still right: not 
              "since rules it out, and not again if it's done. A hold, an approval or a yes it needs still stands. Then "
              "tell the user in a line or two what came back and what you did; if you can't go on, tell them what's in "
              "the way. ")
+# A step whose wake Hermes refused is tried again this often, for this long, then once more after a restart: the bot was
+# told it would be woken, and nothing else would.
+STEP_RETRY_S = 60.0
+STEP_RETRY_MAX_S = 3600.0
 # work_start's and work_send's ``then``, on the new way of working.
 THEN = ("What you do yourself once this is finished, in one line, when what the user asked for goes on after it: send W2 "
         "the fixes the review asks for, publish it if the review passes. The result is put in this chat without starting "
-        "a turn for you, so this is what wakes you to go on. Leave it out when the result is the end of it. Bot Chat "
+        "a turn for you, or goes to the bot that asked for it, so this is what wakes you to go on. Leave it out when the result is the end of it. Bot Chat "
         "only; never grants permission.")
+THEN_TEXT = "then is one line of text. Nothing was started or sent."
+THEN_NOT_KEPT = " then wasn't kept: only the Bot Chat plans a step, for work of its own."
 WORK_TAIL = ("Tell the user in a line or two what came back, with its link: the full report is in the workstream's "
              "chat, and work_read has it if they ask. Skip what they already know." + NEXT_STEP + " " + LINK_RULE)
 TELL_TAIL = ("A note from another bot needs no answer: keep it in mind for your work, and tell the user in a line "
@@ -846,6 +852,9 @@ _is_child: Callable[[Any], bool] = lambda _: False
 _wake_lock = threading.Lock()
 # (home, coordinator) -> (lines waiting, the timer that sends them)
 _wakes: dict[tuple[str, str], tuple[list[str], Any]] = {}
+# Planned steps Hermes refused: when each was first, and the timers trying them again (under _wake_lock).
+_steps_refused: dict[str, float] = {}
+_step_timers: set[threading.Timer] = set()
 _swept: set[str] = set()
 _sweep_lock = threading.RLock()
 # Homes whose sweep is under way (in this thread, as the lock is held).
@@ -2188,6 +2197,8 @@ def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.
     with_agents = _with_agents(agents)
     # A stop ends the continued turn too: the next restart may continue it again.
     store.set_meta(_CONTINUED + work.ref, "")
+    # Nothing goes on from work that was stopped: finished work's step may still be waiting to go.
+    work_runtime.plan(store, work.ref, "")
     if stopped:
         return {"ok": True, "ref": work.ref, "title": work.title, "status": "stopped",
                 "note": f"Stopped {work.ref}: {work.title}{with_agents}. work_send continues it."}
@@ -2774,6 +2785,7 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     limit = store.max_running()
     cwd = str(args.get("cwd") or "").strip()
     if 'group_result' in args and type(args['group_result']) is not bool:return {'ok':False,'error':'group_result'}
+    if not isinstance(args.get('then'), (str, type(None))):return {'ok':False,'error':'then','note':THEN_TEXT}
     if work_trees.missing(cwd):
         # Hermes would ignore it without a word and work in its default
         # folder, with the workstream believing it was in this one.
@@ -2962,7 +2974,7 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
                   "is posted in this room for you to pass on" if room is not None else
                   f"goes to {_bot_name(home)}'s Bot Chat, which sees it there and needn't be told" if origin else
                   f"goes straight to {_ask_bot(store.get(for_ask))}, which asked: you hear only if it can't be done, or something "
-                  "needs you or the user" if itself else
+                  "needs you or the user" + (f", and you're woken once it's done, to go on: «{then}»" if then else "") if itself else
                   "comes back to you as a work update" if not managed else
                   f"is put in this chat, and wakes you to go on: «{then}»" if then else
                   "is put in this chat without starting a turn for you, so don't promise to go on from it by yourself. If "
@@ -2970,6 +2982,8 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     started_note = {"ok": True, "ref": work.ref, "title": work.title, "status": status, "link": link,
                     "note": f"Started {work.ref}: {work.title}. It works in the background; its result "
                             f"{comes_back}. Don't wait for it. " + LINK_RULE}
+    if _next_step(args) and not then and work_runtime.enabled(home):
+        started_note["note"] += THEN_NOT_KEPT
     if tree:
         started_note["worktree"] = {"path": tree["path"], "branch": tree.get("branch")}
         started_note["note"] += f" It works in its own worktree, on the branch {tree.get('branch')}."
@@ -4602,7 +4616,9 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
     plans = (work_runtime.enabled(home) and work_runtime.coordinated(store) and not (in_room or origin or _call_of(work))
              and is_bot_chat(coordinator, home)
              and work_worker_ask.ordinary(dataclasses.replace(work, closed_at=0.0), work.coordinator))
-    if not text and plans and "then" in args:
+    if not isinstance(args.get("then"), (str, type(None))):
+        return {"ok": False, "ref": work.ref, "error": "then", "note": THEN_TEXT}
+    if not text and plans and args.get("then") is not None:
         return _plan_step(store, work, _next_step(args))
     if not text:
         return {"ok": False, "ref": work.ref, "error": "missing", "note": "Say what to send."}
@@ -4679,8 +4695,8 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
         work_runtime.plan(store, work.ref, planned)
     if step and sent.get("ok"):
         sent["note"] += f" You're woken once it's finished, to go on: «{step}»."
-    if args.get("then") and not plans and sent.get("ok") and work_runtime.enabled(home):
-        sent["note"] += " then wasn't kept: only the Bot Chat plans a step, for work of its own."
+    if _next_step(args) and not plans and sent.get("ok") and work_runtime.enabled(home):
+        sent["note"] += THEN_NOT_KEPT
     if newer and sent.get("ok"):
         sent["note"] += f" The user wrote in its chat since: «{_cut(newer, 220)}». That's newer and wins where it differs; {work.ref} was told so."
     if softened and sent.get("outcome") in ("steered", "queued"):
@@ -5803,7 +5819,7 @@ def _replay_one(home: Path, store: work_store.Store, broker: Optional[work_broke
         deliver_due(home, store, row)  # however old: nothing of it has gone anywhere
         return
     if row["created_at"] < oldest and not row["id"].startswith(_OVER) and not (work_runtime.enabled(home) and row['kind']=='line'
-                                            and row['id'].startswith(('result-','blocked-'))):
+                                            and row['id'].startswith(('result-','blocked-',work_runtime.STEP))):
         # Old, but it may have arrived before the process that sent it died: an open question goes by that.
         arrived = (work_runtime.enabled(home) and row["kind"] in ("send", "user_send") and row["target"]
                    and _in_transcript(home, row["target"], row["text"]))
@@ -9759,6 +9775,7 @@ def _app_manage_act(store: work_store.Store, ref: str, action: str) -> dict:
         done = store.update(work.ref, only_if=(work.status,), closed_at=now, resolved_by="user", pinned_at=0.0)
         if done is not None:
             if work.kind=='workstream' and work_runtime.enabled(store.home):
+                work_runtime.plan(store, work.ref, "")  # put away by the user: nothing goes on from it
                 with store._db() as con:
                     a=work_runtime.get(con,work.ref)
                     if a and a['state'] in ('blocked','needs_input') and con.execute('SELECT 1 FROM work WHERE ref=? AND closed_at=?',(work.ref,now)).fetchone():
@@ -9768,7 +9785,7 @@ def _app_manage_act(store: work_store.Store, ref: str, action: str) -> dict:
         # Stamps its change, so the coordinator's next note shows it's back.
         done = store.update(work.ref, closed_at=0.0, resolved_by="", reopened_at=now)
         if done is not None and work_runtime.planned(store, work.ref):
-            work_runtime.plan(store, work.ref, "")  # the bot's plan was for before they resolved it
+            work_runtime.plan(store, work.ref, "")  # the bot's plan was for before it was resolved
     if done is None:
         current = store.get(work.ref)
         status = current.status if current else work.status
@@ -11161,6 +11178,7 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
     sent = False
     outcome = ""
     told = False
+    again: set[str] = set()  # planned steps kept for another try
     marked_before: Optional[list[str]] = None
     try:
         # Only this producer knows which lines the user answered. Keep the boundary
@@ -11181,7 +11199,10 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
             store.outbox_done(item, "refused")
             return  # Hermes began to stop meanwhile: the lines go out again after the restart
         store.outbox_done(item, outcome)
+        again = set() if outcome in ("queued", "accepted", "unknown") else _steps_again(home, coordinator, items)
         for line_item in items:
+            if line_item in again:
+                continue
             # As the wake went: a line it never delivered isn't marked delivered.
             store.outbox_done(line_item, outcome if outcome in ("queued", "accepted")
                               else _undelivered(line_item, outcome == "permission_denied"))
@@ -11218,7 +11239,14 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
         # that failed after Hermes took it tries once more to mark the rows
         # delivered, so a restart doesn't hand the same ask or yes over twice.
         denied = outcome == "permission_denied" if sent else _access_denied(error)
+        refused = outcome not in ("queued", "accepted") if sent else not (broker_error is not None and broker_error.uncertain)
+        # "unknown" may still run, as may a submit that timed out; a chat that was slow to open was sent nothing.
+        unsent = (outcome != "unknown" and refused if sent else
+                  broker_error is None or not (broker_error.uncertain and broker_error.submitted))
+        again = _steps_again(home, coordinator, items) if unsent and not told else again
         for row in ([item] if item else []) + items:
+            if row in again:
+                continue
             try:
                 store.outbox_done(row, "accepted" if sent and outcome in ("queued", "accepted") else _undelivered(row, denied))
             except Exception:  # noqa: BLE001
@@ -11233,6 +11261,35 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
             # Refused, and a write on the way failed: the asks still fail.
             _forget_wait_wake(quiet)
             _asks_unreached(home, store, items, f"Hermes answered {outcome}")
+
+
+def _steps_again(home: Path, coordinator: str, items: list[str]) -> set[str]:
+    """The planned steps of an update Hermes refused. Their rows stay undelivered, and are queued again in STEP_RETRY_S
+    on a timer of their own, so no other update waits with them; STEP_RETRY_MAX_S after the first refusal, only by the
+    next restart."""
+    steps = {item for item in items if item.startswith(work_runtime.STEP)}
+    now = time.monotonic()
+    with _wake_lock:
+        due = {item for item in steps if now - _steps_refused.setdefault(item, now) < STEP_RETRY_MAX_S}
+        if due:
+            timer = threading.Timer(STEP_RETRY_S, _retry_steps, args=(home, coordinator, due))
+            timer.daemon = True
+            _step_timers.add(timer)
+            timer.start()
+    return steps
+
+
+def _retry_steps(home: Path, coordinator: str, steps: set[str]) -> None:
+    with _wake_lock:
+        if threading.current_thread() not in _step_timers:
+            return  # the plugin unloaded: its next copy replays the row
+        _step_timers.discard(threading.current_thread())
+    try:
+        for row in work_runtime.steps_due(work_store.Store(home)):
+            if row["id"] in steps and row["target"] == coordinator:
+                _queue_line_row(home, row)
+    except Exception:  # noqa: BLE001 — the row is still there for the next restart
+        logger.warning("conduit_push: couldn't try a planned step again", exc_info=True)
 
 
 def _hold_wake(home: Path, coordinator: str, lines: list[str], asks: set[str], answers: set[str],
@@ -11419,6 +11476,10 @@ def stop() -> None:
                 handed.setdefault(key[0], []).extend(_wake_items.get(key, []))
                 handed[key[0]].extend(item for _line, item in _call_held.get(key, []) if item)
         pending = list(_wakes.values())
+        for timer in _step_timers:
+            timer.cancel()
+        _step_timers.clear()
+        _steps_refused.clear()
         _wakes.clear()
         _wake_held.clear()
         checks = list(_call_checks.values())
