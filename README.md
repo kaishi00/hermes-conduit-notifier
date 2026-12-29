@@ -8494,7 +8494,16 @@ while it runs:
   `?profile=` still works for the launch profile). When the gateway hosts the
   dashboard in its own process, the dashboard does not re-execute during that
   gateway restart: it lets the shutdown finish, and the gateway's new process
-  loads the new plugin and finishes the job. A second call while one
+  loads the new plugin and finishes the job. A host can serve the plugin from
+  two processes, the gateway (`webapp.enabled`) and a `hermes dashboard`
+  beside it, as Hermes' Docker image does. The job ends `done` only once every
+  one of them runs the new version: each dashboard keeps a small record of
+  itself in `<HERMES_HOME>/conduit-dashboards/`, and restarts itself, its own
+  chats done, when an update started in another one names it. One that doesn't
+  within three minutes of having no chat running ends the job `restart_needed`
+  with its process id. An update that starts on a plugin from before these
+  records can't restart the other dashboard and names it the same way: restart
+  that one by hand once. A second call while one
   runs answers the same job. From Hermes 1.0.4 Hermes' pull loads the new
   files into the running dashboard; the job stays with the load that started
   it, and the new load answers for it from there. A host that can't restart itself (a Hermes

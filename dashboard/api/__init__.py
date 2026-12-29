@@ -73,6 +73,7 @@ MODULES = (
     "capabilities",
     "plugin_channel",
     "self_update",
+    "dashboards",
     "bot_plugin",
     "bot_pictures",
     "helper_models",
