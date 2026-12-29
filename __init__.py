@@ -3670,7 +3670,8 @@ def _guest_search(kwargs: dict[str, Any], result: Any, home: Any, profile: Any) 
                 return None
         except Exception:  # noqa: BLE001 — it may exist: checked as an unknown turn's
             turn = guest_rules.UNKNOWN
-    return guest_rules.filter_search(result, home, turn, profile=profile, lineage=lambda session_id, searched:
+    args = kwargs.get("args")
+    return guest_rules.filter_search(result, home, turn, profile=profile, roles=(args if isinstance(args, dict) else {}).get("role_filter"), lineage=lambda session_id, searched:
                                      _compaction_ancestors(session_id, home=searched, strict=True))
 
 

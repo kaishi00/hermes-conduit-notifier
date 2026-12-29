@@ -46,15 +46,15 @@ class Chat:
             self.served.append({"id": row, "role": role, "content": content, "timestamp": 100.0 + row, "display_kind": kind})
         return uid
 
-    def join(self, *parts, kind=None, content=None, keep=True, chat="c1"):
+    def join(self, *parts, kind=None, content=None, keep=True, chat="c1", into="c1"):
         """The parts as a compaction leaves them (archived), and the one row that holds them."""
         uids = [self.put(*part, live=False, chat=chat) if keep else f"gone{n}" for n, part in enumerate(parts)]
         text = "\n\n".join(part[0] for part in parts) if content is None else content
-        self.put(text, kind, uid=uids[0], absorbed=uids[1:])
+        self.put(text, kind, uid=uids[0], absorbed=uids[1:], chat=into)
         return uids
 
     def read(self, before=None, who=None):
-        self.api.routes["/api/sessions/c1/messages"] = {"data": self.served, "pagination": {"has_more": False}}
+        self.api.routes["/api/sessions/c1/messages"] = {"data": self.served, "session_id": "c1", "pagination": {"has_more": False}}
         return chats.page_for(who or guest(), "c1", before, self.ledger, self.home, names=NAMES)
 
     def page(self, who=None):
@@ -267,11 +267,57 @@ def test_a_page_can_start_at_any_message_of_a_joined_row(chat, cut):
 
 
 def test_an_id_a_client_had_from_before_the_chat_had_a_joined_row_still_pages(chat):
+    """In ids below it, or the client would drop them: of a joined row, then, the last message it holds."""
+    chat.join(OWNER, MEI)
     for n in range(3):
         chat.put(f"m{n}")
-    old = chat.page()[2]["id"]
-    chat.join(OWNER, MEI)
-    assert [m["text"] for m in chat.read(old)["messages"]] == ["m0", "m1"]
+    old = chat.served[-1]["id"]
+    assert min(m["id"] for m in chat.page()) > old
+    older = chat.read(old)["messages"]
+    assert [m["text"] for m in older] == ["mine", "m0", "m1"] and all(m["id"] < old for m in older)
+
+
+@pytest.mark.parametrize("where", ["c0", "c1"])
+def test_every_page_has_the_same_kind_of_ids_across_the_sessions_a_chat_went_on_from(chat, where):
+    with chat.db() as db:
+        db.execute("INSERT INTO sessions VALUES ('c0', NULL)")
+        db.execute("UPDATE sessions SET parent_session_id='c0' WHERE id='c1'")
+    for name in ("c0", "c1"):
+        for n in range(50):
+            chat.put(f"{name} {n}", chat=name)
+        if name == where:
+            chat.join(OWNER, MEI, chat=name, into=name)
+    seen, before = [], None
+    while True:
+        page = chat.read(before)
+        rows = page["messages"]
+        assert before is None or all(m["id"] < before for m in rows)
+        seen = rows + seen
+        if not page["more"]:
+            break
+        before = rows[0]["id"]
+    assert len(seen) == 102 and [m["id"] for m in seen] == sorted({m["id"] for m in seen})
+
+
+@pytest.mark.parametrize("parts,shown", [(((HIDDEN, "hidden", None), MEI), [M]), (((HIDDEN, "hidden", None), OWNER), [O]),
+                                         (((HIDDEN, "hidden", None), (HIDDEN, "hidden", None)), [])])
+def test_a_joined_row_kept_as_hidden_still_shows_the_messages_that_are_not(chat, parts, shown):
+    chat.join(*parts, kind="hidden")
+    chat.put(HIDDEN, "hidden")
+    assert chat.seen() == shown
+
+
+def test_context_hermes_added_to_a_message_sent_with_a_picture_is_no_ones_words(chat):
+    asked = "[Mei is writing.]\nlook at this"
+    chat.join(REMINDER, (asked + "\n\nRecalled: made-up context", SENT[0], {**SENT[1], "typed_ask": asked}))
+    assert chat.seen() == [NOBODY, ("user", BY_MEI, "look at this")]
+
+
+def test_words_that_quote_a_summarys_end_are_whole(chat):
+    marker = guest_joined.carried_display.artifacts_index.SUMMARY_END_MARKER
+    text = f"[Mei is writing.]\nwhat does\n{marker}\nmean?"
+    chat.join((HIDDEN, "hidden", None), (text, *SENT))
+    assert chat.seen() == [("user", BY_MEI, text.partition("\n")[2])]
 
 
 def test_a_page_of_rows_that_cant_be_shown_goes_on_to_older_ones(chat):
@@ -299,14 +345,12 @@ def test_a_list_that_cant_be_read_is_made_up_for_by_the_stored_messages(chat):
     assert chat.seen() == [M]
 
 
-@pytest.mark.parametrize("proof", ["the ledger has it", "an archived copy is the same"])
-def test_one_message_with_such_a_line_that_is_known_to_be_one_stays(chat, proof):
+def test_one_message_with_such_a_line_stays_once_the_ledger_has_it_and_a_copy_is_no_proof(chat):
     text = MEI[0] + "\n\n[Ben is writing.]\nquoted by an older version"
     uid = chat.put(text, *SENT)
-    if proof == "the ledger has it":
-        chat.ledger.begin("t1", "g-mei", "c1", "laifu", prompt_sha=turns.prompt_digest(text))
-    else:
-        chat.put(text, *SENT, uid=uid, live=False)
+    chat.put(text, *SENT, uid=uid, live=False)  # as a compaction copies a joined row too
+    assert chat.seen() == []
+    chat.ledger.begin("t1", "g-mei", "c1", "laifu", prompt_sha=turns.prompt_digest(text))
     (_, author, shown), = chat.seen()
     assert author == BY_MEI and "Guest text: [Ben is writing.]" in shown
 
@@ -364,4 +408,4 @@ def test_a_page_of_a_long_chat_looks_each_message_up_once(chat, monkeypatch):
     monkeypatch.setattr(guest_joined, "_open", counted)
     assert len(chat.page()) == 40
     whole = [sql for sql in asked if "WHERE session_id IN" in sql]
-    assert len(whole) == 1, whole
+    assert len(whole) == 2, whole  # where each message is, and the rows the chat keeps

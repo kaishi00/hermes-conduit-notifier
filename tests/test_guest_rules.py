@@ -102,8 +102,8 @@ def _found(*session_ids):
             "count": len(session_ids)}
 
 
-def _search(session_id, result, **kwargs):
-    return plugin._transform_tool_result(tool_name="session_search", args={}, result=json.dumps(result),
+def _search(session_id, result, args=None, **kwargs):
+    return plugin._transform_tool_result(tool_name="session_search", args=args or {}, result=json.dumps(result),
                                          session_id=session_id, task_id="", tool_call_id="c1", turn_id="t1",
                                          api_request_id="", duration_ms=3, status="ok", error_type=None,
                                          error_message=None, **kwargs)

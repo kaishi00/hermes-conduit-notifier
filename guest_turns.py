@@ -194,18 +194,20 @@ _MAX_PAGES = 25
 
 
 def read_messages(api_url: str, api_key: str, session_id: str, *, before: Optional[int],
-                  limit: int = 40) -> dict:
+                  limit: int = 40, hidden: bool = False) -> dict:
     """Up to ``limit`` user and assistant messages older than message id
     ``before`` (the newest when None), oldest first, as
     ``{messages: [{id, role, text, at, tools?}], more}``. Only text goes out: a
     tool call is named by its tool (``tools``), never its arguments, and a tool's
     result, reasoning and system rows are left out. ``more`` says older ones
-    exist. Raises GuestTurnError ``not_found`` for a session Hermes doesn't have."""
+    exist. ``hidden`` adds the user rows a chat hides, marked so (a hidden row can hold a message that isn't:
+    guest_joined), and ``session``, the one the chat goes on in. Raises GuestTurnError ``not_found`` for a
+    session Hermes doesn't have."""
     _check_target(api_url, api_key)
     limit = max(1, int(limit))
     kept: dict[int, dict] = {}
     rows_by_id: dict[int, dict] = {}
-    raw_rows = 0
+    raw_rows, session = 0, None
     for _ in range(_MAX_PAGES):
         query = urlencode({"order": "latest", "limit": _PAGE_ROWS, "offset": raw_rows})
         status, raw = _get(api_url, api_key, f"{_session_path(session_id)}/messages?{query}")
@@ -220,8 +222,13 @@ def read_messages(api_url: str, api_key: str, session_id: str, *, before: Option
             if isinstance(row, dict) and type(row.get("id")) is int:
                 rows_by_id[row["id"]] = row
             message = _message(row)
+            if message is None and hidden and isinstance(row, dict) and row.get("role") == "user" and row.get("display_kind") == "hidden":
+                message = _message({**row, "display_kind": None})
+                if message is not None:
+                    message["hidden"] = True
             if message is not None and (before is None or message["id"] < before):
                 kept[message["id"]] = message
+        session = session or body.get("session_id")
         pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
         if len(kept) > limit or not rows or not pagination.get("has_more"):
             exhausted = False
@@ -230,7 +237,8 @@ def read_messages(api_url: str, api_key: str, session_id: str, *, before: Option
         exhausted = True  # paged as far as it goes: say there may be more
     _pair_shows(rows_by_id, kept)
     ordered = sorted(kept.values(), key=lambda m: m["id"])
-    return {"messages": ordered[-limit:], "more": exhausted or len(ordered) > limit}
+    return {"messages": ordered[-limit:], "more": exhausted or len(ordered) > limit,
+            **({"session": session if isinstance(session, str) else None} if hidden else {})}
 
 
 SHOW_TOOL = "conduit_show"

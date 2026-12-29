@@ -431,7 +431,7 @@ def _no_lineage(session_id: str, home: Path) -> list[str]:
     return []
 
 
-def filter_search(result: Any, home: Any, turn: Any, *, profile: Any = None,
+def filter_search(result: Any, home: Any, turn: Any, *, profile: Any = None, roles: Any = None,
                   lineage: Callable[[str, Path], list[str]] = _no_lineage) -> Optional[str]:
     """A session_search result as this turn may see it, or None to leave it
     as it is.
@@ -447,7 +447,7 @@ def filter_search(result: Any, home: Any, turn: Any, *, profile: Any = None,
     which raises when the session store can't be read). A read of a session
     not kept is Hermes' own "not found"; a result in a shape this doesn't
     know is a failed search when it could hold one. Hermes' own errors and an
-    empty result pass as they are."""
+    empty result pass as they are. ``roles`` is the search's ``role_filter``."""
     if not isinstance(result, str):
         return None
     try:
@@ -465,7 +465,8 @@ def filter_search(result: Any, home: Any, turn: Any, *, profile: Any = None,
                               "is in, so it went to the agent as a failed search", exc_info=False)
         return _failed()
     try:
-        return _filtered(result, payload, Path(home), turn, profile, lineage)
+        return _filtered(result, payload, Path(home), turn, profile, lineage,
+                         tuple(role.strip() for role in roles.split(",") if role.strip()) or None if isinstance(roles, str) else None)
     except Exception as exc:  # noqa: BLE001 — never let a Private chat through unchecked
         room_rules.warn_often("guest search check", "conduit_push: couldn't check a past-chat search for Private "
                               "guests' chats (%s), so it went to the agent as a failed search",
@@ -478,7 +479,7 @@ class _Refused(Exception):
 
 
 def _filtered(result: str, payload: Any, home: Path, turn: Any, profile: Any,
-              lineage: Callable[[str, Path], list[str]]) -> Optional[str]:
+              lineage: Callable[[str, Path], list[str]], roles: Optional[tuple[str, ...]]) -> Optional[str]:
     searched = room_rules._profile_home(home, profile)
     if searched is None:
         raise ValueError("profile")
@@ -515,7 +516,7 @@ def _filtered(result: str, payload: Any, home: Path, turn: Any, profile: Any,
     kept = [entry for entry in results
             if shown(entry["session_id"], str(entry.get("parent_session_id") or ""))]
     if guest:
-        return _as_guests_see({**payload, "results": kept, **({"count": len(kept)} if "count" in payload else {})}, home, searched, payload)
+        return _as_guests_see({**payload, "results": kept, **({"count": len(kept)} if "count" in payload else {})}, home, searched, payload, roles)
     if len(kept) == len(results):
         return None
     payload["results"] = kept
@@ -530,10 +531,12 @@ _MATCH = re.compile(r">>>(.*?)<<<", re.DOTALL)
 _BEFORE_MATCH, _AFTER_MATCH = 100, 200
 
 
-def _as_guests_see(payload: dict, home: Path, searched: Path, given: dict) -> Optional[str]:
+def _as_guests_see(payload: dict, home: Path, searched: Path, given: dict,
+                   roles: Optional[tuple[str, ...]] = None) -> Optional[str]:
     """A search result with its chats' messages as their pages show them to a guest (``guest_joined``): what a user and
     the bot said and the tools it used. No hidden note, compaction summary, tool's answer or what a tool was called with,
-    nor a match in one. None when that's all it had. ``given``: the result before its chats were chosen."""
+    nor a match in one. None when that's all it had. ``given``: the result before its chats were chosen; ``roles``: whose
+    messages the search asked for."""
     from . import guest_joined  # Hermes' store loads with it
 
     def sent(text: str) -> bool:
@@ -555,7 +558,7 @@ def _as_guests_see(payload: dict, home: Path, searched: Path, given: dict) -> Op
             if not any(start in " ".join(text.split()) for text in guest_joined.first_words(searched, chat["session_id"], sent)):
                 chat["preview"] = ""
         if found and "snippet" in chat and chat.get("matched_role") != "session_title":
-            chat = _shown_match(chat, rows)
+            chat = _shown_match(chat, rows, payload.get("query"), payload.get("relaxed_from") is not None, roles)
         if chat is not None:
             out.append(chat)
     if found:
@@ -578,35 +581,56 @@ def _shown_message(message: dict, rows: dict, redacted: bool) -> list[dict]:
         message.update({"tool_calls": names} if names else {})
     if row.as_stored or not row.texts:
         return [message if row.as_stored else {**message, "content": ""}] if row.as_stored or message.get("tool_calls") else []
-    longest = len(message["content"]) if isinstance(message.get("content"), str) else 0
-    for key in ("content_truncated", "original_content_chars"):
-        message.pop(key, None)
+    content = message.get("content")
+    longest = len(content) if message.pop("content_truncated", None) and isinstance(content, str) else None
+    message.pop("original_content_chars", None)
     texts = [_without_keys(text) if redacted else text for text in row.texts]
-    return [{**message, "content": text if len(text) <= longest else text[:longest] + "\u2026"} for text in texts if text]
+    return [{**message, "content": text if longest is None or len(text) <= longest else text[:longest] + "\u2026"}
+            for text in texts if text]
 
 
-def _shown_match(chat: dict, rows: dict) -> Optional[dict]:
-    """The chat a search found with its match in words a guest sees, or None when it matched in none of them."""
+def _shown_match(chat: dict, rows: dict, query: Any, relaxed: bool, roles: Optional[tuple[str, ...]]) -> Optional[dict]:
+    """The chat a search found with its match in words a guest sees, or None when what was asked for isn't in any of the
+    messages it came with: not even that something else has it."""
     given = str(chat.get("snippet") or "")
-    terms = [term for term in dict.fromkeys(_MATCH.findall(given)) if term.strip()] or [given.strip(". ")[:20]]
-    terms = [term for term in terms if term]
-    messages = [message if isinstance(message.get("content"), str) else {**message, "content": ""}  # a picture's
-                for name in _MESSAGE_LISTS for message in chat.get(name) or ()]
-    messages.sort(key=lambda message: message.get("id") != chat.get("match_message_id"))
-    for message in messages:
-        text, row = message["content"], rows[message["id"]]
-        if message["id"] == chat.get("match_message_id") and row.as_stored and (
-                row.role == "user" or any(term.lower() in row.texts[0].lower() for term in terms)):
-            return chat  # its own words, not what a tool of the bot's was called with
-        at = min((i for i in (text.lower().find(term.lower()) for term in terms) if i >= 0), default=-1)
-        if at < 0:
+    marked = [term for term in dict.fromkeys(_MATCH.findall(given)) if term.strip()]
+    words, every = _asked_for(query)
+    match, ids = chat.get("match_message_id"), []
+    for name in _MESSAGE_LISTS:
+        ids += [(message["id"], bool(message.get("tool_calls"))) for message in chat.get(name) or ()]
+    for message, called in sorted(dict.fromkeys(ids), key=lambda one: one[0] != match):
+        row = rows[message]
+        if message != match and roles is not None and row.role not in roles:
             continue
-        start, end = max(0, at - _BEFORE_MATCH), at + _AFTER_MATCH
-        window = re.sub("|".join(re.escape(term) for term in sorted(terms, key=len, reverse=True)),
-                        lambda match: f">>>{match.group(0)}<<<", text[start:end], flags=re.IGNORECASE)
-        return {**chat, "match_message_id": message["id"], "matched_role": row.role,
-                "snippet": ("..." if start else "") + window + ("..." if end < len(text) else "")}
+        if message == match and row.as_stored and not called:
+            return chat  # nothing of it is hidden
+        for text in map(_without_keys, row.texts):  # whole: what the result has of it can be cut short
+            low = text.lower()
+            hits = [word in low for word in words]
+            if not hits or not (all(hits) if every and not relaxed else any(hits)):
+                continue
+            terms = [term for term in dict.fromkeys([*(term.lower() for term in marked), *words]) if term in low]
+            at = min(low.find(term) for term in terms)
+            start, end = max(0, at - _BEFORE_MATCH), at + _AFTER_MATCH
+            window = re.sub("|".join(re.escape(term) for term in sorted(terms, key=len, reverse=True)),
+                            lambda found: f">>>{found.group(0)}<<<", text[start:end], flags=re.IGNORECASE)
+            return {**chat, "match_message_id": message, "matched_role": row.role,
+                    "snippet": ("..." if start else "") + window + ("..." if end < len(text) else "")}
     return None
+
+
+def _asked_for(query: Any) -> tuple[list[str], bool]:
+    """The words and quoted phrases a search asked for, lower case, and whether it asked for all of them."""
+    words, every, skip = [], True, False
+    for phrase, word in re.findall(r'"([^"]*)"|([^\s"()]+)', query if isinstance(query, str) else ""):
+        if word in ("AND", "OR", "NOT", "NEAR"):
+            every, skip = every and word != "OR", word == "NOT"
+            continue
+        word = (phrase or word).strip("*^:;,.!?+- ").lower()
+        if word and not skip:
+            words.append(word)
+        skip = False
+    return words, every
 
 
 def _without_keys(text: str) -> str:

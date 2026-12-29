@@ -190,17 +190,16 @@ def _read_page(endpoint: tuple, chat_id: str, before: Optional[int], profile_hom
         return guest_turns.prompt_digest(text) in ledger.sent_prompts(chat_id)
 
     row = guest_joined.row_before(before)
-    whole = row == before  # asked with a row's own id: every message of the rows before it is before it
     while True:
-        page = guest_turns.read_messages(*endpoint, chat_id, before=row, limit=_PAGE)
+        page = guest_turns.read_messages(*endpoint, chat_id, before=row, limit=_PAGE, hidden=True)
         try:
-            messages = [message for message in guest_joined.split(page["messages"], profile_home, sent)
-                        if whole or message["id"] < before]
+            messages = [message for message in guest_joined.split(page, profile_home, sent, before)
+                        if before is None or message["id"] < before]
         except (guest_joined.Unreadable, guest_ledger.LedgerReadError) as exc:
             logger.info("Guest chat page unreadable (%s): refused", type(exc).__name__)
             raise GuestRefused("unavailable") from None
         if messages or not page["more"] or not page["messages"]:
-            return {**page, "messages": messages[-_PAGE:], "more": page["more"] or len(messages) > _PAGE}
+            return {"messages": messages[-_PAGE:], "more": page["more"] or len(messages) > _PAGE}
         row = page["messages"][0]["id"]  # none of these is shown: a page with none and more would end a client's paging
 
 

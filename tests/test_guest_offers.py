@@ -412,7 +412,7 @@ def test_a_page_shows_a_second_shared_guest_another_guests_upload_in_the_owner_c
     plain_store(root, "rei")
     with sqlite3.connect(root / "profiles" / "rei" / "state.db") as db:
         db.execute("INSERT INTO messages VALUES (1, 's_owner', '')")
-    monkeypatch.setattr(turns, "read_messages", lambda url, key, chat_id, before=None, limit=40: {
+    monkeypatch.setattr(turns, "read_messages", lambda url, key, chat_id, before=None, limit=40, hidden=False: {
         "messages": [{"id": 1, "role": "user", "text": f"@file:`{path}`", "at": 1}], "more": False})
     kai = _guest("g_kai", mode="shared", bots=("rei",))
     page = chats.page_for(kai, "s_owner", None, store.ledger, root, files=store)

@@ -42,14 +42,14 @@ def turn(ledger, home, monkeypatch):  # noqa: F811
                      **({"tool_calls": json.loads(row[6])} if row[6] else {})} for row in rows}
 
 
-def found(messages, anchor, snippet, **more):
-    return {"success": True, "mode": "discover", "query": "q", "count": 1, "results": [{
+def found(messages, anchor, snippet, query="marzipan", **more):
+    return {"success": True, "mode": "discover", "query": query, "count": 1, "results": [{
         "session_id": "owner_chat", "title": "A chat", "matched_role": messages[anchor]["role"], "match_message_id": anchor, "snippet": snippet,
         "bookend_start": [], "messages": [{**messages[anchor], "anchor": True}], "bookend_end": [], **more}]}
 
 
-def answer(result):
-    given = _search("api_shared_c", result)
+def answer(result, **args):
+    given = _search("api_shared_c", result, args=args)
     return result if given is None else json.loads(given)
 
 
@@ -83,7 +83,7 @@ def test_a_match_in_visible_words_of_a_joined_row_keeps_them_alone(turn):
 @pytest.mark.parametrize("anchor,snippet", [(23, "hidden >>>palladium<<<"), (25, "tool answer >>>palladium<<<"), (27, "summary >>>palladium<<<"),
                                             (24, "{\"path\": \"/>>>argument<<<\"}"), (29, "lone hidden palladium")])
 def test_a_match_only_in_what_isnt_shown_is_no_match(turn, anchor, snippet):
-    got = answer({**found(turn, anchor, snippet), "sessions_searched": 1})
+    got = answer({**found(turn, anchor, snippet, "argument" if anchor == 24 else "palladium"), "sessions_searched": 1})
     assert got["results"] == [] and (got["count"], got["sessions_searched"]) == (0, 0)
 
 
@@ -124,3 +124,62 @@ def test_a_store_that_cant_be_read_is_a_failed_search(turn, monkeypatch):
         raise guest_joined.Unreadable("DatabaseError")
     monkeypatch.setattr(guest_joined, "seen", broken)
     assert answer(found(turn, 20, "owner >>>marzipan<<<")) == FAILED
+
+
+def put(home, row, content, role="assistant", kind=None):  # noqa: F811
+    with sqlite3.connect(home / "state.db") as db:
+        db.execute("INSERT INTO messages (id, role, content, display_kind, message_uid, active, session_id, timestamp) "
+                   "VALUES (?,?,?,?,?,1,'owner_chat',?)", (row, role, content, kind, f"n{row}", float(row)))
+    return {"id": row, "role": role, "content": content, "timestamp": float(row)}
+
+
+def test_words_are_as_a_page_shows_them_without_file_references_or_pictures(turn, home):  # noqa: F811
+    named = put(home, 40, "The marzipan chart:\nMEDIA:/made-up/cache/images/chart.png\nThere it is.")
+    parts = [{"type": "text", "text": "[Mei is writing.]\nmarzipan photo"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    pictured = {**put(home, 41, "\x00json:" + json.dumps(parts), "user"), "content": parts}
+    got = answer({"success": True, "mode": "read", "session_id": "owner_chat", "messages": [named, pictured]})
+    assert [m["content"] for m in got["messages"]] == ["The marzipan chart:\n\nThere it is.", "[Mei is writing.]\nmarzipan photo"]
+    entry, = answer(found({40: named}, 40, "The >>>marzipan<<< chart:\nMEDIA:/made-up/cache/images/chart.png"))["results"]
+    assert "made-up" not in json.dumps(entry) and ">>>marzipan<<< chart" in entry["snippet"]
+
+
+def test_a_snippet_made_of_a_tools_arguments_isnt_given_though_the_words_match_too(turn):
+    entry, = answer(found(turn, 24, "{\"path\": \"/argument >>>marzipan<<<\"}"))["results"]
+    assert entry["snippet"] == "bot >>>marzipan<<<"
+
+
+def test_a_search_for_several_words_matches_only_where_a_guest_sees_them_all(turn):
+    both = found(turn, 23, "hidden >>>palladium<<< mei >>>marzipan<<<", "palladium marzipan", bookend_start=[turn[20]])
+    assert answer(both)["results"] == []
+    entry, = answer({**both, "query": "palladium OR marzipan"})["results"]
+    assert entry["match_message_id"] == 23 and "palladium" not in json.dumps(entry)
+    assert answer({**both, "relaxed_from": "palladium marzipan"})["results"]
+    assert answer({**both, "query": "marzipan NOT palladium"})["results"]
+
+
+def test_another_message_is_the_match_only_if_the_search_asked_for_its_writer(turn):
+    hit = found(turn, 25, ">>>marzipan<<<", bookend_start=[turn[20]])
+    assert answer(hit, role_filter="tool")["results"] == [] and answer(hit, role_filter="user, tool")["results"]
+
+
+def test_a_match_past_what_the_result_has_of_a_message_counts(turn, home):  # noqa: F811
+    text = f"[CONTEXT COMPACTION] summary\n\n{END}\n\n" + "long " * 200 + "marzipan at the end"
+    row = {**put(home, 42, text, "user"), "content": text[:300], "content_truncated": True}
+    entry, = answer(found({42: row}, 42, "at >>>marzipan<<<"))["results"]
+    assert ">>>marzipan<<< at the end" in entry["snippet"] and len(entry["messages"][0]["content"]) <= 301
+
+
+def test_a_reply_that_quotes_a_summarys_end_is_whole(turn, home):  # noqa: F811
+    text = f"It ends with\n{END}\nand then the message."
+    row = put(home, 43, text)
+    assert _search("api_shared_c", {"success": True, "mode": "read", "session_id": "owner_chat", "messages": [row]}) is None
+
+
+def test_a_chat_is_read_once_however_many_of_its_messages_came_back(turn, home, monkeypatch):  # noqa: F811
+    from conduit_push import guest_joined
+
+    made = []
+    real = guest_joined._Chat.__init__
+    monkeypatch.setattr(guest_joined._Chat, "__init__", lambda self, *args: made.append(1) or real(self, *args))
+    answer({"success": True, "mode": "read", "session_id": "owner_chat", "messages": list(turn.values())})
+    assert len(made) == 1
