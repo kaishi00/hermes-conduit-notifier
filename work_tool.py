@@ -852,6 +852,9 @@ _is_child: Callable[[Any], bool] = lambda _: False
 _wake_lock = threading.Lock()
 # (home, coordinator) -> (lines waiting, the timer that sends them)
 _wakes: dict[tuple[str, str], tuple[list[str], Any]] = {}
+# Planned steps Hermes refused: when each was first, and the timers trying them again (under _wake_lock).
+_steps_refused: dict[str, float] = {}
+_step_timers: set[threading.Timer] = set()
 _swept: set[str] = set()
 _sweep_lock = threading.RLock()
 # Homes whose sweep is under way (in this thread, as the lock is held).
@@ -2194,8 +2197,8 @@ def _stop(store: work_store.Store, broker: work_broker.Broker, work: work_store.
     with_agents = _with_agents(agents)
     # A stop ends the continued turn too: the next restart may continue it again.
     store.set_meta(_CONTINUED + work.ref, "")
-    if stopped or work.status in ("starting", "running", "needs_you") or children:
-        work_runtime.plan(store, work.ref, "")  # nothing goes on from work that was stopped
+    # Nothing goes on from work that was stopped: finished work's step may still be waiting to go.
+    work_runtime.plan(store, work.ref, "")
     if stopped:
         return {"ok": True, "ref": work.ref, "title": work.title, "status": "stopped",
                 "note": f"Stopped {work.ref}: {work.title}{with_agents}. work_send continues it."}
@@ -2782,7 +2785,7 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     limit = store.max_running()
     cwd = str(args.get("cwd") or "").strip()
     if 'group_result' in args and type(args['group_result']) is not bool:return {'ok':False,'error':'group_result'}
-    if not isinstance(args.get('then') or '', str):return {'ok':False,'error':'then','note':THEN_TEXT}
+    if not isinstance(args.get('then'), (str, type(None))):return {'ok':False,'error':'then','note':THEN_TEXT}
     if work_trees.missing(cwd):
         # Hermes would ignore it without a word and work in its default
         # folder, with the workstream believing it was in this one.
@@ -2979,7 +2982,7 @@ def _start(home: Path, store: work_store.Store, broker: work_broker.Broker, args
     started_note = {"ok": True, "ref": work.ref, "title": work.title, "status": status, "link": link,
                     "note": f"Started {work.ref}: {work.title}. It works in the background; its result "
                             f"{comes_back}. Don't wait for it. " + LINK_RULE}
-    if args.get("then") and not then and work_runtime.enabled(home):
+    if _next_step(args) and not then and work_runtime.enabled(home):
         started_note["note"] += THEN_NOT_KEPT
     if tree:
         started_note["worktree"] = {"path": tree["path"], "branch": tree.get("branch")}
@@ -4613,9 +4616,9 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
     plans = (work_runtime.enabled(home) and work_runtime.coordinated(store) and not (in_room or origin or _call_of(work))
              and is_bot_chat(coordinator, home)
              and work_worker_ask.ordinary(dataclasses.replace(work, closed_at=0.0), work.coordinator))
-    if not isinstance(args.get("then") or "", str):
+    if not isinstance(args.get("then"), (str, type(None))):
         return {"ok": False, "ref": work.ref, "error": "then", "note": THEN_TEXT}
-    if not text and plans and "then" in args:
+    if not text and plans and args.get("then") is not None:
         return _plan_step(store, work, _next_step(args))
     if not text:
         return {"ok": False, "ref": work.ref, "error": "missing", "note": "Say what to send."}
@@ -4692,7 +4695,7 @@ def _send(home: Path, store: work_store.Store, broker: work_broker.Broker, work:
         work_runtime.plan(store, work.ref, planned)
     if step and sent.get("ok"):
         sent["note"] += f" You're woken once it's finished, to go on: «{step}»."
-    if args.get("then") and not plans and sent.get("ok") and work_runtime.enabled(home):
+    if _next_step(args) and not plans and sent.get("ok") and work_runtime.enabled(home):
         sent["note"] += THEN_NOT_KEPT
     if newer and sent.get("ok"):
         sent["note"] += f" The user wrote in its chat since: «{_cut(newer, 220)}». That's newer and wins where it differs; {work.ref} was told so."
@@ -11196,7 +11199,7 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
             store.outbox_done(item, "refused")
             return  # Hermes began to stop meanwhile: the lines go out again after the restart
         store.outbox_done(item, outcome)
-        again = set() if outcome in ("queued", "accepted") else _steps_again(home, coordinator, items)
+        again = set() if outcome in ("queued", "accepted", "unknown") else _steps_again(home, coordinator, items)
         for line_item in items:
             if line_item in again:
                 continue
@@ -11237,7 +11240,10 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
         # delivered, so a restart doesn't hand the same ask or yes over twice.
         denied = outcome == "permission_denied" if sent else _access_denied(error)
         refused = outcome not in ("queued", "accepted") if sent else not (broker_error is not None and broker_error.uncertain)
-        again = _steps_again(home, coordinator, items) if refused and not told else again
+        # "unknown" may still run, as may a submit that timed out; a chat that was slow to open was sent nothing.
+        unsent = (outcome != "unknown" and refused if sent else
+                  broker_error is None or not (broker_error.uncertain and broker_error.submitted))
+        again = _steps_again(home, coordinator, items) if unsent and not told else again
         for row in ([item] if item else []) + items:
             if row in again:
                 continue
@@ -11259,19 +11265,28 @@ def _send_lines(home: Path, coordinator: str, lines: list[str], held_since: Opti
 
 def _steps_again(home: Path, coordinator: str, items: list[str]) -> set[str]:
     """The planned steps of an update Hermes refused. Their rows stay undelivered, and are queued again in STEP_RETRY_S
-    on a timer of their own, so no other update waits with them; past STEP_RETRY_MAX_S, only by the next restart."""
+    on a timer of their own, so no other update waits with them; STEP_RETRY_MAX_S after the first refusal, only by the
+    next restart."""
     steps = {item for item in items if item.startswith(work_runtime.STEP)}
-    if steps:
-        timer = threading.Timer(STEP_RETRY_S, _retry_steps, args=(home, coordinator, steps))
-        timer.daemon = True
-        timer.start()
+    now = time.monotonic()
+    with _wake_lock:
+        due = {item for item in steps if now - _steps_refused.setdefault(item, now) < STEP_RETRY_MAX_S}
+        if due:
+            timer = threading.Timer(STEP_RETRY_S, _retry_steps, args=(home, coordinator, due))
+            timer.daemon = True
+            _step_timers.add(timer)
+            timer.start()
     return steps
 
 
 def _retry_steps(home: Path, coordinator: str, steps: set[str]) -> None:
+    with _wake_lock:
+        if threading.current_thread() not in _step_timers:
+            return  # the plugin unloaded: its next copy replays the row
+        _step_timers.discard(threading.current_thread())
     try:
         for row in work_runtime.steps_due(work_store.Store(home)):
-            if row["id"] in steps and row["target"] == coordinator and time.time() - row["created_at"] < STEP_RETRY_MAX_S:
+            if row["id"] in steps and row["target"] == coordinator:
                 _queue_line_row(home, row)
     except Exception:  # noqa: BLE001 — the row is still there for the next restart
         logger.warning("conduit_push: couldn't try a planned step again", exc_info=True)
@@ -11461,6 +11476,10 @@ def stop() -> None:
                 handed.setdefault(key[0], []).extend(_wake_items.get(key, []))
                 handed[key[0]].extend(item for _line, item in _call_held.get(key, []) if item)
         pending = list(_wakes.values())
+        for timer in _step_timers:
+            timer.cancel()
+        _step_timers.clear()
+        _steps_refused.clear()
         _wakes.clear()
         _wake_held.clear()
         checks = list(_call_checks.values())
