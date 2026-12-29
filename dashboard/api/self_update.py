@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException, Request, Response
 
-from . import capabilities, chats, core, desktop_views, plugin_channel
+from . import capabilities, chats, core, dashboards, desktop_views, plugin_channel
 
 logger = core.logger
 router = core.router
@@ -307,6 +307,23 @@ def self_restart(schedule: Callable[[float, Callable[[], None]], Any],
             "version": capabilities._plugin_version()}
 
 
+def _timer(delay: float, fn: Callable[[], None]) -> None:
+    """`schedule` for work no request started."""
+    timer = threading.Timer(delay, fn)
+    timer.daemon = True
+    timer.start()
+
+
+def restart_for_update() -> None:
+    """Restarts this dashboard once its chats are done, for an update another process runs."""
+    global _self_restart_scheduled
+    with _self_restart_lock:
+        if _self_restart_scheduled:
+            return
+        _self_restart_scheduled = True
+    _restart_when_idle(_timer, _hermes_homes)
+
+
 @router.post("/self/restart")
 async def post_self_restart(request: Request, response: Response) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
@@ -335,6 +352,9 @@ async def post_self_restart(request: Request, response: Response) -> Dict[str, A
 # Conduit runs the steps itself. A host that cannot restart itself (a plugin
 # host, Hermes Desktop, or no sys.orig_argv) still opens the job to pull and
 # link profiles, skips both restarts, and ends with code "restart_needed".
+# The job is done once every process it restarts runs the new plugin: this one,
+# the gateway, and any other dashboard of this Hermes, which it asks to restart
+# itself (_others_loaded, dashboards.py).
 
 SELF_UPDATE_FILE = "conduit-self-update.json"
 SELF_UPDATE_GATEWAY_LIMIT_S = 180.0
@@ -351,6 +371,12 @@ SELF_UPDATE_GATEWAY_WAIT_S = 600.0
 SELF_UPDATE_CHATS_RECHECK_S = 2.0
 # A turn marker left behind can't hold the update forever.
 SELF_UPDATE_CHATS_LIMIT_S = 7200.0
+# While the update waits on another process, its job says so at least this often:
+# a quiet one reads as over (SELF_UPDATE_STALE_S).
+SELF_UPDATE_STILL_WAITING_S = 600.0
+# A process that stopped for its restart has this long to come up: Hermes may set up its
+# install first, which took two and a half minutes on a slow host.
+SELF_UPDATE_COMES_BACK_S = 600.0
 # The restarted dashboard notifies once it has had a moment to come up.
 SELF_UPDATE_NOTIFY_DELAY_S = 5.0
 # A job that hasn't moved for this long is over, however it was left.
@@ -1311,8 +1337,14 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
         except Exception:  # noqa: BLE001 — unreadable: not known to be this process
             logger.debug("Conduit plugin: couldn't read the gateways before the restart", exc_info=True)
             gateways_before = set()
+        # What must be gone before the update is done, whichever process ends it. On disk before
+        # the restart, which can take this process with it.
+        job["gateways"] = [list(gateway) for gateway in gateways_before]
+        job["awaited"] = dashboards.awaited(path.parent, version, job["gateways"])
         # When the gateway's own wait began, for Conduit's "restarts by".
         job["gateway_restart_at"] = time.time()
+        with contextlib.suppress(OSError):
+            _write_self_update(path, job)
         try:
             exit_code = restart_gateway(draining)
         except subprocess.TimeoutExpired:
@@ -1333,8 +1365,9 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
                                      "Run hermes gateway status on the host.")
             return
         if capabilities.LOADED_VERSION is not None and job["version"] == capabilities.LOADED_VERSION:
-            # Nothing new on disk for this dashboard to load.
-            job.update(step="done", loaded_version=capabilities.LOADED_VERSION, finished_at=time.time())
+            # Nothing new on disk for this dashboard to load; the others may still have to.
+            if _others_loaded(job, path, homes, sleep):
+                job.update(step="done", loaded_version=capabilities.LOADED_VERSION, finished_at=time.time())
             return
         gateway_restarted_self = _gateway_listed_self(gateways_before)
         if gateway_restarted_self:
@@ -1378,6 +1411,109 @@ def _run_self_update(job: Dict[str, Any], path: Path, pull: Callable[[], Dict[st
             with contextlib.suppress(OSError):
                 _write_self_update(path, job)
             notify(job)
+
+
+def _gateways_left(job: Dict[str, Any], root: Path) -> List[int]:
+    """The pids of the gateways the update restarted that still run the plugin they had: the
+    same process, unless it loaded the new version in place (_reexec keeps the pid)."""
+    try:
+        from gateway.status import get_process_start_time
+    except Exception:  # noqa: BLE001 — a Hermes that can't say has none to compare
+        return []
+    reloaded = {record["pid"] for record in dashboards.running(root)
+                if record.get("loaded_version") == job.get("version")} | {os.getpid()}
+    left = []
+    for entry in job.get("gateways") or []:
+        try:
+            pid, start = int(entry[0]), entry[1]
+            if pid not in reloaded and start is not None and get_process_start_time(pid) == start:
+                left.append(pid)
+        except Exception:  # noqa: BLE001 — unreadable reads as gone
+            logger.debug("Conduit plugin: couldn't check a gateway the update restarted", exc_info=True)
+    return left
+
+
+def _others_behind(job: Dict[str, Any], root: Path) -> bool:
+    """Whether another process still runs the old plugin, or hasn't come back with the new one."""
+    return bool(dashboards.behind(root, job.get("version")) or _gateways_left(job, root)
+                or ("awaited" in job and dashboards.not_back(root, job.get("version"), job["awaited"]))
+                or dashboards.unrecorded(root, _job_time(job.get("started_at"))))
+
+
+def _others_loaded(job: Dict[str, Any], path: Path, homes: Callable[[], List[Path]],
+                   sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Waits until every other process of this Hermes runs the updated plugin, asking its
+    dashboards to restart themselves. False once the job says which one didn't."""
+    root = path.parent
+    if "awaited" not in job:
+        job["awaited"] = dashboards.awaited(root, job["version"], [])
+    # Restarts a dashboard once: one that comes back on the old version isn't asked again.
+    asked: Set[Tuple[Any, Any]] = set()
+    said: Optional[Dict[str, Any]] = None
+    waited = idle = quiet = 0.0
+    while True:
+        late = dashboards.behind(root, job["version"])
+        gateways = _gateways_left(job, root)
+        missing = dashboards.not_back(root, job["version"], job["awaited"])
+        if not late and not gateways and not missing:
+            break
+        for record in late:
+            if (record.get("host"), record["pid"]) not in asked:
+                asked.add((record.get("host"), record["pid"]))
+                job["restart_dashboards"] = [*job.get("restart_dashboards", []), record.get("boot_id")]
+        chats_running = sum(record.get("running_chats") or 0 for record in late)
+        draining = bool(gateways) and _gateway_draining()
+        for key in ("gateway_stage", "running_chats"):
+            job.pop(key, None)
+        if chats_running:
+            job.update(step="waiting_for_chats", running_chats=chats_running)
+        elif draining:
+            job.update(step="restarting_gateway", gateway_stage="draining")
+        else:
+            job.update(step="restarting_dashboard", running_chats=0)
+        # Work it lets finish is no sign that a restart isn't coming.
+        idle = 0.0 if chats_running or draining else idle + SELF_UPDATE_CHATS_RECHECK_S
+        limit = SELF_UPDATE_GATEWAY_LIMIT_S if late or gateways else SELF_UPDATE_COMES_BACK_S
+        if idle > limit or waited >= SELF_UPDATE_CHATS_LIMIT_S:
+            if gateways or (not late and any(one["gateway"] for one in missing)):
+                also = ", ".join(str(record["pid"]) for record in late)
+                _self_update_failed(job, "The plugin is updated, but the gateway didn't restart. "
+                                         "Run hermes gateway status on the host."
+                                    + (f" The Hermes dashboard beside it (process {also}) needs a restart too"
+                                       if also else ""))
+            elif late:
+                old = [record["pid"] for record in late]
+                _dashboard_left(job, old)
+                down = ", ".join(str(one["pid"]) for one in missing if not one["gateway"] and one["pid"] not in old)
+                if down:
+                    job["detail"] += f". Another hasn't come back from its restart (it was process {down})"
+            else:
+                named = ", ".join(str(one["pid"]) for one in missing)
+                _self_update_failed(job, "The plugin is updated, but another dashboard of this Hermes didn't come "
+                                         f"back from its restart (it was process {named}). Start it again",
+                                    "restart_needed")
+            return False
+        now_says = {key: job.get(key) for key in ("step", "running_chats", "restart_dashboards")}
+        if now_says != said or quiet >= SELF_UPDATE_STILL_WAITING_S:
+            _write_self_update(path, job)
+            said, quiet = now_says, 0.0
+        sleep(SELF_UPDATE_CHATS_RECHECK_S)
+        waited += SELF_UPDATE_CHATS_RECHECK_S
+        quiet += SELF_UPDATE_CHATS_RECHECK_S
+    for key in ("gateway_stage", "running_chats", "restart_dashboards", "awaited"):
+        job.pop(key, None)
+    # One still on a plugin from before the records can't be asked, only named, until it's restarted.
+    old = dashboards.unrecorded(root, _job_time(job.get("started_at")))
+    if old:
+        _dashboard_left(job, old)
+        return False
+    return True
+
+
+def _dashboard_left(job: Dict[str, Any], pids: List[int]) -> None:
+    named = ", ".join(str(pid) for pid in pids)
+    _self_update_failed(job, f"Another dashboard of this Hermes still runs the old plugin (process {named}). "
+                             "Restart it to finish the update", "restart_needed")
 
 
 def start_self_update(profile: Optional[str], schedule: Callable[[float, Callable[[], None]], Any], *,
@@ -1662,6 +1798,8 @@ def finish_self_update_after_restart(path: Optional[Path] = None,
     if job.get("version") is not None and capabilities.LOADED_VERSION == job["version"]:
         for key in ("failed_step", "detail", "code", "gateway_stage", "running_chats", "gateway_restart_at"):
             job.pop(key, None)
+        if _others_behind(job, path.parent):
+            return _wait_for_the_others(path, job, notify or _notify_self_update)
         job.update(step="done", loaded_version=capabilities.LOADED_VERSION, finished_at=time.time())
     else:
         _self_update_failed(job, "The dashboard restarted before the update finished")
@@ -1669,6 +1807,34 @@ def finish_self_update_after_restart(path: Optional[Path] = None,
     timer = threading.Timer(delay, notify or _notify_self_update, args=(dict(job),))
     timer.daemon = True
     timer.start()
+    return job
+
+
+def _wait_for_the_others(path: Path, job: Dict[str, Any], notify: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
+    """Carries on a job whose own dashboard runs the new plugin while another process of this
+    Hermes doesn't: it ends once they all do."""
+    global _self_update_thread, _self_update_job
+
+    def run() -> None:
+        try:
+            if _others_loaded(job, path, _hermes_homes):
+                job.update(step="done", loaded_version=capabilities.LOADED_VERSION, finished_at=time.time())
+        except Exception as exc:  # noqa: BLE001 — the job says how it ended, whatever ended it
+            logger.exception("Conduit plugin: couldn't follow the update on this host's other dashboards")
+            _self_update_failed(job, f"The update failed on the host ({type(exc).__name__})")
+        if not _superseded(job):
+            with contextlib.suppress(OSError):
+                _write_self_update(path, job)
+            notify(job)
+
+    job.pop("finished_at", None)
+    job.update(boot_id=capabilities.BOOT_ID, pid=os.getpid(), step="restarting_dashboard")
+    with _self_update_lock:
+        _write_self_update(path, job)
+        thread = threading.Thread(target=run, name="conduit-self-update", daemon=True)
+        _self_update_job, _self_update_thread = job, thread
+        _own_job()
+        thread.start()
     return job
 
 
@@ -1703,18 +1869,13 @@ def _resume_gateway_restart(path: Path, job: Dict[str, Any],
     # From the pull again (a no-op once pulled), so a failure there reads as the pull's.
     job.update(boot_id=capabilities.BOOT_ID, pid=os.getpid(), step="downloading", pull_started_at=time.time())
 
-    def schedule(delay: float, fn: Callable[[], None]) -> None:
-        timer = threading.Timer(delay, fn)
-        timer.daemon = True
-        timer.start()
-
     with _self_update_lock:
         try:
             _write_self_update(path, job)
             # A Restart now from an earlier update isn't this one's.
             _forget_restart_now()
             thread = threading.Thread(target=_run_self_update, name="conduit-self-update", daemon=True,
-                                      args=(job, path, pull, restart_gateway, schedule, _hermes_homes, notify))
+                                      args=(job, path, pull, restart_gateway, _timer, _hermes_homes, notify))
             thread.start()
         except Exception:  # noqa: BLE001 — a resume that can't begin ends the job, not an hour later
             return give_up()

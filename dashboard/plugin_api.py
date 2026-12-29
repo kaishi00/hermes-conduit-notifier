@@ -113,6 +113,8 @@ they run:
     plugin_channel        Which plugin versions this Hermes installs: the one
                           that came with the person's Conduit, or every one
     self_update           Self restart and self update
+    dashboards            The dashboards of this Hermes: the plugin version each
+                          one runs, so an update reaches every one
     bot_plugin            A bot's Conduit plugin: whether a profile has it on,
                           and turning it on there
     bot_pictures          Bots' pictures: a revision for each bot's picture
