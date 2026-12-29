@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.363.0 (2026-12-29)
+
+### New and improved
+
+- A call from the Apple Watch can start in a fresh chat instead of the bot's Bot Chat, so a quick check-in doesn't
+  carry a long conversation with it. Pick it on the Watch, with the Conduit update that adds it.
+
 ## 0.362.1 (2026-12-29)
 
 ### Fixes
