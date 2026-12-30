@@ -4,13 +4,17 @@ is put away once the report is read (Eric, 2026-12-11: Pulse may raise
 unread critical reports only, under its usual bar)."""
 
 import json
+import sqlite3
 import time
+from types import SimpleNamespace
 
 from test_pulse import ROOT, SID, _load, report, store  # noqa: F401
 from test_pulse_followup import live  # noqa: F401 — the fixture
 from test_pulse_next import UTC, candidate, candidates
 
 feed_store = _load("conduit_push.feed_store", ROOT / "feed_store.py")
+learning = _load("conduit_push.pulse_learning", ROOT / "pulse_learning.py")
+picks = _load("conduit_push.pulse_picks", ROOT / "pulse_picks.py")
 pulse_feeds = _load("conduit_push.pulse_feeds", ROOT / "pulse_feeds.py")
 
 
@@ -161,22 +165,42 @@ def test_a_later_report_of_the_same_feed_updates_its_card_and_moves_it_there():
     assert "subject" not in picks.updated_card({**card, "subject": "item:12"}, {"line": "x"}, later)
 
 
-def test_an_unrelated_report_of_the_feed_takes_nothing_from_the_card():
-    picks = _load("conduit_push.pulse_picks", ROOT / "pulse_picks.py")
-    first = "feed:default:f_0123456789ab:r_0123456789abcdef"
-    later = "feed:default:f_0123456789ab:r_fedcba9876543210"
+def test_another_report_of_the_feed_takes_the_cards_place_not_its_words(live):
+    """Issue 2154: a missing invoice's buttons, facts and Do it stayed on the
+    card once it said a grant's deadline."""
+    first, later, last = (f"feed:default:f_0123456789ab:r_{digit * 16}" for digit in "abc")
     ask = {"label": "Check the invoice", "does": "ask", "say": "Find the missing invoice"}
-    old = {"line": "Missing invoice", "shape": "runs", "facts": {"job": "Invoices", "results": ["ok", "fail"]},
-           "actions": [ask]}
-    card = {"id": 4, "subject": first, "look": picks.dumps(old)}
-    new = {"line": "Grant deadline today", "shape": "runs", "facts": {"job": "Grants", "results": ["fail"]},
-           "actions": [], "incident": {"card": "new"}}
-    look = picks.loads(picks.updated_card(card, new, later)["look"])
-    assert look["actions"] == [] and look["facts"] == new["facts"]
-    # Named by the card's id it's the same occurrence, and so is the same report again.
-    for pick, subject in (({**new, "incident": {"card": "pc_4"}}, later), (new, first)):
-        look = picks.loads(picks.updated_card(card, pick, subject)["look"])
-        assert look["actions"] == [ask] and look["facts"]["results"] == ["ok", "fail"]
+    invoice = {"line": "Missing invoice", "shape": "runs", "facts": {"job": "Invoices", "results": ["ok", "fail"]},
+               "actions": [ask]}
+    grant = {"line": "Grant deadline today", "shape": "runs", "facts": {"job": "Grants", "results": ["fail"]},
+             "actions": []}
+    now = time.time()
+
+    def carded(look, subject, incident="new", why=""):
+        [card_id] = learning.add_noticed_cards(
+            live.store, turn=SimpleNamespace(session_id=SID, reply_id=7), lines=[("other", look["line"], None)],
+            chat_id=SID, chat_title="Pulse", shown={}, kinds=("other",), item_chat_title=lambda item: "", now=now,
+            looks=[picks.dumps({**look, "incident": {"card": incident}})], subjects=[subject], whys=[why])
+        return live.store.card(card_id)
+
+    old = carded(invoice, first, why="An invoice is missing.")
+    live.store.dismiss_card(old["id"], True, now, now + 3600)  # resting with Not now
+    new = carded(grant, later, why="It closes today.")
+    look = picks.loads(new["look"])
+    assert look["actions"] == [] and look["facts"] == grant["facts"]
+    assert new["id"] != old["id"] and new["why"] == "It closes today." and new["title"] == "Grant deadline today"
+    assert new["dismissed_at"] is None
+    assert live.store.done_marks([old["id"]])[old["id"]]["done_by"] == store.FOLDED
+    # Named by the card's id it's the same occurrence: its card, built on.
+    same = carded({**grant, "line": "Still today"}, last, incident=f"pc_{new['id']}")
+    assert same["id"] == new["id"] and same["subject"] == last
+    # A card whose Do it is being followed stays, untouched, beside the new one.
+    with sqlite3.connect(live.store.path) as conn:
+        conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at) VALUES(?, ?, ?)",
+                     (new["id"], now + 1, now + 600))
+    beside = carded(invoice, first)
+    assert beside["id"] != new["id"] and live.store.card_open(new["id"])
+    assert live.store.card(new["id"])["news"] == "Still today" and live.store.acted_at([new["id"]])
 
 
 def test_a_later_report_picked_as_new_updates_the_feeds_open_card(live):

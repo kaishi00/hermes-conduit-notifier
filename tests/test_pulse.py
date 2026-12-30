@@ -1882,9 +1882,9 @@ def test_the_job_list_says_which_of_its_jobs_are_failing(tmp_path):
     (tmp_path / "cron" / "jobs.json").write_text(json.dumps({"jobs": jobs}))
     keys, health = {}, {}
     text = report.cron_jobs(tmp_path, keys=keys, health=health)
-    assert keys == {"j1": "job::a1", "j2": "job::b2", "j3": "job::c3"}
+    assert keys == {"j1": "job::b2", "j2": "job::a1", "j3": "job::c3"}
     assert health == {"job::a1": "", "job::b2": "failed its last 3 runs: disk full"}
-    assert text.splitlines()[2] == ("- j2 Nightly backup (daily at 10:00, next 2026-10-21T10:00:00+00:00)"
+    assert text.splitlines()[1] == ("- j1 Nightly backup (daily at 10:00, next 2026-10-21T10:00:00+00:00)"
                                     " [failing: failed its last 3 runs: disk full]: y")
     # Passing health without keys still records every listed job's health.
     health_only = {}
@@ -1905,7 +1905,7 @@ def test_a_failing_job_keeps_its_place_among_many(tmp_path):
     late = [job(38, last_status="error", last_error="boom"),
             job(39, last_status="delivery_failed", last_delivery_error="chat gone")]
     lines, health = listed([job(n) for n in range(38)] + late)
-    assert [line[2:9] for line in lines[:-1]] == [f"Job {n:03}" for n in [*range(23), 38, 39]]  # still by next run
+    assert [line[2:9] for line in lines[:-1]] == [f"Job {n:03}" for n in [38, 39, *range(23)]]  # those first
     assert health["job::a038"] == "last run failed: boom"
     assert health["job::a039"] == "its last message didn't reach the user: chat gone"
     assert lines[-1] == "(and 15 more)"

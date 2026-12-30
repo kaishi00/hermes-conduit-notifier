@@ -693,7 +693,8 @@ MOVED = "moved"
 OFF_CALENDAR = "calendar"
 # Who closed a card when another open card about the same remembered thing
 # took its place (pulse_learning.fold_item_cards, issue 4446): one card per
-# thing. Not done, and never shown: the card kept says it.
+# thing; or a feed's later report took its card's place (issue 2154). Not
+# done, and never shown.
 FOLDED = "folded"
 
 

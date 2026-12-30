@@ -113,9 +113,9 @@ def test_the_jobs_list_marks_a_failing_job(tmp_path):
     failing_jobs(tmp_path)
     assert report.cron_jobs(tmp_path).splitlines() == [
         "## Hermes's scheduled jobs",
-        "- Morning news (every day at 07:00, next 2026-10-28T07:00:00+00:00): News",
         "- Weekly summary (every Friday at 17:00, next 2026-10-30T17:00:00+00:00) "
-        "[failing: failed its last 3 runs: Provider returned 503]: Send the user the weekly summary"]
+        "[failing: failed its last 3 runs: Provider returned 503]: Send the user the weekly summary",
+        "- Morning news (every day at 07:00, next 2026-10-28T07:00:00+00:00): News"]
 
 
 def test_every_model_that_weighs_a_job_hears_a_failing_one_covers_nothing():

@@ -579,15 +579,16 @@ def cron_jobs(home: Path, others: Sequence[tuple[str, Path]] = (), keys: Optiona
         return ""
     active.sort(key=lambda entry: _next_run(entry[1]))
     # Failing ones keep a place however far off their next run is (notifier
-    # issue 2152); what's picked still reads by next run.
-    failing_at = [n for n, (_, job) in enumerate(active) if job_health(job)]
+    # issue 2152), and come first: a report out of room cuts the list's end.
+    healths = [job_health(job) for _, job in active]
+    failing_at = [n for n, said in enumerate(healths) if said]
     first = failing_at[:MAX_FAILING_JOBS]
-    chosen = sorted((first + [n for n in range(len(active)) if n not in first])[:MAX_JOBS])
+    chosen = (first + [n for n in range(len(active)) if n not in first])[:MAX_JOBS]
     lines = []
-    for profile, job in (active[n] for n in chosen):
+    for n in chosen:
+        (profile, job), failing = active[n], healths[n]
         when = _clip(job.get("schedule_display") or "", 60)
         upcoming = job.get("next_run_at")
-        failing = job_health(job)
         key = ""
         job_id = str(job.get("id") or "")
         subject = f"job:{profile}:{job_id}" if job_id else ""

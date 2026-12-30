@@ -432,6 +432,7 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
     that instead of adding one (in the same write). ``closing``: cards the
     report's list closes besides, by picks that didn't come up."""
     rows, row_links, updates, counted = [], [], [], []
+    replaced: list[dict] = []  # a feed's cards that a later report's take the place of
     # Every close first: a new incident about a card this report closes isn't
     # held by it, whichever comes first in the report.
     closes = picks.closed_in(pulse_store, [(picks.loads(looks[n]) if n < len(looks) else None,
@@ -507,6 +508,19 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
             if action == picks.UPDATE and target is not None:
                 card = pulse_store.card(target)
                 if card is not None:
+                    named = any(t == target for t, _ in updates)
+                    if picks.moves_on(card, pick, subject) and not named:
+                        # Another report of its feed, maybe about something
+                        # else (notifier issue 2154): a card of its own, and
+                        # the earlier one goes, so nothing of it (its buttons,
+                        # its Do it, its Not now) lands on this one. One whose
+                        # Do it is being followed stays until that ends.
+                        if not pulse_store.acted_at([target]):
+                            replaced.append(card)
+                        rows.append(row)
+                        row_links.append(link)
+                        counted.append("moved")
+                        continue
                     # A second update to the same card in this report builds
                     # on the first (its run history kept), in its place.
                     earlier = next((n for n, (t, _) in enumerate(updates) if t == target), None)
@@ -515,8 +529,6 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                                 "subject": updates[earlier][1].get("subject") or card.get("subject") or "",
                                 "item_id": updates[earlier][1].get("item_id") or card.get("item_id")}
                     update = (target, {**picks.updated_card(card, pick, subject), "fallback": row, "link": link})
-                    if picks.moves_on(card, pick, subject):
-                        update[1].update(why=row["why"], title=row["title"])  # the earlier report's said another thing
                     about = str(update[1].get("subject") or card.get("subject") or "")
                     about_id = (picks.ref_id(about[len(picks.ITEM_SUBJECT):])
                                 if about.startswith(picks.ITEM_SUBJECT) else None)
@@ -544,6 +556,8 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
         row_links.append(link)
     ids = pulse_store.add_cards(rows, attempt=attempt, marks=marks, keep=keep,
                                 links=row_links if links else (), updates=updates, closes=closes, now=now)
+    if ids and replaced:
+        fold_cards(pulse_store, replaced, now)
     # Counted once: a tick that finds the attempt already landed (another
     # process's) adds nothing and counts nothing; one whose picks all
     # dropped had nothing to add and still counts them.
