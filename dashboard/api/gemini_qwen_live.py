@@ -196,11 +196,11 @@ def gemini_live_status(get_env: Optional[Callable[[str], Optional[str]]] = None)
 # through this host; audio connects directly to Google or Alibaba Cloud.
 QWEN_DEFAULT_MODEL = "qwen3.8-omni-flash-realtime"
 QWEN_DEFAULT_VOICE = "Tina"
-# A Bailian (百炼) Token Plan key (`sk-sp-`) reaches only the plan's own host,
+# A Bailian (百炼) Token Plan key (`sk-sp-`, a team's `sk-spd-`) reaches only the plan's own host,
 # never DashScope's pay-as-you-go one, and the plan's realtime model is
 # qwen-audio, with its own voices. One key then serves Hermes' Alibaba
 # models and Qwen Live. https://help.aliyun.com/zh/model-studio/token-plan-realtime-voice
-QWEN_TOKEN_PLAN_KEY_PREFIX = "sk-sp-"
+QWEN_TOKEN_PLAN_KEY_PREFIXES = ("sk-sp-", "sk-spd-")
 QWEN_TOKEN_PLAN_HOST = "token-plan.cn-beijing.maas.aliyuncs.com"
 QWEN_TOKEN_PLAN_MODEL = "qwen-audio-3.0-realtime-plus"
 QWEN_TOKEN_PLAN_VOICE = "longanqian"
@@ -214,7 +214,7 @@ def _qwen_key(get_env: Callable[[str], Optional[str]]) -> str:
 
 
 def is_token_plan_key(key: str) -> bool:
-    return key.startswith(QWEN_TOKEN_PLAN_KEY_PREFIX)
+    return key.startswith(QWEN_TOKEN_PLAN_KEY_PREFIXES)
 
 
 def _qwen_token_plan_settings(get_env: Callable[[str], Optional[str]]) -> Dict[str, Any]:

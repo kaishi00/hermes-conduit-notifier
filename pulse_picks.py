@@ -595,7 +595,7 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
     only an update by the card's id changes it. One about a subject whose
     open card is older updates that card (UPDATE, card, OPEN_SUBJECT), so a
     subject has one open card whatever its kind, and a feed one card for
-    its reports (a later report updates the earlier one's). ``closing``: cards a pick
+    its reports (a later report's takes the earlier one's place). ``closing``: cards a pick
     in the same batch closes (``closed_in``), which hold nothing back (a job
     that recovered and failed again since the last report) and take no
     update."""
@@ -650,8 +650,8 @@ def resolve(pulse_store: Any, pick: Mapping[str, Any], subject: str, now: float,
             return UPDATE, int(open_cards[0]["id"]), OPEN_SUBJECT
         if FEED_SUBJECT.match(subject):
             # A later report of a feed whose card is still up, picked as new
-            # (no card named): the same outage, so that card is updated and
-            # moves to it (updated_card), never a second card beside it.
+            # (no card named): a feed has one card, so that one gives way to
+            # it (moves_on: pulse_learning.add_noticed_cards).
             others = [str(card["subject"]) for card in pulse_store.open_feed_cards()
                       if same_feed(card.get("subject"), subject)]
             feed_cards = [card for card in pulse_store.open_cards_with(others, 0.0) if int(card["id"]) not in closing]
@@ -674,6 +674,16 @@ def closed_in(pulse_store: Any, entries: Iterable[tuple[Optional[Mapping[str, An
         if action == CLOSE and target is not None and target not in out:
             out.append(target)
     return out
+
+
+def moves_on(card: Mapping[str, Any], pick: Mapping[str, Any], subject: str) -> bool:
+    """Whether an update ``resolve`` found is about another report of the
+    card's feed with no word that it's the same occurrence: the pick doesn't
+    name the card. It may be about something else entirely (notifier issue
+    2154: a missing invoice's button on a grant's deadline), so the report
+    takes the card's place rather than its words."""
+    return (card.get("subject") != subject and same_feed(card.get("subject"), subject)
+            and incident(pick.get("incident")) != (UPDATE, int(card["id"])))
 
 
 def updated_card(card: Mapping[str, Any], pick: Mapping[str, Any], subject: str = "") -> dict[str, Any]:

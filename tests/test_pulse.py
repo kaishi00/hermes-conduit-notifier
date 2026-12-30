@@ -1882,14 +1882,41 @@ def test_the_job_list_says_which_of_its_jobs_are_failing(tmp_path):
     (tmp_path / "cron" / "jobs.json").write_text(json.dumps({"jobs": jobs}))
     keys, health = {}, {}
     text = report.cron_jobs(tmp_path, keys=keys, health=health)
-    assert keys == {"j1": "job::a1", "j2": "job::b2", "j3": "job::c3"}
+    assert keys == {"j1": "job::b2", "j2": "job::a1", "j3": "job::c3"}
     assert health == {"job::a1": "", "job::b2": "failed its last 3 runs: disk full"}
-    assert text.splitlines()[2] == ("- j2 Nightly backup (daily at 10:00, next 2026-10-21T10:00:00+00:00)"
+    assert text.splitlines()[1] == ("- j1 Nightly backup (daily at 10:00, next 2026-10-21T10:00:00+00:00)"
                                     " [failing: failed its last 3 runs: disk full]: y")
     # Passing health without keys still records every listed job's health.
     health_only = {}
     report.cron_jobs(tmp_path, health=health_only)
     assert health_only == health
+
+
+def test_a_failing_job_keeps_its_place_among_many(tmp_path):
+    (tmp_path / "cron").mkdir()
+    def job(n, **more):
+        return {"id": f"a{n:03}", "name": f"Job {n:03}", "prompt": "x", "schedule_display": "daily",
+                "next_run_at": f"2026-10-21T{n // 60:02}:{n % 60:02}:00+00:00", "last_status": "ok", **more}
+    def listed(jobs):
+        (tmp_path / "cron" / "jobs.json").write_text(json.dumps({"jobs": jobs}))
+        health = {}
+        return report.cron_jobs(tmp_path, health=health).splitlines()[1:], health
+    # Failing ones run last of 40, a failed delivery among them.
+    late = [job(38, last_status="error", last_error="boom"),
+            job(39, last_status="delivery_failed", last_delivery_error="chat gone")]
+    lines, health = listed([job(n) for n in range(38)] + late)
+    assert [line[2:9] for line in lines[:-1]] == [f"Job {n:03}" for n in [38, 39, *range(23)]]  # those first
+    assert health["job::a038"] == "last run failed: boom"
+    assert health["job::a039"] == "its last message didn't reach the user: chat gone"
+    assert lines[-1] == "(and 15 more)"
+    # Many failing: some that run fine still show, and the rest are counted.
+    lines, health = listed([job(n) for n in range(20)] + [job(n, last_status="error") for n in range(20, 60)])
+    assert len(lines) == report.MAX_JOBS + 1
+    assert [bool(health[key]) for key in sorted(health)] == [False] * 10 + [True] * 15
+    assert lines[-1] == "(and 35 more, 25 of them failing)"
+    # Also when the failing ones are all due first.
+    lines, health = listed([job(n, last_status="error") for n in range(30)] + [job(n) for n in range(30, 60)])
+    assert sum(1 for said in health.values() if not said) == 10
 
 
 def test_the_report_context_stays_within_its_budget(db, tmp_path):
