@@ -542,6 +542,62 @@ def test_the_list_runs_on_the_pulse_chats_model(reporting, monkeypatch, slot):
     assert seen == [[] if slot else [VOLCENGINE]] and routes.bound == []
 
 
+def test_an_empty_eighth_peer_keeps_the_short_memory_in_the_report(reporting):
+    live = reporting
+    for i in range(9):
+        home = live.home / "profiles" / f"p{i}"
+        (home / "memories").mkdir(parents=True)
+        StateDB(home, FIXTURE_SCHEMA).session()
+    peers = report.read_homes(live.store, live.home)
+    (peers[0][1] / "memories" / "USER.md").write_text("Prefers mornings.\n")
+    (peers[6][1] / "memories" / "MEMORY.md").write_text("Café on Friday.")
+    (peers[8][1] / "memories" / "USER.md").write_text("Left out.")
+    control.update(live.store, {"exclude_profile": "p8"}, live.home)
+    seven = report.memory_files(live.home, peers[:7])
+    assert "USER.md, profile p0)\nPrefers mornings." in seven and "MEMORY.md, profile p6)\nCafé on Friday." in seven
+    assert listed(live)["state"] == pulse.RUN_READY
+    [call] = live.llm.calls
+    context = call["input"][0]["text"]
+    assert seven in context and "Left out." not in context
+    live.store.set("report_profiles", "this")
+    assert "Prefers mornings." not in report.build(live.home, live.store, home_chat_id=SID, now=time.time())[0]
+
+
+def test_short_memory_only_fills_spare_room_after_the_chats(live):
+    now = time.time()
+    live.db.message("user", "Remember this chat.", sid=CHAT, at=now - 60)
+
+    def read(room):
+        return report.gather(live.home, live.store, home_chat_id=SID, now=now, keyed=True, room=room)
+
+    for i in range(8):
+        home = live.home / "profiles" / f"p{i}"
+        (home / "memories").mkdir(parents=True)
+        StateDB(home, FIXTURE_SCHEMA).session()
+    before = read(4000)
+    (home / "memories" / "USER.md").write_text("Short note.")
+    after = read(4000)
+    assert "Short note." in after.text and after.chats == before.chats and after.chats
+    assert read(len(after.text) - 1).text == before.text  # no orphan heading or partial note
+
+
+def test_short_memory_counts_headings_and_skips_thin_slices_and_ambiguous_names(tmp_path):
+    names = [f"p{i:02}" for i in range(42)] + ["x" * 40 + "a", "x" * 40 + "b"]
+    profiles = []
+    for name in names:
+        path = tmp_path / "profiles" / name
+        (path / "memories").mkdir(parents=True)
+        profiles.append((report._clip(name, 40), path))
+        (path / "memories" / "USER.md").write_text("Tiny" if len(name) < 40 else "Ambiguous")
+        (path / "memories" / "MEMORY.md").write_text("Long" * 1000)
+    text = report.memory_files(tmp_path, profiles)
+    assert text.count("\nTiny") == 42 and "Ambiguous" not in text and "Long" not in text
+    for _, path in profiles[:42]:
+        (path / "memories" / "MEMORY.md").write_text("Notes")
+    text = report.memory_files(tmp_path, profiles)
+    assert 0 < len(text) <= report.MEMORY_BUDGET and text.endswith(("\nTiny", "\nNotes"))
+
+
 def test_a_report_lists_its_candidates_then_says_what_code_picked(reporting):
     live = reporting
     now = time.time()
