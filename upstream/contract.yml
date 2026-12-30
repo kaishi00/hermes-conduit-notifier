@@ -1128,12 +1128,19 @@ known_failures:
     issue: kaishi00/hermes-conduit-notifier#1959
     upstream: gateway/run.py _build_replay_entry rebuilds a stored row for the next turn without display_kind, so a compaction writes a hidden row back as a plain one
     since: v1.1.0
+    # Hermes b724da2365 ("a background wake with nothing to say leaves nothing behind", canary 20261229)
+    # keeps both display fields; the workaround stays for hosts on an older Hermes, and for an engine
+    # that drops them itself.
+    fixed_in: b724da2365
     workaround: carried_display.py takes a kept row's display fields from the chat's store by message_uid
   - test: test_hermes_describes_a_bundle_as_its_toolsets
     signature: only the named toolsets on
     issue: kaishi00/hermes-conduit-desktop#1110
     upstream: tui_gateway/methods_profiles.py _describe_toolsets marks a toolset on only when platform_toolsets.cli names it, never expanding a bundle like hermes-cli
     since: v0.23.6
+    # Hermes 0f92d051f9 ("a reopened editor shows plugin toolsets the runtime keeps on", canary 20261229)
+    # reads the runtime's set too; the workaround stays for hosts on an older Hermes.
+    fixed_in: 0f92d051f9
     workaround: dashboard/api/bot_toolsets.py marks each row from tools.toolsets._get_platform_tools
   - test: test_hermes_opens_an_old_bot_chat_with_the_desktops_tools
     signature: old Bot Chat kept as a terminal chat
