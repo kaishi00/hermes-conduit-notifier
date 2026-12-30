@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -474,17 +475,54 @@ def _ago(epoch: Any, now: float) -> str:
     return f"{minutes} min ago" if minutes < 120 else f"{minutes // 60} h ago"
 
 
-def memory_files(home: Path, others: Sequence[tuple[str, Path]] = ()) -> str:
+MEMORY_FILES = (("USER.md", "What Hermes knows about the user"), ("MEMORY.md", "Hermes's own notes"))
+
+
+def _short_peer_notes(home: Path, others: Sequence[tuple[str, Path]], share: int) -> list[str]:
+    """A share too small for an excerpt can still fit a whole short note.
+    Count headings and separators too, in the usual profile and file order."""
+    parts = []
+    remaining = MEMORY_BUDGET
+    names = Counter(name for name, _ in others)
+    for profile, path in others:
+        # Previously no peer notes were read in this case. Skip ambiguous
+        # headings (profile_homes clips names) and links to other profiles.
+        if (not profile or names[profile] != 1 or profile == own_name(home)
+                or profile != (path.name if path.parent.name == "profiles" else "default")):
+            continue
+        for name, label in MEMORY_FILES:
+            file = path / "memories" / name
+            try:
+                if (path.parent.is_symlink() or path.is_symlink() or file.parent.is_symlink()
+                        or file.is_symlink() or not file.is_file()):
+                    continue
+                with file.open(encoding="utf-8", errors="replace") as stream:
+                    raw = stream.read(share + 2)  # allow a final newline and detect overflow
+            except OSError:
+                continue
+            text = raw.strip()
+            if not text or len(raw) > share + 1 or len(text) > share:
+                continue
+            block = f"## {label} ({name}, profile {profile})\n{text}"
+            remaining -= len(block) + 2
+            if remaining < 0:
+                return parts
+            parts.append(block)
+    return parts
+
+
+def memory_files(home: Path, others: Sequence[tuple[str, Path]] = (), *,
+                 spare: Optional[list[str]] = None) -> str:
     """This profile's memory files, each within MEMORY_BUDGET, then other
-    profiles' files sharing one more MEMORY_BUDGET between them."""
+    profiles' files sharing one more MEMORY_BUDGET between them. With spare,
+    leave short notes from otherwise omitted profiles until after the chats."""
     sources = [("", home, MEMORY_BUDGET)]
-    if others:
-        share = MEMORY_BUDGET // (2 * len(others))
-        if share >= 200:  # too thin a slice says nothing; leave them out
-            sources += [(profile, path, share) for profile, path in others]
+    share = MEMORY_BUDGET // (2 * len(others)) if others else 0
+    if share >= 200:
+        sources += [(profile, path, share) for profile, path in others]
     parts = []
     for profile, path, budget in sources:
-        for name, label in (("USER.md", "What Hermes knows about the user"), ("MEMORY.md", "Hermes's own notes")):
+        for name, label in MEMORY_FILES:
             try:
                 text = (Path(path) / "memories" / name).read_text(encoding="utf-8", errors="replace").strip()
             except OSError:
@@ -493,6 +531,9 @@ def memory_files(home: Path, others: Sequence[tuple[str, Path]] = ()) -> str:
                 where = f", profile {profile}" if profile else ""
                 parts.append(f"## {label} ({name}{where})\n"
                              + (text if len(text) <= budget else text[:budget - 1] + "…"))
+    if 0 < share < 200:
+        target = parts if spare is None else spare
+        target.extend(_short_peer_notes(home, others, share))
     return "\n\n".join(parts)
 
 
@@ -1074,12 +1115,14 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
         done_text, done = done_section(done_items(pulse_store, since) if memory_on else [], zone)
         after_done = after_done_section(home, list(done.values()), zone, others) if done else ""
         ended_text, ended = ended_section(pulse_store, ended_events(home, since, now), zone, now)
+    spare: list[str] = []
     sections = [header, ratings_section(pulse_store) if ratings else "", listed, later, done_text, after_done,
                 ended_text, extra, phone,
                 inbox_context(home, since),
                 feeds_section.section([(own_name(home), home), *others], since, keys=feeds),
                 evidence.background(home, zone),
-                cron_jobs(home, others, keys=jobs, health=jobs_health if keyed else None), failed_calls(pulse_store, since, zone), memory_files(home, others)]
+                cron_jobs(home, others, keys=jobs, health=jobs_health if keyed else None), failed_calls(pulse_store, since, zone),
+                memory_files(home, others, spare=spare)]
     sections = [section for section in sections if section]
     # With memory on, chats it has already read show only as what it kept from them
     # (often nothing): the report spends its room on what memory hasn't seen.
@@ -1103,6 +1146,10 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     # other sections give way: the chats are what the report is about.
     room -= len(chats) + 2
     rest = "\n\n".join(sections)
+    for block in spare:
+        if len(rest) + 2 + len(block) > room:
+            break
+        rest += "\n\n" + block
     if len(rest) > room:
         rest = rest[:max(0, room - 40)] + "\n(cut here: no room in this report)"
         shown = [item for item in shown if f"\n#{item['id']} [" in rest]  # a cut can take the last of them
