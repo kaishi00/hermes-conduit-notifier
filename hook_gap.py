@@ -4,7 +4,9 @@ When a plugin is added, updated or turned on or off (and after a start, while
 Hermes puts in its own default plugins), Hermes drops every plugin's hooks and
 then loads the plugins again: about a second in which it finds no
 ``pre_tool_call`` to ask, and runs the call. A guest whose commands were off
-ran the terminal in it (notifier#1982), and nothing says it happened.
+ran the terminal in it (notifier#1982), and nothing says it happened. Since the
+2026-12-30 canary Hermes asks the hooks it had until the reload ends; this stays
+for older ones, and for a plugin that doesn't come back.
 
 So the hooks that carry a rule are marked (``held``), and Hermes' plugin
 manager is watched: when one of them is fired and none of the plugin's marked

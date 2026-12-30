@@ -262,14 +262,16 @@ NOTE = ('[Cron job "Quiz" report: shown in the chat, no reply asked for]\n\n'
 def _folded(force_user_leading: bool) -> Dict[str, Any]:
     """The note as Hermes stores it once a compaction folds its summary into
     the note's row (no role alternates there): Hermes' own merge."""
-    from agent.context_compressor import ContextCompressor
+    from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
 
     compressor = ContextCompressor.__new__(ContextCompressor)
     compressor._summary_has_user_turn = True
     row = {"role": "user", "content": NOTE, "display_kind": "internal_notification",
            "display_metadata": {"completion_note": ["cron:quiz"]}}
+    # A summary starts with Hermes' own words, which its readers know it by (the 2026-12-30 canary reads
+    # a row without them as one with nothing to show, notifier#2161).
     compressor._merge_summary_into_tail_row(
-        row, "Earlier the user sent @file:/root/uploads/old.pdf", "user", force_user_leading)
+        row, f"{SUMMARY_PREFIX}\nEarlier the user sent @file:/root/uploads/old.pdf", "user", force_user_leading)
     return row
 
 

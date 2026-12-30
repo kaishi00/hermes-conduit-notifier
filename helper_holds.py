@@ -11,7 +11,9 @@ it had timed out itself (agent/auxiliary_client.py,
 short holds in agent/auxiliary_health.py). The chat's own provider is often
 among them, so for ten minutes every compaction finds no helper, and Hermes
 says "No auxiliary LLM provider configured ... Run `hermes setup`" though one
-is (Furina's Bot Chat on Eric's server, 2026-11-27).
+is (Furina's Bot Chat on Eric's server, 2026-11-27). Since the 2026-12-30
+canary Hermes asks no fallback once the deadline has passed, but still holds
+one the deadline passed in the middle of.
 
 So a fallback that failed only because the deadline was already spent isn't
 put on hold: it never had a chance to answer. Anything else is held as

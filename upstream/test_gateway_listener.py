@@ -462,9 +462,11 @@ def test_ready_names_the_session_authority_and_the_plugin_is_served(listener):
     assert listener.run(script).get("session_authority") is True
     # The listener mounts the dashboard, so the plugin's capabilities route answers on it.
     assert listener.plugin_get("capabilities") == 200
-    # And the speech-server socket keeps the dashboard's sign-in: the plugin closes one
-    # without the session token with 4401, and relays one with it to the speech server.
-    assert asyncio.run(_socket_close(listener, "speech-server/socket")) == 4401
+    # And the speech-server socket keeps the dashboard's sign-in: one without the session token is
+    # refused, by the plugin (4401) or, since the 2026-12-30 canary, by Hermes before the plugin is
+    # asked (a 403, notifier#2162), and one with it is relayed to the speech server.
+    assert asyncio.run(_socket_close(listener, "speech-server/socket")) in {4401, 403}
+    assert listener.speech.paths == [], "an unsigned socket reached the speech server"
     assert asyncio.run(_socket_first_frame(listener, "speech-server/socket")) == {"type": "ready"}
     assert listener.speech.paths == ["/listener"]
 
@@ -479,22 +481,25 @@ async def _socket_first_frame(listener: "Listener", path: str) -> Any:
 
 
 async def _socket_close(listener: "Listener", path: str) -> Optional[int]:
-    """How an unsigned plugin socket ended: its close code, or None while it stays open."""
+    """How an unsigned plugin socket ended: its close code, the status that refused its handshake (a missing
+    route's too, so a caller also opens it signed), or None while it stays open."""
     from websockets.asyncio.client import connect
-    from websockets.exceptions import ConnectionClosed
+    from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-    # A missing route is refused at the handshake, which raises here.
-    async with connect(f"ws://127.0.0.1:{listener.port}/api/plugins/{PLUGIN}/{path}",
-                       open_timeout=15, proxy=None) as ws:
-        try:
-            # Whatever comes first, the close code is what tells, within 15 s overall.
-            async with asyncio.timeout(15):
-                while True:
-                    await ws.recv()
-        except ConnectionClosed:
-            return ws.close_code
-        except TimeoutError:
-            return None
+    try:
+        async with connect(f"ws://127.0.0.1:{listener.port}/api/plugins/{PLUGIN}/{path}",
+                           open_timeout=15, proxy=None) as ws:
+            try:
+                # Whatever comes first, the close code is what tells, within 15 s overall.
+                async with asyncio.timeout(15):
+                    while True:
+                        await ws.recv()
+            except ConnectionClosed:
+                return ws.close_code
+            except TimeoutError:
+                return None
+    except InvalidStatus as refused:
+        return refused.response.status_code
 
 
 def test_a_turn_in_conduits_authority_shapes(listener):

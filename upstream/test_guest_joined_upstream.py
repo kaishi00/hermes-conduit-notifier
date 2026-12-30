@@ -16,7 +16,9 @@ from test_guest_lane_upstream import ConduitSocket, Guest, Host, _Model
 from test_guest_reminders_upstream import came, due_now, host, set_one  # noqa: F401
 
 HIDDEN = "[Conduit update: made-up hidden note]"
-LONG = " and a few more words so there is something to sum up" * 60
+# Hermes keeps the newest 10,000 to 15,000 tokens as they are: twelve of these are about twice that, so there is
+# always an older part to sum up, however many turns the reminder took (notifier#2163).
+LONG = " and a few more words so there is something to sum up" * 180
 
 
 def rows(host: Host, where: str, *values: object) -> list:  # noqa: F811
