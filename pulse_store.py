@@ -2317,15 +2317,22 @@ class PulseStore:
         return [dict(row) for row in rows]
 
     def mark_done(self, card_id: int, item_id: Optional[int], *, closed_by: str, now: float,
-                  by: str = "user") -> bool:
+                  by: str = "user", replacing: Optional[dict] = None) -> bool:
         """Marks a card done in one transaction: keeps what its item and
         checks were (for Undo), closes an open, reminded or expired item as
         done by ``closed_by`` (not a fact about a yearly date), stops its
         checks and marks the card seen. A card with no item (a report item
         Pulse found on its own) is only marked. False when it was marked
-        already."""
+        already. A later feed report may replace only the card it saw,
+        and only if Do it hasn't booked a check in the meantime."""
         with _lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if replacing is not None and not conn.execute(
+                    "SELECT 1 FROM cards WHERE id=? AND subject=? AND updated_at IS ? "
+                    "AND NOT EXISTS (SELECT 1 FROM card_acts WHERE card_id=? AND check_at IS NOT NULL)",
+                    (card_id, replacing["subject"], replacing["updated_at"], card_id)).fetchone():
+                conn.execute("ROLLBACK")
+                return False
             if conn.execute("SELECT 1 FROM card_done WHERE card_id=?", (card_id,)).fetchone():
                 conn.execute("ROLLBACK")
                 return False
@@ -2517,17 +2524,22 @@ class PulseStore:
         return {int(row["card_id"]): float(row["acted_at"]) for row in rows}
 
     def act_on_card(self, card_id: int, *, now: float, check_at: float,
-                    chat: Optional[tuple[str, str]] = None, new_chat: bool = False) -> None:
+                    chat: Optional[tuple[str, str]] = None, new_chat: bool = False) -> bool:
         """Do it on a card: a check of its chat at ``check_at`` (a second Do it
         starts over), and its signal, opened (one that got further keeps
         how far it got). ``chat``: (profile, chat id) of the chat Do it used
         in place of the card's own, when the app named one; ``new_chat``: Do
         it opened a new chat in place of the card's own chat, found by its
         subject. A second Do it without them goes back to the card's chat,
-        or the search by subject."""
+        or the search by subject. False if the card is gone or done by
+        the time we have the write lock (including folded into a new one)."""
         with _lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if not conn.execute("SELECT 1 FROM cards WHERE id=? AND id NOT IN (SELECT card_id FROM card_done)",
+                                    (card_id,)).fetchone():
+                    conn.execute("ROLLBACK")
+                    return False
                 profile, chat_id = chat if chat else (None, "")
                 conn.execute("INSERT INTO card_acts(card_id, acted_at, check_at, chat_profile, chat_id, new_chat) "
                              "VALUES(?,?,?,?,?,?) "
@@ -2538,6 +2550,7 @@ class PulseStore:
                              (card_id, now, check_at, profile, chat_id, int(bool(new_chat and not chat))))
                 _put_signal(conn, card_id, prefs.ACT, at=now, useful=1.0, weight=prefs.ACT_OPENED)
                 conn.execute("COMMIT")
+                return True
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
