@@ -42,6 +42,18 @@ def report_key(w):
     return 'report-'+rt.token(w.ref,w.created_at,w.reopened_at,w.coordinator,w.turn_at,w.last_result)+'-'
 
 
+def kept_report_key(store, before, settled):
+    """A quiet completion notice can update delivery status, never grant a retry."""
+    with store._db(write=False) as con:
+        a = rt.get(con, settled.ref)
+        if not (a and a.get('previous_report_turn') and a['state'] == 'blocked'
+                and rt.current(con, a) == settled and before.turn_at == settled.turn_at):
+            return ''
+        previous = replace(before, turn_at=a['previous_report_turn'])
+        _, last = report_delivery(con, previous, hint=True)
+        return report_key(settled) if last and last['outcome'] in _UNCONFIRMED else ''
+
+
 def delivery_unconfirmed(store,w):
     # A busy Bot Chat leaves the line pending. A terminal 'refused' can also mean a submit timed out, and one
     # Hermes was stopped too long to send 'expired': say only that delivery wasn't confirmed. Never replay on

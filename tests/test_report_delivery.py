@@ -142,3 +142,71 @@ def test_a_condensed_chat_keeps_the_hint(runtime, on, hermes, monkeypatch):
     monkeypatch.setattr(work.work_intent, "chain", lambda home, sid: [sid, WORKER])
     assert routes.compact(on, on.get("W1"), "condensed")
     assert card(on)["session_id"] == "condensed" and card(on)["report_delivery_unconfirmed"]
+
+
+@pytest.mark.parametrize("body, first, second, shown", [
+    ("", "denied", "denied", True),
+    ("[SILENT]", "denied", "denied", True),
+    ("Still working.", "denied", "denied", True),
+    ("", "denied", "busy", False),
+    ("", "denied", "queued", False),
+    ("", "queued", "denied", False),
+    ("", "other_chat", "denied", False),
+    ("", "unreadable", "denied", False),
+])
+def test_a_quiet_process_notice_keeps_only_the_delivery_hint(
+        runtime, on, hermes, monkeypatch, body, first, second, shown):
+    from test_assignment_runtime import admit
+    from test_work import _turns_db
+
+    assign(on, hermes)
+    monkeypatch.setattr(work.work_broker.Broker, "wake", wake)
+    monkeypatch.setattr(work, "_coordinator_busy", lambda *_: False)
+    monkeypatch.setattr(work, "WAKE_BATCH_S", 60)
+    monkeypatch.setattr(work, "WAKE_OWNER_BUSY_RETRY_S", 60)
+    denial = {"code": 4001, "message": "denied", "data": {"reason": "permission_denied"}}
+    if first != "queued":
+        hermes.refuse["prompt.submit"] = denial
+    job = launch(runtime, "proc_0123456789ab", 61)
+    report = "Saved observation ✓"
+    end(runtime, report, None)
+    assert on.get("W1").last_result == report and rt.state(on, "W1") == "waiting"
+    first_line, = on.outbox_rows("W1", "line")
+    assert first_line["outcome"] == ("queued" if first == "queued" else "refused")
+    if first == "other_chat":
+        with on._db() as db:
+            db.execute("UPDATE outbox SET target='another-chat' WHERE id=?", (first_line["id"],))
+    if first == "unreadable":
+        import importlib
+        def unavailable(*args):
+            raise sqlite3.OperationalError("synthetic read failure")
+        monkeypatch.setattr(importlib.import_module(work.__package__ + ".work_resolution"), "kept_report_key", unavailable)
+
+    admit(runtime, job)
+    work.turn_started(WORKER)
+    _turns_db(on.home, WORKER, [("assistant", report, None),
+                                ("user", f"[IMPORTANT: Background process {job.id} completed (exit code 0).]", None),
+                                ("assistant", body, None)])
+    hermes.refuse.clear()
+    if second == "denied":
+        hermes.refuse["prompt.submit"] = denial
+    if second == "busy":
+        hermes.refuse["prompt.submit"] = {"code": 4090, "message": "busy", "data": {"reason": "SESSION_OWNER_BUSY"}}
+    end(runtime, body, None)
+    saved = on.get("W1")
+    assert saved.last_result == (report + "\n\n" + work.AFTER_REPORT + body if body else report)
+    row = card(on)
+    assert (row["status"], row["assignment_state"]) == ("waiting", "blocked")
+    assert bool(row.get("report_delivery_unconfirmed")) == shown
+    assert "retry_notification" not in row["actions"] and "notification" not in row
+    assert card(on) == row and on.get("W1") == saved
+    if shown:
+        last = next(line for line in on.outbox_rows("W1", "line") if line["id"] != first_line["id"])
+        assert last["outcome"] == "refused"
+        assert not work.app_act(on.home, "W1", "retry_notification", {"notification_id": rt.token(last["id"])})["ok"]
+    assert len(hermes.named("prompt.submit")) == 2
+    if second == "busy":
+        assert on.outbox_pending()
+        hermes.refuse.clear()
+        work.flush_wakes()
+        assert not card(on).get("report_delivery_unconfirmed")

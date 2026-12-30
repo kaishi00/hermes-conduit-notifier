@@ -285,6 +285,10 @@ def begin(store,w,began):
                    **({'lost':a['lost']} if a['state']=='completed' and a.get('lost') else {}),
                    **({'after':True} if reported and w.status=='done' else {}))
         if began<=a.get('turn',0):return
+        # A process notice can keep the previous report. Remember its turn for display only.
+        a.pop('previous_report_turn',None)
+        if w.last_result and a.get('turn')==w.turn_at and a['state'] in ('waiting','blocked'):
+            a['previous_report_turn']=w.turn_at
         if a['state'] in ('blocked','needs_input') and w.status=='running' and con.execute("SELECT 1 FROM outbox WHERE ref=? AND target=? AND created_at>? AND kind IN ('user_send','send') AND outcome NOT IN ('refused','cancelled')",(w.ref,w.session_id,a['turn'])).fetchone():
             a['reopened']=w.reopened_at
             a.update(given(w))
