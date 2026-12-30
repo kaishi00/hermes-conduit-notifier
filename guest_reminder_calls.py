@@ -198,10 +198,9 @@ class Calls:
             sent.pop(f"maybe:{device}", None)
         with self.store._write() as connection:
             # Its guest gone, or deleted, while it was on its way: no place of theirs comes back.
+            # Which phones were told still does, or a deleted reminder's end would go to one it never reached.
             there = connection.execute("SELECT 1 FROM deliveries WHERE id=?", (delivery.id,)).fetchone() is not None
             self._place(connection, delivery, device, before["due"] if there else None)
-            if not there:
-                return
             self._merge(connection, delivery.id, before["told"])
             self._sent(connection, delivery, sent)
 
