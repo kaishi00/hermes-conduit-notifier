@@ -676,13 +676,24 @@ def closed_in(pulse_store: Any, entries: Iterable[tuple[Optional[Mapping[str, An
     return out
 
 
+def moves_on(card: Mapping[str, Any], pick: Mapping[str, Any], subject: str) -> bool:
+    """Whether an update moves a feed's card to another of its reports with
+    no word that it's the same occurrence: the pick doesn't name the card
+    (resolve folds it in, a feed having one card). What the card had was the
+    earlier report's, which may be about something else entirely (notifier
+    issue 2154: a missing invoice's button on a grant's deadline)."""
+    return (card.get("subject") != subject and same_feed(card.get("subject"), subject)
+            and incident(pick.get("incident")) != (UPDATE, int(card["id"])))
+
+
 def updated_card(card: Mapping[str, Any], pick: Mapping[str, Any], subject: str = "") -> dict[str, Any]:
     """The columns an update rewrites on ``card``: its words and its look,
     the facts built up on the card's when the shape stays, and ``subject``
     when the card had none (one from before picks), so a later pick about it
     is held for it, or when it's a later report of the card's feed, so the
-    card opens, and is put away by reading, the newest report."""
-    old = loads(card.get("look")) or {}
+    card opens, and is put away by reading, the newest report. One that
+    ``moves_on`` keeps none of the earlier report's facts and buttons."""
+    old = {} if moves_on(card, pick, subject) else loads(card.get("look")) or {}
     merged = dict(pick)
     if old.get("shape") == pick.get("shape") and isinstance(old.get("facts"), dict):
         merged["facts"] = merged_facts(str(pick.get("shape")), old["facts"], pick.get("facts") or {})

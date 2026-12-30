@@ -161,6 +161,24 @@ def test_a_later_report_of_the_same_feed_updates_its_card_and_moves_it_there():
     assert "subject" not in picks.updated_card({**card, "subject": "item:12"}, {"line": "x"}, later)
 
 
+def test_an_unrelated_report_of_the_feed_takes_nothing_from_the_card():
+    picks = _load("conduit_push.pulse_picks", ROOT / "pulse_picks.py")
+    first = "feed:default:f_0123456789ab:r_0123456789abcdef"
+    later = "feed:default:f_0123456789ab:r_fedcba9876543210"
+    ask = {"label": "Check the invoice", "does": "ask", "say": "Find the missing invoice"}
+    old = {"line": "Missing invoice", "shape": "runs", "facts": {"job": "Invoices", "results": ["ok", "fail"]},
+           "actions": [ask]}
+    card = {"id": 4, "subject": first, "look": picks.dumps(old)}
+    new = {"line": "Grant deadline today", "shape": "runs", "facts": {"job": "Grants", "results": ["fail"]},
+           "actions": [], "incident": {"card": "new"}}
+    look = picks.loads(picks.updated_card(card, new, later)["look"])
+    assert look["actions"] == [] and look["facts"] == new["facts"]
+    # Named by the card's id it's the same occurrence, and so is the same report again.
+    for pick, subject in (({**new, "incident": {"card": "pc_4"}}, later), (new, first)):
+        look = picks.loads(picks.updated_card(card, pick, subject)["look"])
+        assert look["actions"] == [ask] and look["facts"]["results"] == ["ok", "fail"]
+
+
 def test_a_later_report_picked_as_new_updates_the_feeds_open_card(live):
     picks = _load("conduit_push.pulse_picks", ROOT / "pulse_picks.py")
     first = "feed:default:f_0123456789ab:r_0123456789abcdef"

@@ -215,15 +215,16 @@ def plan_env(**values):
     return {"DASHSCOPE_API_KEY": "sk-sp-plan", **values}.get
 
 
-def test_token_plan_key_calls_the_plans_host_and_model():
-    settings = api.gemini_qwen_live.qwen_live_settings(plan_env())
+@pytest.mark.parametrize("key", ["sk-sp-plan", "sk-spd-team"])
+def test_token_plan_key_calls_the_plans_host_and_model(key):
+    settings = api.gemini_qwen_live.qwen_live_settings(plan_env(DASHSCOPE_API_KEY=key))
     assert settings["token_plan"] is True
     assert settings["model"] == "qwen-audio-3.0-realtime-plus"
     assert settings["voice"] == "longanqian"
     assert settings["websocket_url"] == ("wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"
                                          "?model=qwen-audio-3.0-realtime-plus")
     assert settings["token_url"].startswith("https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/tokens")
-    status = api.gemini_qwen_live.qwen_live_status(plan_env())
+    status = api.gemini_qwen_live.qwen_live_status(plan_env(DASHSCOPE_API_KEY=key))
     assert status["available"] is True and status["token_plan"] is True
     assert api.gemini_qwen_live.qwen_live_status(env())["token_plan"] is False
 

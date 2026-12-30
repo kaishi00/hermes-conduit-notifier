@@ -515,6 +515,8 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
                                 "subject": updates[earlier][1].get("subject") or card.get("subject") or "",
                                 "item_id": updates[earlier][1].get("item_id") or card.get("item_id")}
                     update = (target, {**picks.updated_card(card, pick, subject), "fallback": row, "link": link})
+                    if picks.moves_on(card, pick, subject):
+                        update[1].update(why=row["why"], title=row["title"])  # the earlier report's said another thing
                     about = str(update[1].get("subject") or card.get("subject") or "")
                     about_id = (picks.ref_id(about[len(picks.ITEM_SUBJECT):])
                                 if about.startswith(picks.ITEM_SUBJECT) else None)

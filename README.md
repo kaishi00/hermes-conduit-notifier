@@ -1052,7 +1052,7 @@ below). There is no host-wide provider switch.
 
 ### On a Bailian (百炼) Token Plan
 
-A Token Plan key (it starts with `sk-sp-`) serves Hermes' Alibaba models and
+A Token Plan key (it starts with `sk-sp-`, or `sk-spd-` on a team plan) serves Hermes' Alibaba models and
 Qwen Live alike: put it in `DASHSCOPE_API_KEY`, the key Hermes' `alibaba`
 provider reads (with `DASHSCOPE_BASE_URL` set to the plan's
 `/compatible-mode/v1` address), and Qwen Live calls the plan's realtime model.

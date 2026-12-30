@@ -89,6 +89,9 @@ MAX_MATCHED = 200
 MAX_REMINDERS = 25
 MAX_FAILURES = 10
 MAX_JOBS = 25
+# Of those, how many a failing job may take ahead of its next run, so jobs that
+# run fine (and cover what they do) still show on a host with many failing.
+MAX_FAILING_JOBS = 15
 # A failing job's error, as the jobs list says it (job_health).
 JOB_ERROR_CLIP = 160
 # Hermes's last_status for a run that worked (delivery_queued: its message
@@ -575,8 +578,13 @@ def cron_jobs(home: Path, others: Sequence[tuple[str, Path]] = (), keys: Optiona
     if not active:
         return ""
     active.sort(key=lambda entry: _next_run(entry[1]))
+    # Failing ones keep a place however far off their next run is (notifier
+    # issue 2152); what's picked still reads by next run.
+    failing_at = [n for n, (_, job) in enumerate(active) if job_health(job)]
+    first = failing_at[:MAX_FAILING_JOBS]
+    chosen = sorted((first + [n for n in range(len(active)) if n not in first])[:MAX_JOBS])
     lines = []
-    for profile, job in active[:MAX_JOBS]:
+    for profile, job in (active[n] for n in chosen):
         when = _clip(job.get("schedule_display") or "", 60)
         upcoming = job.get("next_run_at")
         failing = job_health(job)
@@ -593,7 +601,9 @@ def cron_jobs(home: Path, others: Sequence[tuple[str, Path]] = (), keys: Optiona
         lines.append(f"- {key}{f'[{profile}] ' if profile else ''}{_clip(job.get('name') or job.get('id'), 80)} ({when}"
                      + (f", next {_clip(upcoming, 40)}" if upcoming else "") + ")"
                      + (f" [failing: {failing}]" if failing else "") + f": {_clip(job.get('prompt'), 160)}")
-    more = f"\n(and {len(active) - MAX_JOBS} more)" if len(active) > MAX_JOBS else ""
+    unlisted = len(set(failing_at) - set(chosen))
+    more = (f"\n(and {len(active) - MAX_JOBS} more" + (f", {unlisted} of them failing" if unlisted else "") + ")"
+            if len(active) > MAX_JOBS else "")
     return "## Hermes's scheduled jobs\n" + "\n".join(lines) + more
 
 
