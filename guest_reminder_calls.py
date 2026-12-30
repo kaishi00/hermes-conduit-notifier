@@ -200,6 +200,8 @@ class Calls:
             # Its guest gone, or deleted, while it was on its way: no place of theirs comes back.
             there = connection.execute("SELECT 1 FROM deliveries WHERE id=?", (delivery.id,)).fetchone() is not None
             self._place(connection, delivery, device, before["due"] if there else None)
+            if not there:
+                return
             self._merge(connection, delivery.id, before["told"])
             self._sent(connection, delivery, sent)
 
