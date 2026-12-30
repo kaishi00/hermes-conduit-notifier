@@ -1914,6 +1914,9 @@ def test_a_failing_job_keeps_its_place_among_many(tmp_path):
     assert len(lines) == report.MAX_JOBS + 1
     assert [bool(health[key]) for key in sorted(health)] == [False] * 10 + [True] * 15
     assert lines[-1] == "(and 35 more, 25 of them failing)"
+    # Also when the failing ones are all due first.
+    lines, health = listed([job(n, last_status="error") for n in range(30)] + [job(n) for n in range(30, 60)])
+    assert sum(1 for said in health.values() if not said) == 10
 
 
 def test_the_report_context_stays_within_its_budget(db, tmp_path):

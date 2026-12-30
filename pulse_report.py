@@ -583,7 +583,8 @@ def cron_jobs(home: Path, others: Sequence[tuple[str, Path]] = (), keys: Optiona
     healths = [job_health(job) for _, job in active]
     failing_at = [n for n, said in enumerate(healths) if said]
     first = failing_at[:MAX_FAILING_JOBS]
-    chosen = (first + [n for n in range(len(active)) if n not in first])[:MAX_JOBS]
+    # The other places are for jobs that run fine, while there are any.
+    chosen = (first + [n for n, said in enumerate(healths) if not said] + failing_at[MAX_FAILING_JOBS:])[:MAX_JOBS]
     lines = []
     for n in chosen:
         (profile, job), failing = active[n], healths[n]
