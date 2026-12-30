@@ -15,6 +15,18 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.364.4 (2026-12-30)
+
+### Fixes
+
+- Pulse sees failing scheduled jobs on a Hermes with many of them. It read only
+  the 25 due next, so a failing one further off never reached a report.
+- When Pulse brings up another report from the same Inbox feed, it gets a card
+  of its own in the earlier one's place, without the earlier report's buttons,
+  run history and Why?.
+- Qwen Live takes a Bailian (百炼) Token Plan team key (`sk-spd-`) too. The
+  iPhone and Watch need the next Conduit update for it.
+
 ## 0.364.3 (2026-12-30)
 
 ### Fixes
