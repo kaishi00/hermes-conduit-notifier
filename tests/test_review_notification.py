@@ -206,6 +206,7 @@ def test_busy_retry_requires_new_tap(refused, on, hermes, monkeypatch):
     assert not answer['ok']
     fresh = answer['work']['notification']
     assert fresh['id'] != refused['notification_id']
+    assert answer['work']['report_delivery_unconfirmed']
     assert 'busy' in answer['note'].lower() and fresh['note'] == answer['note']
     assert 'busy' in work.digest(BOT_CHAT).lower()
     assert work._read(on.home, on.get('W1'), False)['notification']['note'] == fresh['note']
@@ -439,6 +440,7 @@ def test_a_reopen_that_times_out_sent_nothing(refused, on, hermes, monkeypatch):
     monkeypatch.setattr(hermes, 'session_resume', slow)
     answer = retry(on, refused)
     assert not answer['ok'] and 'Nothing was sent' in answer['note'] and not hermes.named('prompt.submit')
+    assert answer['work']['report_delivery_unconfirmed']
     monkeypatch.setattr(hermes, 'session_resume', resume)
     assert not retry(on, refused)['ok']
     assert retry(on, {'notification_id': answer['work']['notification']['id']})['ok']

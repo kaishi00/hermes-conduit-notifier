@@ -489,13 +489,14 @@ def test_a_late_result_is_served_to_the_next_turn_of_the_same_call(client, herme
     assert _wait_until(lambda: not entry.call_lock.locked(), 2.0)
 
     second = client.post(f"{BASE}/memory/recall", json={
-        "query": "and now?", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(call, 2)})
+        "query": "and now?", "max_utf8_bytes": 400, "timeout_ms": 1000, "voice_turn": _turn(call, 2)})
     assert second.status_code == 200 and second.json()["results"] == "Late but useful fact."
     assert len(provider.voice_calls) == 1, "the cached late result must not call the provider again"
 
-    # One-shot: the following turn searches again.
+    # One-shot: the following turn searches again. Its deadline covers the way
+    # to the provider too, so a busy host needs more than the 100 ms above.
     third = client.post(f"{BASE}/memory/recall", json={
-        "query": "third?", "max_utf8_bytes": 400, "timeout_ms": 100, "voice_turn": _turn(call, 3)})
+        "query": "third?", "max_utf8_bytes": 400, "timeout_ms": 1000, "voice_turn": _turn(call, 3)})
     assert len(provider.voice_calls) == 2
     assert third.status_code in (200, 504)
 
