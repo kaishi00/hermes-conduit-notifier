@@ -30,7 +30,7 @@ from __future__ import annotations
 import calendar
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, Collection, Optional, Sequence
@@ -281,7 +281,9 @@ def yearly(pulse_store: store.PulseStore, home: Path) -> list[Yearly]:
     only, or every profile but the ones left out). A birthday fact on the
     same day as a picked person's is that person's, so it counts once. So is
     an anniversary fact that names them; one that doesn't may be the user's
-    own, and stays."""
+    own, and stays. A picked person's date in another calendar falls on a
+    fact's day only some years: a fact that names them has that day then, and
+    the date keeps its others."""
     picked = people(home)
     # A date in another calendar has no Gregorian month and day to match by.
     known: dict[tuple[str, int, int], list[Yearly]] = {}
@@ -290,19 +292,50 @@ def yearly(pulse_store: store.PulseStore, home: Path) -> list[Yearly]:
             known.setdefault((person.occasion, person.month, person.day), []).append(person)
     every = pulse_store.get("report_profiles") == "all"
     kept = facts(pulse_store, None if every else "", pulse_store.excluded_profiles() if every else ())
-    return picked + [fact for fact in kept
-                     if not any(fact.occasion != ANNIVERSARY or _names(fact.what, person)
-                                for person in known.get((fact.occasion, fact.month, fact.day), ()))]
+    # Each fact, with the picked people whose date it repeats.
+    repeats = [(fact, [person for person in known.get((fact.occasion, fact.month, fact.day), ())
+                       if fact.occasion != ANNIVERSARY or _names(fact.what, person)]) for fact in kept]
+    picked = [_without_said(person, repeats) if person.calendar else person for person in picked]
+    return picked + [fact for fact, others in repeats if not others]
+
+
+def _without_said(person: Yearly, repeats: Sequence[tuple[Yearly, list[Yearly]]]) -> Yearly:
+    """A picked person's date in another calendar, without the days that are
+    already a fact's about them. A fact left out for someone else's date that
+    day says nothing of theirs, so their own day stays."""
+    said = [fact for fact, others in repeats if fact.occasion == person.occasion and _names(fact.what, person)
+            and (not others or any(other.who == person.who for other in others))]
+    return replace(person, occurrences=tuple(
+        on for on in person.occurrences if all(on != on_in(on.year, fact.month, fact.day) for fact in said)))
+
+
+# "'s sister's", "'s two best friends'": what was just named only says whose relative or friend it is.
+_SOMEONE_ELSES = re.compile(r"['’]s?\s+(?:(?!and\b|or\b)[\w-]+\s+){0,2}(?!and\b|or\b)[\w-]+(?:['’]s\b|s['’])")
+# "the anniversary of my wife's sister": the same, said the other way round.
+_OF = re.compile(r"\bof\s+(?:my\s+)?$")
+_WHOSE = re.compile(r"['’]s?\s+\w")
+# Latin letters with accents: their words end where English ones do.
+_LATIN = re.compile(r"[\x00-\u024f\u1e00-\u1eff]+")
 
 
 def _names(text: str, person: Yearly) -> bool:
     """Whether a fact's words name a picked person, by a part of their name
-    or by what they are to the user ("my wife's")."""
+    or by what they are to the user ("my wife's"), and not only someone of
+    theirs ("my wife's sister's")."""
     text = text.casefold()
-    for part in f"{person.who} {person.relation}".casefold().split():
-        # Languages written without spaces have no word ends to look for.
-        if len(part) > 1 and (re.search(rf"\b{re.escape(part)}\b", text) if part.isascii() else part in text):
-            return True
+    parts = [part for part in f"{person.who} {person.relation}".casefold().split() if len(part) > 1]
+    for part in parts:
+        if _LATIN.fullmatch(part) is None:
+            # Languages written without spaces have no word ends to look for.
+            if part in text:
+                return True
+            continue
+        for found in re.finditer(rf"\b{re.escape(part)}\b", text):
+            # A first name's surname comes before the 's.
+            rest = re.sub(rf"^(?:\s+(?:{'|'.join(map(re.escape, parts))})\b)+", "", text[found.end():])
+            of_theirs = _OF.search(text[:found.start()]) is not None and _WHOSE.match(rest) is not None
+            if _SOMEONE_ELSES.match(rest) is None and not of_theirs:
+                return True
     return False
 
 

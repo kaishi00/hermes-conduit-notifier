@@ -175,7 +175,9 @@ class Carrier:
         self._offered: Optional[str] = None
         self._failure: Optional[str] = None
         found = _pairing(bot)
-        if found is None or self.runtime.python() is None:
+        # What ``ready`` asks, too: the plugin's packages can go after the call was offered.
+        if (found is None or self.runtime.python() is None or not watch_audio._watch_audio_client_available()
+                or not pairing._e2e_crypto_available()):
             raise CarryError("unavailable")
         self.relay_url, self.credential = found
         with _busy_lock:

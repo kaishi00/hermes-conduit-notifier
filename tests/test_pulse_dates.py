@@ -224,6 +224,57 @@ def test_an_anniversary_that_isnt_the_picked_persons_stays(live):
     assert [entry.key for entry in dates.yearly(live.store, live.home)][3:] == [f"fact:{ours}"]
 
 
+WIFE = {"id": "p_mei", "name": "Mei Zhu", "relation": "wife",
+        "dates": [{"kind": "anniversary", "calendar": "gregorian", "month": 6, "day": 12}]}
+
+
+@pytest.mark.parametrize("text", [
+    "My wife's sister's wedding anniversary is 12 June", "Mei Zhu’s two best friends’ anniversary is 12 June",
+    "Mei's parents' anniversary is 12 June", "Our anniversary is 12 June",
+    "My wife's sister-in-law's anniversary is 12 June", "The anniversary of my wife's sister is 12 June"])
+def test_the_anniversary_of_someone_of_theirs_stays(live, text):
+    picked(live.home, WIFE)
+    kept = fact(live, text, text, "06-12", "anniversary")
+    assert [entry.key for entry in dates.yearly(live.store, live.home)][1:] == [f"fact:{kept}"]
+
+
+@pytest.mark.parametrize("text", [
+    "My wife's anniversary is 12 June", "My wife's and my wedding anniversary is 12 June",
+    "The user's wedding anniversary with Mei is 12 June", "Mei Zhu's work anniversary is 12 June",
+    "My wife's sister's friend told Mei her anniversary is 12 June"])
+def test_the_picked_persons_own_anniversary_counts_once(live, text):
+    picked(live.home, WIFE)
+    fact(live, text, text, "06-12", "anniversary")
+    assert len(dates.yearly(live.store, live.home)) == 1
+
+
+def test_an_accented_name_ends_where_a_word_does(live):
+    picked(live.home, {**WIFE, "name": "Sofía Ruiz"})
+    fact(live, "Sofía's anniversary is 12 June", "hers", "06-12", "anniversary")
+    hers = fact(live, "Sofía's sister's anniversary is 12 June", "her sister's", "06-12", "anniversary")
+    assert [entry.key for entry in dates.yearly(live.store, live.home)][1:] == [f"fact:{hers}"]
+
+
+def test_a_birthday_left_out_for_someone_elses_still_comes_in_its_own_calendar(live):
+    picked(live.home, {"id": "p_alice", "name": "Alice", "dates": [lunar("2027-06-12")]},
+           {"id": "p_bob", "name": "Bob", "birthday": "--06-12"})
+    fact(live, "Alice's birthday is 12 June", "Alice's birthday", "06-12", "birthday")
+    alice = next(entry for entry in dates.yearly(live.store, live.home) if entry.who == "Alice")
+    assert alice.occurrences == (date(2027, 6, 12),)
+
+
+def test_an_anniversary_in_another_calendar_isnt_said_twice_the_year_it_falls_on_the_days_that_was_said(live):
+    shared = {**lunar("2027-06-12", "2028-06-30"), "kind": "anniversary"}
+    picked(live.home, {**WIFE, "dates": [shared]})
+    said_so = fact(live, "My wife's anniversary is 12 June", "my wife's anniversary", "06-12", "anniversary")
+    # Another's on the day of the next one takes nothing from hers.
+    other = fact(live, "My wife's sister's anniversary is 30 June", "her sister's", "06-30", "anniversary")
+    found = dates.yearly(live.store, live.home)
+    assert [entry.date.key for entry in dates.coming(found, date(2027, 6, 12), days=0)] == [f"fact:{said_so}"]
+    assert dates.when_next(found[0], date(2027, 6, 1)) == date(2028, 6, 30)
+    assert {entry.key for entry in found[1:]} == {f"fact:{said_so}", f"fact:{other}"}
+
+
 def test_two_anniversaries_on_a_day_are_two_and_one_that_cant_be_read_is_none(live):
     day = {"kind": "anniversary", "calendar": "gregorian", "month": 6, "day": 12}
     picked(live.home, {"id": "p_luke", "name": "Luke Zhu", "dates": [{**day, "year": 2015}, {**day, "year": 2020},

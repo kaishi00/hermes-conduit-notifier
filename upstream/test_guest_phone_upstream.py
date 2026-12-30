@@ -51,7 +51,7 @@ def said(guest: Guest, text: str, chat: Optional[str] = None, phone: Optional[tu
 
 def asked(guest: Guest, chat: Optional[str] = None, **args: Any) -> dict:
     ask = said(guest, tool(**{"what": "calendar", **args}), chat)
-    assert ask["kind"] in ALL, ask  # the body's own kind: an end has none of these
+    assert ask["kind"] in ALL, json.dumps(ask)  # whole: pytest cuts a dict short, and its text says why; the body's own kind: an end has none of these
     return ask
 
 

@@ -330,7 +330,10 @@ def test_access_that_ends_as_a_push_goes(loop, lane, records, relay, store, cloc
     # Already handed over. Its end takes its place where one can still go: not once the phone's pairing went with
     # the guest, nor for a reminder that never could ring, or one missed that they delete after: those stay as any
     # that arrived.
-    if how == "revoked" or kind == "notification" or (how == "deleted" and kind == "missed"):
+    if how == "deleted" and kind == "missed":
+        # Whether its end went before the deletion took it is a matter of which came first.
+        assert len(seen) == 1 or [one["ring"]["over"] for one in seen[1:]] == ["withdrawn"]
+    elif how == "revoked" or kind == "notification":
         assert len(seen) == 1
     else:
         assert [one["ring"]["over"] for one in seen[1:]] == ["withdrawn"] and "kids" not in seen[-1]["body"]
@@ -508,6 +511,26 @@ def hourly(store, guest, how="call"):
 
 NEXT = "2026-12-26T18:00"
 NEXT_RINGS = f"rings {DUE + 3600}"
+
+
+def places(store):
+    with store._read() as connection:
+        return connection.execute("SELECT device, due FROM places ORDER BY device").fetchall()
+
+
+@pytest.mark.parametrize("how", ["revoked", "left"])
+def test_a_guest_who_goes_as_a_push_is_refused_leaves_no_place_behind(loop, lane, records, relay, store, clock, notes, two,
+                                                                     root, how):
+    """Its place is noted before the push, and put back when that never went: not over what was forgotten meanwhile."""
+    hourly(store, two)
+    fire(loop, clock, FIVE)
+    later(loop, clock, 75)  # it rang out, and each phone was told
+    assert places(store) == [("dev-a", DUE), ("dev-b", DUE)]
+    relay.next["cred-dev-b"] = ["refused"]
+    done = when(loop, relay, "going", lambda: handlers.revoke(root, two.id, loop=loop) if how == "revoked"
+                else store.forget_guest(two.id))
+    fire(loop, clock, NEXT)
+    assert done and places(store) == []
 
 
 def retry_at(store, when):

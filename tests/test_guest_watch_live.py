@@ -299,6 +299,14 @@ def way(monkeypatch):
         made.close()
 
 
+@pytest.mark.parametrize("gone", [(watch.watch_audio, "_watch_audio_client_available"), (watch.pairing, "_e2e_crypto_available")])
+def test_a_call_on_a_host_whose_packages_went_is_unavailable(way, monkeypatch, gone):
+    monkeypatch.setattr(*gone, lambda: False)
+    with pytest.raises(watch.CarryError) as refused:
+        way.carrier()
+    assert refused.value.code == "unavailable" and way.posts == [] and not watch._busy
+
+
 def talking(way):
     carrier = way.carrier()
     assert carrier.offer() == "v=0\r\no=helper"
