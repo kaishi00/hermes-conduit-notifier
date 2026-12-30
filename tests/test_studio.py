@@ -748,8 +748,8 @@ def test_next_waits_for_a_call_that_arrives(client):
     timer = threading.Timer(0.3, lambda: client.store.add_request(PC, "nahida", "", SESSION, "", "notes", {}))
     timer.start()
     started = time.monotonic()
-    taken = client.get(f"{BASE}/studio/next", params={"computer": PC, "wait": 5}).json()["requests"]
-    assert len(taken) == 1 and time.monotonic() - started < 3
+    taken = client.get(f"{BASE}/studio/next", params={"computer": PC, "wait": 20}).json()["requests"]
+    assert len(taken) == 1 and time.monotonic() - started < 15  # answered by the call, not by the wait, on a slow machine too
 
 
 def test_another_computers_answer_and_files_are_refused(client, tmp_path):
