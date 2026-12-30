@@ -51,7 +51,7 @@ def kept_report_key(store, before, settled):
             return ''
         previous = replace(before, turn_at=a['previous_report_turn'])
         _, last = report_delivery(con, previous, hint=True)
-        return report_key(settled) if last and last['outcome'] in ('refused', 'permission_denied') else ''
+        return report_key(settled) if last and last['outcome'] in _UNCONFIRMED else ''
 
 
 def delivery_unconfirmed(store,w):
