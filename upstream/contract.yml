@@ -1122,6 +1122,10 @@ known_failures:
     issue: kaishi00/hermes-conduit-notifier#1982
     upstream: hermes_cli/plugins.py PluginManager.discover_and_load(force) empties _hooks before the plugins register again, so a tool call in between is asked of nobody and runs
     since: v1.1.1 (the oldest checked)
+    # Hermes b2e743e73a ("keep hooks and middleware in force while plugins reload", canary 20261230) asks the
+    # rules it had until the reload ends. The workaround stays for hosts on an older Hermes, and answers for a
+    # plugin that didn't come back.
+    fixed_in: b2e743e73a
     workaround: hook_gap.py waits for the reload and asks the plugin's rules then
   - test: test_a_gateway_turns_history_keeps_its_rows_display
     signature: rebuilt without its display kind

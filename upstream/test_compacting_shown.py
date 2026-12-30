@@ -27,6 +27,7 @@ def _load() -> Any:
 def _announced(commit_status: str) -> list[tuple[str, str]]:
     """The status edges a client gets for one automatic compaction of an engine that keeps the line back."""
     from agent import conversation_compression as compression
+    from run_agent import AIAgent
 
     if not hasattr(compression, "_announce_compression_start"):
         pytest.skip("a release that announces a compaction another way")
@@ -35,9 +36,12 @@ def _announced(commit_status: str) -> list[tuple[str, str]]:
     def callback(kind: str, text: Any) -> None:
         edges.append((compression.compaction_status_kind(kind, text), str(text)))
 
-    agent = SimpleNamespace(context_compressor=SimpleNamespace(emit_automatic_compaction_status=False),
-                            session_id="chat", model="m", status_callback=callback,
-                            _emit_status=lambda text: callback("lifecycle", text))
+    # Hermes' own agent: it asks what an agent can do before it tells the end (the 2026-12-30 canary, notifier#2160).
+    agent = AIAgent.__new__(AIAgent)
+    agent.context_compressor = SimpleNamespace(emit_automatic_compaction_status=False)
+    agent.session_id, agent.model = "chat", "m"
+    agent.status_callback, agent.event_callback = callback, None
+    agent._emit_status = lambda text: callback("lifecycle", text)
     module = _load()
     assert module.install()
     try:

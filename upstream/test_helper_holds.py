@@ -79,26 +79,39 @@ def own_home(holds: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None
 
 
 class _Completions:
-    """A provider that streams a few words, or times out by itself."""
+    """A provider that streams a few words, *pause* seconds before each, or times out by itself."""
 
-    def __init__(self, error: Any = None) -> None:
+    def __init__(self, error: Any = None, pause: float = 0) -> None:
         self.error = error
+        self.pause = pause
         self.asked = 0
+        self.asked_at: Any = None
 
     def create(self, **kwargs: Any) -> Any:
         self.asked += 1
+        self.asked_at = time.monotonic()
         if self.error is not None:
             raise self.error
+        return self._words()
+
+    def _words(self) -> Any:
         delta = SimpleNamespace(content="x", tool_calls=None, role="assistant")
-        return iter([SimpleNamespace(choices=[SimpleNamespace(index=0, delta=delta, finish_reason=None)],
-                                     model=MODEL, usage=None, id="1")] * 5)
+        for _ in range(5):
+            time.sleep(self.pause)
+            yield SimpleNamespace(choices=[SimpleNamespace(index=0, delta=delta, finish_reason=None)],
+                                  model=MODEL, usage=None, id="1")
 
 
 def _fall_back(client: Any, completions: _Completions, seconds_left: float) -> Any:
-    """Hermes' own call of one fallback for a summary whose caller waits *seconds_left* more."""
+    """Hermes' own call of one fallback for a summary whose caller waits *seconds_left* more once it is asked:
+    what Hermes sets up first takes as long as it takes."""
     provider = SimpleNamespace(chat=SimpleNamespace(completions=completions), api_key="made-up",
                                base_url="https://api.stepfun.ai/v1")
-    with client.aux_stream_deadline(time.monotonic() + seconds_left), client.aux_progress_hook(lambda *_: None):
+
+    def deadline() -> float:
+        return (completions.asked_at or time.monotonic()) + seconds_left
+
+    with client.aux_stream_deadline(deadline), client.aux_progress_hook(lambda *_: None):
         answer = client._call_fallback_candidate_sync(
             provider, MODEL, PROVIDER, task="compression", messages=[{"role": "user", "content": "Summarise."}],
             temperature=None, max_tokens=None, tools=None, effective_timeout=300.0, effective_extra_body={},
@@ -137,8 +150,9 @@ def test_the_guards_are_on_hermes(holds: Any, own_home: None, monkeypatch: pytes
     own_notice = calls_notice["_emit_feasibility_notice"]
     try:
         assert module.install()
-        # The caller's deadline had passed: the fallback isn't held, and compaction finds it.
-        assert _fall_back(holds, _Completions(), -1) is None
+        # The caller's deadline passes while the fallback answers: it isn't held, and compaction finds it. (Since the
+        # 2026-12-30 canary Hermes asks no fallback at all once the deadline has passed, notifier#2164.)
+        assert _fall_back(holds, _Completions(pause=0.2), 0.3) is None
         assert not holds._is_provider_unhealthy(PROVIDER)
         assert _warnings() == []
         # A fallback that timed out on its own is still held, as Hermes holds it, and the warning names it.
