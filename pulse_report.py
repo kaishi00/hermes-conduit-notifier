@@ -497,16 +497,16 @@ def _short_peer_notes(home: Path, others: Sequence[tuple[str, Path]], share: int
                         or file.is_symlink() or not file.is_file()):
                     continue
                 with file.open(encoding="utf-8", errors="replace") as stream:
-                    raw = stream.read(share + 2)  # allow a final newline and detect overflow
+                    raw = stream.read(share + 65)  # allow blank lines at the end and detect overflow
             except OSError:
                 continue
             text = raw.strip()
-            if not text or len(raw) > share + 1 or len(text) > share:
+            if not text or len(raw) > share + 64 or len(text) > share:
                 continue
             block = f"## {label} ({name}, profile {profile})\n{text}"
+            if len(block) + 2 > remaining:
+                continue  # a shorter one after it may still fit
             remaining -= len(block) + 2
-            if remaining < 0:
-                return parts
             parts.append(block)
     return parts
 
@@ -1147,9 +1147,8 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     room -= len(chats) + 2
     rest = "\n\n".join(sections)
     for block in spare:
-        if len(rest) + 2 + len(block) > room:
-            break
-        rest += "\n\n" + block
+        if len(rest) + 2 + len(block) <= room:
+            rest += "\n\n" + block
     if len(rest) > room:
         rest = rest[:max(0, room - 40)] + "\n(cut here: no room in this report)"
         shown = [item for item in shown if f"\n#{item['id']} [" in rest]  # a cut can take the last of them
