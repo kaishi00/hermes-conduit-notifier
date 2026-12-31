@@ -323,16 +323,31 @@ class _LocalLiveAgent:
                  "content": json.dumps({"status": "interrupted", "note": "The user spoke before this answered."})}
                 for call_id in owed]
 
+    @staticmethod
+    def _history_entry_chars(message: Dict[str, Any]) -> int:
+        content = message.get("content")
+        if isinstance(content, list):
+            # Active multimodal turn: base64 audio/image payloads are transient
+            # and normalized back to short plain text when reply() finishes, so
+            # count only their text parts against the text history budget.
+            text_len = sum(
+                len(p.get("text") or "")
+                for p in content
+                if isinstance(p, dict) and p.get("type") in ("text", "input_text")
+            )
+            return max(text_len, 64)
+        return len(json.dumps(message))
+
     def _append(self, message: Dict[str, Any]) -> None:
         self.history.append(message)
-        total = sum(len(json.dumps(m)) for m in self.history)
-        while self.history and (len(self.history) > LOCAL_LIVE_AGENT_MAX_HISTORY
-                                or total > LOCAL_LIVE_AGENT_MAX_HISTORY_CHARS):
-            total -= len(json.dumps(self.history.pop(0)))
+        total = sum(self._history_entry_chars(m) for m in self.history)
+        while len(self.history) > 1 and (len(self.history) > LOCAL_LIVE_AGENT_MAX_HISTORY
+                                         or total > LOCAL_LIVE_AGENT_MAX_HISTORY_CHARS):
+            total -= self._history_entry_chars(self.history.pop(0))
             # Never start on a tool result or an assistant's tool calls whose
             # user message went: the server would refuse the conversation.
-            while self.history and self.history[0].get("role") != "user":
-                total -= len(json.dumps(self.history.pop(0)))
+            while len(self.history) > 1 and self.history[0].get("role") != "user":
+                total -= self._history_entry_chars(self.history.pop(0))
 
     def resolve(self, call_id: str, output: str) -> bool:
         waiter = self.waiters.pop(call_id, None)

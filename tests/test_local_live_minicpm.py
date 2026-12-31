@@ -1153,5 +1153,25 @@ def test_direct_omni_ready_greeting_reports_cancelled_on_response_cancel(client,
         httpd.server_close()
 
 
+def test_large_multimodal_turn_exceeding_history_char_budget_is_not_evicted():
+    """A realistic spoken WAV + JPEG frame (>60 KB base64) must not be evicted by
+    _LocalLiveAgent._append() before being sent to the front model."""
+    agent = api.local_live_agent._LocalLiveAgent("Answer briefly.", [])
+    # 2.5 seconds of 16 kHz mono PCM16 WAV -> >105 KB base64 (well above 60_000 chars)
+    wav_bytes = api.local_live_omni.pcm16_to_wav(_sine_pcm16(16_000, 2.5), 16_000)
+    jpeg_b64 = base64.b64encode(b"\xff\xd8\xff" + b"\x00" * 30_000).decode("ascii")
+    content = api.local_live_omni.build_multimodal_user_content("", wav_bytes, (jpeg_b64, "image/jpeg", "camera"))
+    assert len(json.dumps(content)) > api.local_live_agent.LOCAL_LIVE_AGENT_MAX_HISTORY_CHARS
+
+    agent._append({"role": "user", "content": content})
+    msgs = agent.messages()
+    assert len(msgs) == 2
+    assert msgs[1]["role"] == "user"
+    assert isinstance(msgs[1]["content"], list)
+    part_types = {p.get("type") for p in msgs[1]["content"] if isinstance(p, dict)}
+    assert {"input_audio", "image_url"} <= part_types
+
+
+
 
 
