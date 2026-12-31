@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.365.2 (2026-12-31)
+
+### Fixes
+
+- Pulse keeps following a Do it tap even when another report from the same feed arrives just as the check is booked.
+- A shared terminal could stay as wide as a window you had closed. It now returns to the last size reported by a viewer still connected.
+
 ## 0.365.1 (2026-12-31)
 
 ### Fixes
