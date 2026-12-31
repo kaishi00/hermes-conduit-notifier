@@ -754,6 +754,12 @@ def _same_host(a: Any, b: Any) -> bool:
     """Whether two lease owners (``host:pid``) name the same host."""
     return str(a).rpartition(":")[0] == str(b).rpartition(":")[0]
 
+
+#: A card's Do it still being followed, on ``card_acts a`` joined to
+#: ``cards c``: not once it's put away, or back from a rest since the tap.
+_ACT_FOLLOWED = "a.check_at IS NOT NULL AND c.dismissed_at IS NULL AND a.acted_at >= c.created_at"
+
+
 class PulseStore:
     def __init__(self, path: Path, busy_timeout_s: float = BUSY_TIMEOUT_S) -> None:
         self.path = Path(path)
@@ -2329,7 +2335,8 @@ class PulseStore:
             conn.execute("BEGIN IMMEDIATE")
             if replacing is not None and not conn.execute(
                     "SELECT 1 FROM cards WHERE id=? AND subject=? AND updated_at IS ? "
-                    "AND NOT EXISTS (SELECT 1 FROM card_acts WHERE card_id=? AND check_at IS NOT NULL)",
+                    "AND NOT EXISTS (SELECT 1 FROM card_acts a JOIN cards c ON c.id = a.card_id "
+                    f"WHERE a.card_id=? AND {_ACT_FOLLOWED})",
                     (card_id, replacing["subject"], replacing["updated_at"], card_id)).fetchone():
                 conn.execute("ROLLBACK")
                 return False
@@ -2519,7 +2526,7 @@ class PulseStore:
             return {}
         with self._connect() as conn:
             rows = conn.execute("SELECT a.card_id, a.acted_at FROM card_acts a JOIN cards c ON c.id = a.card_id "
-                                "WHERE a.check_at IS NOT NULL AND c.dismissed_at IS NULL AND a.acted_at >= c.created_at "
+                                f"WHERE {_ACT_FOLLOWED} "
                                 f"AND a.card_id IN ({','.join('?' * len(ids))})", tuple(ids)).fetchall()
         return {int(row["card_id"]): float(row["acted_at"]) for row in rows}
 
