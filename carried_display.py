@@ -114,8 +114,10 @@ DRAWN = "withheld_prompt"
 HIDDEN = "hidden"
 # Rows drawn as a note or a notice, never as the user's message (Hermes' display kinds).
 NOTES = ("internal_notification", "process_complete", "async_delegation_complete", "model_switch")
-# How the plugin names what it submits (work_attribution): such a row without a display kind isn't the user's.
+# How the plugin names what it submits (work_attribution). Not whose words they are: NOTE_HEAD below.
 OWN_SUBMISSION = "conduit-plugin-"
+# The id a note gets. A guest's message, a hand-off and a request have their own after the prefix.
+NOTE_SUBMISSION = re.compile(r"conduit-plugin-[0-9a-f]{32}")
 # How the notes a workstream gets open (work_attribution._HEAD). The id alone doesn't say the plugin wrote the words: what
 # the user says on a Watch call, a reply typed on the Work panel and a guest's message are sent through it too.
 NOTE_HEAD = re.compile(r"\s*(?:[^\n]+, who coordinates this work, passes on:\n|[^\n]+ (?:answered|is still on) A\d+, the ask [^\n]+ for this work[.,]"
@@ -230,6 +232,10 @@ def _plugin_sent(metadata: dict) -> bool:
     return str(metadata.get("submission_id") or "").startswith(OWN_SUBMISSION)
 
 
+def _note_sent(metadata: dict) -> bool:
+    return bool(NOTE_SUBMISSION.fullmatch(str(metadata.get("submission_id") or "")))
+
+
 def joined(uids: list[str], content: Any, rows: dict[str, list[tuple[str, Any, Any]]], metadata: Any = None) -> Optional[dict]:
     """The display fields of a row Hermes joined from the rows ``uids`` names, in that order: the user's words alone when it
     has any, else its report's card, else its notice, else hidden. ``rows``: every (content, display kind, metadata) stored
@@ -240,7 +246,7 @@ def joined(uids: list[str], content: Any, rows: dict[str, list[tuple[str, Any, A
         return None
     has_kind = any(kind for _, kind, _ in found)
     # Every part lost its display kind: the plugin sent them all, and each reads as a note it writes.
-    all_own = not has_kind and all(_plugin_sent(given) and NOTE_HEAD.match(words) for words, _, given in found)
+    all_own = not has_kind and all(_note_sent(given) and NOTE_HEAD.match(words) for words, _, given in found)
     if not has_kind and not all_own:
         return None
     if any(kind and kind != HIDDEN and kind not in NOTES for _, kind, _ in found):
