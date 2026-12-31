@@ -737,6 +737,38 @@ async def put_room_pushes(request: Request, response: Response) -> Dict[str, Any
                                      route="room pushes")
 
 
+# Muted rooms (room_mute.py): a room muted for a while or until unmuted
+# sends no reply or failure push. Per profile, through _run_scoped.
+
+
+def room_mute(action: str, body: Any = None) -> Dict[str, Any]:
+    module = core._plugin_package_module("room_mute")
+    home = core._calls_home()
+    try:
+        if action == "get":
+            return {"rooms": module.mutes(home)}
+        room_id, seconds = module.parse(body)
+        return {"rooms": module.set_mute(home, room_id, seconds)}
+    except module.RoomMuteError as exc:
+        raise core.TokenError(400, str(exc))
+
+
+@router.get("/rooms/muted")
+async def get_room_mute(response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    """The rooms this profile muted (capability room-mute)."""
+    response.headers["Cache-Control"] = "no-store"
+    return await _room_choices_route(profile, lambda: room_mute("get"), route="room mutes")
+
+
+@router.put("/rooms/muted")
+async def put_room_mute(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    """Mutes one room: ``{"room_id": ..., "mute_s": 900}``; null mutes
+    until unmuted, 0 unmutes."""
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, ROOM_CHOICES_MAX_BODY_BYTES)
+    return await _room_choices_route(profile, lambda: room_mute("set", body), route="room mutes")
+
+
 # Your agents' approvals from rooms other people host (room_approvals.py):
 # listed and answered here, through this Hermes' own API server, never
 # through the room's home. Conduit asks for them every few seconds while it

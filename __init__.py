@@ -21,7 +21,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_manage_tool, feed_tool, forks, guest_admissions, guest_phone_tool, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
-               room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
+               room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites, room_mute,
                room_memory, room_planner, room_posts, room_pushes, room_reach, room_rules, room_tool, standing_notes,
                push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, thread_turns, tool_dispatch, turn_surface, voice_archive,
                voice_recall_coord, work_tool)
@@ -1196,6 +1196,20 @@ def _home_room(session_id: str) -> tuple[str, str] | None:
         return None
 
 
+def _room_muted(session_id: str) -> bool:
+    """Whether the user muted this turn's hosted room in Conduit
+    (room_mute.py). Only hosted rooms push under their name; a member turn
+    shows on its home's side. Can't tell, so the push goes out."""
+    room = _home_room(session_id)
+    if not room:
+        return False
+    try:
+        return room_mute.muted(get_hermes_home(), room[0])
+    except Exception:  # noqa: BLE001 — a hook must never break the turn
+        logger.debug("conduit_push: muted rooms unreadable", exc_info=True)
+        return False
+
+
 def _post_llm_call(**kwargs: Any) -> None:
     if forks.inside():
         return
@@ -1265,7 +1279,8 @@ def _post_llm_call(**kwargs: Any) -> None:
     unsent = not quiet and (
         _desktop_watched(session_id, started) or _conduit_watched(session_id, started)
         or (not pulse_turn and not _cron_run(session_id, kwargs.get("task_id")) and _computer_in_use())
-        or not _source_notifies(kwargs.get("platform"), session_id) or _chat_muted(session_id))
+        or not _source_notifies(kwargs.get("platform"), session_id) or _chat_muted(session_id)
+        or _room_muted(session_id))
     # The desktop reads the place with the decision, for its own notification.
     # A reply no phone is pushed is marked, so a phone catching up isn't
     # handed it later.
@@ -2219,6 +2234,7 @@ def _on_session_end(**kwargs: Any) -> None:
         return
     if (cron_runs.quiet(session_id, kwargs.get("task_id"), delivered=True, failure=True)
             or _member_room_turn(session_id) or routing or automation or _chat_muted(session_id)
+            or _room_muted(session_id)
             or _guest_turn(session_id, turn_id=kwargs.get("turn_id") or _latest_turn(session_id))):
         _note_run_push(session_id, kwargs.get("task_id"), None,
                        _run_quiet_reason(session_id, kwargs.get("task_id"), failure=True))

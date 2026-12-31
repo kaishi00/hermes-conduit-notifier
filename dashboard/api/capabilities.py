@@ -508,6 +508,9 @@ ROUTE_CAPABILITIES = (
     # this Hermes for all your devices; PUT /rooms/looks keeps what a body
     # leaves out (a device's bots' looks without a person keep yours).
     "room-looks-you",
+    # GET/PUT /rooms/muted: a room muted for a while or until unmuted sends
+    # no reply or failure push (room_mute.py).
+    "room-mute",
     # GET/PUT /rooms/pushes: whether only the lead's replies in a room push.
     "room-lead-pushes",
     # GET/PUT /rooms/chats: a room's private chat with one of your agents,
