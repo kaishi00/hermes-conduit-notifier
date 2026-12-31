@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.366.1 (2026-12-31)
+
+### Fixes
+
+- Pulse: a card you put away after Do it no longer comes back beside the newer report of the same feed.
+
 ## 0.366.0 (2026-12-31)
 
 ### New and improved
