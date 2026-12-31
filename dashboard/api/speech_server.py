@@ -683,6 +683,12 @@ def _speech_server_setup(profile: Optional[str]) -> Tuple[str, str]:
     return target
 
 
+def _speech_server_test_setup(profile: Optional[str]) -> Tuple[str, str, Dict[str, Any]]:
+    """A test probe's target and profile-scoped settings."""
+    url, key = _speech_server_setup(profile)
+    return url, key, _speech_server_settings()
+
+
 def _speech_server_call_setup(profile: Optional[str]) -> Tuple[str, str, Optional[SpeechServerSetup]]:
     """A relay's target, and its drive when the plugin runs the turns."""
     url, key = _speech_server_setup(profile)
@@ -698,8 +704,8 @@ async def post_speech_server_test(response: Response, profile: Optional[str] = N
     """
     response.headers["Cache-Control"] = "no-store"
     try:
-        url, key = await asyncio.wait_for(
-            core._run_scoped(profile, lambda: _speech_server_setup(profile), _speech_server_executor),
+        url, key, settings = await asyncio.wait_for(
+            core._run_scoped(profile, lambda: _speech_server_test_setup(profile), _speech_server_executor),
             timeout=SPEECH_SERVER_SETUP_TIMEOUT_S)
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="Speech server test timed out", headers={"Cache-Control": "no-store"})
@@ -748,7 +754,7 @@ async def post_speech_server_test(response: Response, profile: Optional[str] = N
             return failed("The speech server answered with something other than OpenAI Realtime events.")
         if event == "error":
             return failed("The speech server answered with an error event.")
-        minicpm_abilities = local_live_minicpm.abilities_from_first_event(parsed)
+        minicpm_abilities = local_live_minicpm.abilities_from_first_event(parsed, settings=settings)
         abilities = minicpm_abilities if minicpm_abilities is not None else speech_server_abilities(parsed)
         return {"ok": True, "connected": True, "url": url, "latency_ms": latency_ms, "event": event,
                 "abilities": abilities, "reason": None}

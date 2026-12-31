@@ -89,8 +89,10 @@ def abilities_from_first_event(parsed: Any, settings: Optional[Dict[str, Any]] =
     ``POST /speech-server/test``."""
     if not isinstance(parsed, dict) or parsed.get("type") != "session.queue_done":
         return None
-    model = speech_server.speech_server_model(settings) if settings is not None else ""
-    voice = speech_server.speech_server_voice(settings) if settings is not None else ""
+    if settings is None:
+        settings = speech_server._speech_server_settings()
+    model = speech_server.speech_server_model(settings)
+    voice = speech_server.speech_server_voice(settings)
     return {
         "model": model or MINICPM_DEFAULT_MODEL,
         "voice": voice or None,
@@ -184,7 +186,9 @@ class LocalLiveMiniCPM:
             task.cancel()
         if self.to_server is not None and self.init_sent:
             with contextlib.suppress(Exception):
-                asyncio.ensure_future(self.to_server(json.dumps({"type": "session.close"})))
+                close_task = asyncio.ensure_future(self.to_server(json.dumps({"type": "session.close"})))
+                local_live._local_live_tasks.add(close_task)
+                close_task.add_done_callback(local_live._local_live_task_done)
 
     def passed_on(self, text: str) -> str:
         return text

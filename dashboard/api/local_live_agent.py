@@ -640,7 +640,14 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
                               and p.get("type") in ("text", "input_text") and isinstance(p.get("text"), str)
                               and p["text"].strip()]
                 if not text_parts:
-                    return None
+                    has_audio = any(isinstance(p, dict) and p.get("type") == "input_audio" for p in content)
+                    has_image = any(isinstance(p, dict) and p.get("type") == "image_url" for p in content)
+                    if has_audio:
+                        text_parts = ["[Spoken audio turn with call video frame]" if has_image else "[Spoken audio turn]"]
+                    elif has_image:
+                        text_parts = ["[Call video frame]"]
+                    else:
+                        return None
                 changed = True
                 out.append({**msg, "content": " ".join(text_parts)})
             else:

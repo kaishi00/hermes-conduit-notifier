@@ -31,8 +31,9 @@ from . import capabilities, core, gemini_qwen_live, grok_live, local_live, local
 logger = core.logger
 
 # Video frames and still photos sent on /local-live/socket stay under the
-# relay's 256 KiB client-frame cap (Conduit's JPEG cap is 190 KB).
-MAX_VIDEO_B64_CHARS = 264_000
+# relay's 256 KiB client-frame cap (SPEECH_SERVER_MAX_CLIENT_FRAME_BYTES =
+# 262,144; Conduit's 190 KB JPEG cap encodes to ~253.4k base64 chars).
+MAX_VIDEO_B64_CHARS = 256_000
 VIDEO_FRAME_FRESH_S = 15.0
 ALLOWED_VIDEO_MIMES = ("image/jpeg", "image/png", "image/webp")
 VIDEO_SOURCES = ("camera", "screen", "photo", "screenshot")
@@ -649,6 +650,8 @@ class LocalLiveDirectOmniRelay:
         self.pcm24_buf = bytearray()
         self.reply_task: Optional["asyncio.Task[None]"] = None
         self.reply_gen = 0
+        self.open_responses: set[str] = set()
+        self.hermes_turn: Any = None
         self.idle: Optional[grok_live.RealtimeIdleWatch] = None
         self.closed = False
 
@@ -658,11 +661,30 @@ class LocalLiveDirectOmniRelay:
                 self.idle.from_server(json.dumps(payload))
             await self.call.send(payload)
 
-    def _cancel_reply(self) -> None:
+    async def _close_response(self, response_id: str, status: str,
+                              full_parts: Optional[List[str]] = None) -> None:
+        if response_id not in self.open_responses or self.closed:
+            return
+        self.open_responses.discard(response_id)
+        if status == "completed" and full_parts:
+            await self.send_event({
+                "type": "response.output_audio_transcript.done",
+                "response_id": response_id,
+                "item_id": f"item_{response_id}",
+                "transcript": " ".join(full_parts),
+            })
+        await self.send_event({"type": "response.done", "response": {"id": response_id, "status": status}})
+
+    async def _cancel_reply_async(self) -> None:
         self.reply_gen += 1
         if self.reply_task is not None and not self.reply_task.done():
             self.reply_task.cancel()
         self.reply_task = None
+        hermes, self.hermes_turn = self.hermes_turn, None
+        if hermes is not None:
+            await self.call.cancel_turn(hermes)
+        for rid in list(self.open_responses):
+            await self._close_response(rid, "cancelled")
 
     async def _speak_sentences(self, gen: int, response_id: str, item_id: str, sentences: List[str],
                                full_parts: List[str]) -> bool:
@@ -738,10 +760,33 @@ class LocalLiveDirectOmniRelay:
             transcript_task = asyncio.create_task(transcribe_utterance(target, wav_bytes))
 
         await self.send_event({"type": "response.created", "response": {"id": response_id, "status": "in_progress"}})
+        self.open_responses.add(response_id)
         splitter = local_live_read_back._ReadBackSentences()
         full_parts: List[str] = []
         status = "completed"
         turn_box: List[Dict[str, Any]] = []
+
+        async def _consume_transcript() -> str:
+            nonlocal transcript_task
+            if transcript_task is None:
+                return ""
+            task, transcript_task = transcript_task, None
+            words = ""
+            with contextlib.suppress(Exception):
+                words = await task
+            if words:
+                agent.replace_user_message_text(
+                    turn_box[0] if turn_box else None,
+                    words,
+                    had_visual=video_frame is not None,
+                )
+                await self.send_event({
+                    "type": "conversation.item.input_audio_transcription.completed",
+                    "item_id": f"user_{uuid.uuid4().hex[:12]}",
+                    "transcript": words,
+                })
+            return words
+
         try:
             async with contextlib.aclosing(
                 agent.reply(
@@ -767,6 +812,55 @@ class LocalLiveDirectOmniRelay:
                     tail = splitter.finish()
                     if tail and not await self._speak_sentences(gen, response_id, item_id, tail, full_parts):
                         status = "cancelled"
+        except local_live_agent._LocalLiveFrontUnavailable:
+            # Fast model unreachable before saying anything: speak the one
+            # first-person unreachable line and hand the user's words to Hermes.
+            try:
+                if not await self._speak_sentences(
+                    gen, response_id, item_id, [local_live_agent.LOCAL_LIVE_FRONT_UNREACHABLE_REPLY], full_parts
+                ):
+                    status = "cancelled"
+                else:
+                    fallback_words = text_override or (await _consume_transcript())
+                    if fallback_words and not self.closed and gen == self.reply_gen:
+                        starting = asyncio.ensure_future(self.call.start_turn(fallback_words))
+                        try:
+                            self.hermes_turn = await asyncio.shield(starting)
+                        except asyncio.CancelledError:
+                            with contextlib.suppress(Exception):
+                                turn = await starting
+                                if turn is not None:
+                                    await self.call.cancel_turn(turn)
+                            raise
+                        hermes_splitter = local_live_read_back._ReadBackSentences()
+                        while self.hermes_turn is not None:
+                            if self.closed or gen != self.reply_gen:
+                                status = "cancelled"
+                                break
+                            kind, h_delta = await self.hermes_turn.frames.get()
+                            if kind == "done":
+                                self.hermes_turn = None
+                                break
+                            if kind == "error":
+                                self.hermes_turn = None
+                                status = "failed"
+                                break
+                            ready_sentences = hermes_splitter.feed(h_delta)
+                            if ready_sentences and not await self._speak_sentences(
+                                gen, response_id, item_id, ready_sentences, full_parts
+                            ):
+                                status = "cancelled"
+                                break
+                        if status == "completed":
+                            tail = hermes_splitter.finish()
+                            if tail and not await self._speak_sentences(gen, response_id, item_id, tail, full_parts):
+                                status = "cancelled"
+            except asyncio.CancelledError:
+                status = "cancelled"
+                raise
+            except Exception as exc:
+                logger.warning("Direct omni Hermes fallback failed: %s", type(exc).__name__)
+                status = "failed"
         except asyncio.CancelledError:
             status = "cancelled"
             raise
@@ -774,32 +868,20 @@ class LocalLiveDirectOmniRelay:
             logger.warning("Direct omni reply failed: %s", type(exc).__name__)
             status = "failed"
         finally:
-            if transcript_task is not None:
-                user_words = ""
-                with contextlib.suppress(Exception):
-                    user_words = await transcript_task
-                if user_words:
-                    agent.replace_user_message_text(
-                        turn_box[0] if turn_box else None,
-                        user_words,
-                        had_visual=video_frame is not None,
-                    )
-                    await self.send_event({
-                        "type": "conversation.item.input_audio_transcription.completed",
-                        "item_id": f"user_{uuid.uuid4().hex[:12]}",
-                        "transcript": user_words,
-                    })
-            if not self.closed and gen == self.reply_gen:
-                if full_parts:
+            await _consume_transcript()
+            final_status = "cancelled" if gen != self.reply_gen else status
+            if response_id in self.open_responses and not self.closed:
+                self.open_responses.discard(response_id)
+                if final_status == "completed" and full_parts:
                     await self.send_event({
                         "type": "response.output_audio_transcript.done",
                         "response_id": response_id,
                         "item_id": item_id,
                         "transcript": " ".join(full_parts),
                     })
-                await self.send_event({"type": "response.done", "response": {"id": response_id, "status": status}})
+                await self.send_event({"type": "response.done", "response": {"id": response_id, "status": final_status}})
 
-    def _flush_speech(self) -> None:
+    async def _flush_speech(self) -> None:
         self.in_speech = False
         duration_s = len(self.pcm24_buf) / float(OMNI_OUTPUT_RATE * 2)
         raw24 = bytes(self.pcm24_buf)
@@ -810,7 +892,7 @@ class LocalLiveDirectOmniRelay:
         if len(pcm16) < MIN_UTTERANCE_PCM16_BYTES:
             return
         wav_bytes = pcm16_to_wav(pcm16, OMNI_INPUT_RATE)
-        self._cancel_reply()
+        await self._cancel_reply_async()
         gen = self.reply_gen
         self.reply_task = asyncio.create_task(self._answer_utterance(gen, wav_bytes))
 
@@ -830,14 +912,14 @@ class LocalLiveDirectOmniRelay:
                 self.in_speech = True
                 self.speech_started_at = now
                 self.pcm24_buf.clear()
-                self._cancel_reply()
+                await self._cancel_reply_async()
                 await self.send_event({"type": "input_audio_buffer.speech_started"})
                 await self.send_event({"type": "output_audio_buffer.cleared"})
             self.pcm24_buf.extend(pcm24)
             max_24k = int(OMNI_OUTPUT_RATE * 2 * MAX_UTTERANCE_SECONDS)
             if len(self.pcm24_buf) >= max_24k:
                 await self.send_event({"type": "input_audio_buffer.speech_stopped"})
-                self._flush_speech()
+                await self._flush_speech()
         else:
             if not self.in_speech:
                 self.noise_rms = 0.92 * self.noise_rms + 0.08 * max(40.0, rms)
@@ -845,7 +927,7 @@ class LocalLiveDirectOmniRelay:
             self.pcm24_buf.extend(pcm24)
             if now - self.last_voice_at >= DIRECT_VAD_SILENCE_S:
                 await self.send_event({"type": "input_audio_buffer.speech_stopped"})
-                self._flush_speech()
+                await self._flush_speech()
 
     async def run(self, refuse: Callable[[int, str], Any]) -> None:
         idle = grok_live.RealtimeIdleWatch(speech_server.SPEECH_SERVER_IDLE_S)
@@ -888,12 +970,12 @@ class LocalLiveDirectOmniRelay:
                 elif kind in ("input_audio_buffer.commit", "input_audio_buffer.clear"):
                     if self.in_speech and kind == "input_audio_buffer.commit":
                         await self.send_event({"type": "input_audio_buffer.speech_stopped"})
-                        self._flush_speech()
+                        await self._flush_speech()
                     elif kind == "input_audio_buffer.clear":
                         self.in_speech = False
                         self.pcm24_buf.clear()
                 elif kind == "response.cancel":
-                    self._cancel_reply()
+                    await self._cancel_reply_async()
                     await self.send_event({"type": "output_audio_buffer.cleared"})
                 elif kind == "input_image_buffer.append":
                     self.call.video.add_frame(frame.get("image"), "image/jpeg", pinned=True, source="photo")
@@ -915,7 +997,7 @@ class LocalLiveDirectOmniRelay:
                     elif words or pending_text_turn:
                         turn_text = (words or pending_text_turn)[:local_live.LOCAL_LIVE_MAX_TURN_CHARS]
                         pending_text_turn = ""
-                        self._cancel_reply()
+                        await self._cancel_reply_async()
                         gen = self.reply_gen
                         self.reply_task = asyncio.create_task(self._answer_utterance(gen, None, turn_text))
 
@@ -925,7 +1007,7 @@ class LocalLiveDirectOmniRelay:
             done, _ = await asyncio.wait({client_task, watchdog_task}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             self.closed = True
-            self._cancel_reply()
+            await self._cancel_reply_async()
             for t in (client_task, watchdog_task):
                 t.cancel()
             await asyncio.gather(client_task, watchdog_task, return_exceptions=True)

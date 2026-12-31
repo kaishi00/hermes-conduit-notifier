@@ -100,6 +100,7 @@ def hermes(monkeypatch, tmp_path):
         ws_auth=True,
         ws_allowed=True,
         profile=None,
+        configs={},
         providers={},
         token_routes=set(),
     )
@@ -120,7 +121,7 @@ def hermes(monkeypatch, tmp_path):
     constants = types.ModuleType("hermes_constants")
     constants.get_hermes_home = home
     config = types.ModuleType("hermes_cli.config")
-    config.load_config = lambda: state.config
+    config.load_config = lambda: state.configs.get(state.profile, state.config)
     config.get_env_value = lambda key: None
     profiles = types.ModuleType("hermes_cli.web_server_profiles")
     profiles._config_profile_scope = scope
@@ -791,4 +792,240 @@ def test_external_speech_server_front_model_omni_audio_and_vision(client, hermes
     assert isinstance(user_msg["content"], list)
     kinds = [p["type"] for p in user_msg["content"]]
     assert kinds == ["image_url", "input_audio", "text"]
+
+
+def test_speech_server_test_reads_minicpm_abilities_in_profile_scope(client, hermes, map_server):
+    # Default profile has a plain OpenAI speech server with video=False.
+    hermes.config = {
+        "voice": {
+            "speech_server": {
+                "url": "ws://127.0.0.1:9000/v1/realtime",
+                "model": "default-voice",
+                "own_model": False,
+                "video": False,
+            }
+        }
+    }
+    # Non-default "work" profile has MiniCPM map.realtime with video=False and custom model/voice.
+    hermes.configs["work"] = {
+        "voice": {
+            "speech_server": {
+                "url": "ws://127.0.0.1:8000/v1/realtime",
+                "model": "minicpm-work-realtime",
+                "voice": "work-clone",
+                "own_model": True,
+                "protocol": "map.realtime",
+                "video": False,
+            }
+        }
+    }
+    resp = client.post(f"{BASE}/speech-server/test?profile=work").json()
+    assert resp["connected"] is True
+    assert resp["abilities"] == {
+        "model": "minicpm-work-realtime",
+        "voice": "work-clone",
+        "answers_alone": True,
+        "protocol": "map.realtime",
+        "video": False,
+    }
+
+
+def test_direct_omni_front_unavailable_speaks_notice_and_falls_back_to_hermes(client, hermes, flare_dual_http):
+    # Front LLM endpoint is unreachable while speech synthesis (:8011) works.
+    hermes.config = {
+        "voice": {
+            "speech_server": {"url": ""},
+            "local_live": {
+                "front_model": {
+                    "base_url": "http://127.0.0.1:9/v1",
+                    "model": "minicpm-o-5.5",
+                    "audio_input": True,
+                    "vision": False,
+                    "speech_url": flare_dual_http.base_url,
+                    "speech_model": "minicpm-o-5.5-speech",
+                }
+            },
+        }
+    }
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        assert json.loads(ws.receive_text())["type"] == "session.created"
+        ws.send_text(json.dumps({"type": "conduit.agent", "instructions": "You are MiniCPM.", "tools": AGENT_TOOLS}))
+        assert json.loads(ws.receive_text()) == {"type": "conduit.agent.ready", "tools": 2}
+
+        ws.send_text(json.dumps({
+            "type": "conversation.item.create",
+            "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Summarize pods."}]},
+        }))
+        ws.send_text(json.dumps({"type": "response.create", "response": {}}))
+
+        frames = _recv_until(ws, lambda f: f.get("type") == "conduit.turn", limit=25)
+        turn_req = frames[-1]
+        assert turn_req["text"] == "Summarize pods."
+        ws.send_text(json.dumps({"type": "conduit.turn.delta", "turn_id": turn_req["turn_id"], "text": "All pods are green."}))
+        ws.send_text(json.dumps({"type": "conduit.turn.done", "turn_id": turn_req["turn_id"]}))
+
+        done_frames = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=35)
+        all_frames = frames + done_frames
+        transcript = "".join(
+            f["delta"] for f in all_frames if f.get("type") == "response.output_audio_transcript.delta"
+        )
+        assert api.local_live_agent.LOCAL_LIVE_FRONT_UNREACHABLE_REPLY in transcript
+        assert "All pods are green." in transcript
+        assert done_frames[-1]["response"]["status"] == "completed"
+
+
+def test_direct_omni_cancelled_response_emits_cancelled_response_done(client, hermes, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            _ = self.rfile.read(length)
+            if self.path == "/v1/chat/completions":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = {"choices": [{"index": 0, "delta": {"content": "First sentence. "}, "finish_reason": None}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                started.set()
+                release.wait(timeout=3.0)
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
+            if self.path == "/v1/audio/speech":
+                wav_bytes = _ieee_float32_wav([0.1, -0.1] * 400, rate=24_000)
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    httpd = _ThreadedHTTPServer(("127.0.0.1", 0), SlowHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}/v1"
+    try:
+        hermes.config = {
+            "voice": {
+                "speech_server": {"url": ""},
+                "local_live": {
+                    "front_model": {
+                        "base_url": base_url,
+                        "model": "minicpm-o-5.5",
+                        "audio_input": True,
+                        "vision": False,
+                        "speech_url": base_url,
+                    }
+                },
+            }
+        }
+        with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+            assert json.loads(ws.receive_text())["type"] == "session.created"
+            ws.send_text(json.dumps({"type": "conduit.agent", "instructions": "You are MiniCPM.", "tools": []}))
+            assert json.loads(ws.receive_text()) == {"type": "conduit.agent.ready", "tools": 0}
+            ws.send_text(json.dumps({
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Long answer"}]},
+            }))
+            ws.send_text(json.dumps({"type": "response.create", "response": {}}))
+            assert started.wait(timeout=3.0)
+            created_frames = _recv_until(ws, lambda f: f.get("type") == "response.created", limit=10)
+            resp_id = created_frames[-1]["response"]["id"]
+
+            ws.send_text(json.dumps({"type": "response.cancel"}))
+            done_frames = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=15)
+            assert done_frames[-1]["response"] == {"id": resp_id, "status": "cancelled"}
+    finally:
+        release.set()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_voice_only_multimodal_turn_retries_as_plain_text_on_http_400(client, hermes, monkeypatch):
+    monkeypatch.setattr(api.local_live_omni, "DIRECT_VAD_SILENCE_S", 0.12)
+    seen_payloads = []
+
+    class TextOnlyHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length)
+            if self.path == "/v1/chat/completions":
+                payload = json.loads(raw.decode("utf-8"))
+                seen_payloads.append(payload)
+                if any(isinstance(m.get("content"), list) for m in payload.get("messages") or []):
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"multimodal content not supported"}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = {"choices": [{"index": 0, "delta": {"content": "Retried cleanly as plain text."}, "finish_reason": "stop"}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                return
+            if self.path == "/v1/audio/speech":
+                wav_bytes = _ieee_float32_wav([0.15, -0.15] * 400, rate=24_000)
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    httpd = _ThreadedHTTPServer(("127.0.0.1", 0), TextOnlyHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}/v1"
+    try:
+        hermes.config = {
+            "voice": {
+                "speech_server": {"url": ""},
+                "local_live": {
+                    "front_model": {
+                        "base_url": base_url,
+                        "model": "text-only-front",
+                        "audio_input": True,
+                        "vision": False,
+                        "speech_url": base_url,
+                    }
+                },
+            }
+        }
+        with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+            assert json.loads(ws.receive_text())["type"] == "session.created"
+            ws.send_text(json.dumps({"type": "conduit.agent", "instructions": "You are quick.", "tools": []}))
+            assert json.loads(ws.receive_text()) == {"type": "conduit.agent.ready", "tools": 0}
+            voice_b64 = base64.b64encode(_sine_pcm16(24_000, 0.35, amp=7000)).decode("ascii")
+            quiet_b64 = base64.b64encode(_silence_pcm16(24_000, 0.10)).decode("ascii")
+            ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": voice_b64}))
+            import time as _time
+            _time.sleep(0.16)
+            ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": quiet_b64}))
+            frames = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=30)
+            transcript = "".join(
+                f["delta"] for f in frames if f.get("type") == "response.output_audio_transcript.delta"
+            )
+            assert "Retried cleanly as plain text." in transcript
+            assert any(
+                isinstance(m.get("content"), str) and "[Spoken audio turn]" in m["content"]
+                for p in seen_payloads
+                for m in (p.get("messages") or [])
+                if m.get("role") == "user"
+            )
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
 
