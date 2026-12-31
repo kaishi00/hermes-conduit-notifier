@@ -116,6 +116,10 @@ HIDDEN = "hidden"
 NOTES = ("internal_notification", "process_complete", "async_delegation_complete", "model_switch")
 # How the plugin names what it submits (work_attribution): such a row without a display kind isn't the user's.
 OWN_SUBMISSION = "conduit-plugin-"
+# How the notes a workstream gets open (work_attribution._HEAD). The id alone doesn't say the plugin wrote the words: what
+# the user says on a Watch call, a reply typed on the Work panel and a guest's message are sent through it too.
+NOTE_HEAD = re.compile(r"\s*(?:[^\n]+, who coordinates this work, passes on:\n|[^\n]+ (?:answered|is still on) A\d+, the ask [^\n]+ for this work[.,]"
+                       r"|Urgent peer fact, )")
 REPORT, DELEGATION = "internal_notification", "async_delegation_complete"
 # A note's proof that it was delivered: its own row's, never a joined one's.
 RECEIPTS = ("completion_note", "completion_admission")
@@ -222,18 +226,27 @@ def _parts(uids: list[str], content: str, rows: dict[str, list[tuple[str, Any, A
     return after(0, 0)
 
 
+def _plugin_sent(metadata: dict) -> bool:
+    return str(metadata.get("submission_id") or "").startswith(OWN_SUBMISSION)
+
+
 def joined(uids: list[str], content: Any, rows: dict[str, list[tuple[str, Any, Any]]], metadata: Any = None) -> Optional[dict]:
     """The display fields of a row Hermes joined from the rows ``uids`` names, in that order: the user's words alone when it
     has any, else its report's card, else its notice, else hidden. ``rows``: every (content, display kind, metadata) stored
     under a uid that isn't itself joined; ``metadata``: the row's own. None when it doesn't add up, or no part has a kind to
-    go by: it stays as it is."""
+    go by and they aren't all notes the plugin wrote: it stays as it is."""
     found = _parts(uids, _unfolded(content), rows) if isinstance(content, str) and len(uids) > 1 else None
-    if found is None or not any(kind for _, kind, _ in found):
+    if found is None:
+        return None
+    has_kind = any(kind for _, kind, _ in found)
+    # Every part lost its display kind: the plugin sent them all, and each reads as a note it writes.
+    all_own = not has_kind and all(_plugin_sent(given) and NOTE_HEAD.match(words) for words, _, given in found)
+    if not has_kind and not all_own:
         return None
     if any(kind and kind != HIDDEN and kind not in NOTES for _, kind, _ in found):
         return None  # a steer's wrapper or a refused message has a drawing of its own
-    own = [(words, given) for words, kind, given in found if not kind]
-    if any(str(given.get("submission_id") or "").startswith(OWN_SUBMISSION) for _, given in own):
+    own = [] if all_own else [(words, given) for words, kind, given in found if not kind]
+    if any(_plugin_sent(given) for _, given in own):
         return None  # a coordinator's note: work_attribution says whose it is
     # What the row kept of a part's metadata says nothing of the whole: a client draws a note by it (``completion_note``).
     theirs = {DRAWN, JOINED, *RECEIPTS, *(key for _, kind, given in found if kind for key in given if not key.startswith("submission_id"))}
@@ -241,7 +254,7 @@ def joined(uids: list[str], content: Any, rows: dict[str, list[tuple[str, Any, A
     kept[JOINED] = uids[1:]
     if own:
         return {"display_kind": None, "display_metadata": {**kept, DRAWN: _JOINT.join(words for words, _ in own)}}
-    notes = [part for part in found if part[1] != HIDDEN]
+    notes = [] if all_own else [part for part in found if part[1] != HIDDEN]
     if not notes:
         return {"display_kind": HIDDEN, "display_metadata": kept}
     reports = [part for part in notes if part[1] == REPORT]

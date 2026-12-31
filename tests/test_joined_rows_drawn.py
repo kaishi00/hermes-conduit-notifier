@@ -5,6 +5,7 @@ message, and all of it was drawn as the user's (Eric, 2026-12-25)."""
 import json
 import sqlite3
 import types
+from pathlib import Path
 
 import pytest
 
@@ -307,3 +308,52 @@ def test_a_row_about_to_be_stored_keeps_the_kind_its_live_unmarked_copy_has(carr
     before = dict(row)
     assert carried.put_back_stored(conn, "chat", [row]) == 0 and row == before
     conn.close()
+
+
+def test_all_kindless_plugin_submissions_joined_are_hidden(carried):
+    """notifier#2167: when every part lost its display kind but carries the plugin's own submission_id, hide the row."""
+    own2 = ("Herta, who coordinates this work, passes on:\nChecked.", None,
+            {"gateway_input_owner": "me", "submission_id": "conduit-plugin-" + "b" * 32})
+    rows = {"own": [ROWS["own"]], "own2": [own2], "m1": [ROWS["m1"]]}
+    content = ROWS["own"][0] + "\n\n" + own2[0]
+    assert carried.joined(["own", "own2"], content, rows) == {
+        "display_kind": "hidden",
+        "display_metadata": {MARK: ["own2"]},
+    }
+    # Mixed with unsubmitted user words: still stays as it is.
+    assert carried.joined(["own", "m1"], ROWS["own"][0] + "\n\n" + MINE, rows) is None
+
+
+@pytest.mark.parametrize("words,sent", [
+    ("And the logs?", "conduit-plugin-" + "c" * 32),              # said on a Watch call, or typed on the Work panel
+    ("[Ana is writing.]\nIs it up?", "conduit-plugin-guest-7"),  # a guest's message
+])
+def test_a_persons_words_the_plugin_sent_are_never_hidden(carried, words, sent):
+    rows = {"own": [ROWS["own"]], "p1": [(words, None, {"submission_id": sent})], "p2": [("Thanks.", None, {"submission_id": sent})]}
+    for first, then in (("p1", "p2"), ("own", "p1"), ("p1", "own")):
+        assert carried.joined([first, then], rows[first][0][0] + "\n\n" + rows[then][0][0], rows) is None
+
+
+def test_the_notes_it_knows_are_the_ones_the_plugin_writes(carried):
+    source = Path(carried.__file__).with_name("work_tool.py").read_text(encoding="utf-8")
+    assert 'FOLLOW_UP = "{bot}, who coordinates this work, passes on:\\n{text}"' in source
+    assert carried.NOTE_HEAD.match("Raiden answered A3, the ask you sent for this work. Yes.")
+    assert not carried.NOTE_HEAD.match("Hi.\nRaiden, who coordinates this work, passes on:\nGo.")
+
+
+def test_repair_joined_marks_all_kindless_plugin_submission_row(carried, tmp_path):
+    """notifier#2167: per-start repair_joined converges stored all-kindless conduit-plugin- joined rows."""
+    db = tmp_path / "state.db"
+    conn = store(db)
+    own2_text = "Herta, who coordinates this work, passes on:\nChecked."
+    own2_meta = {"gateway_input_owner": "me", "submission_id": "conduit-plugin-" + "b" * 32}
+    put(conn, "own", *ROWS["own"])
+    put(conn, "own2", own2_text, None, own2_meta)
+    joined_id = put(conn, "own", ROWS["own"][0] + "\n\n" + own2_text, None, None, active=0, compacted=1, absorbed=["own2"])
+    conn.execute("UPDATE messages SET display_metadata = '' WHERE id = ?", (joined_id,))
+    conn.commit()
+    conn.close()
+
+    assert carried.repair_joined(db) == 1
+    assert look(db)[joined_id][:2] == ("hidden", {MARK: ["own2"]})
+    assert carried.repair_joined(db) == 0

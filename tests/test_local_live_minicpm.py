@@ -1207,6 +1207,18 @@ def test_redact_error_snippet_strips_tokens():
     assert "[redacted]" in redacted
 
 
+@pytest.mark.parametrize("raw,kept", [
+    (rb'{"api_key": "abc,LEAK} LEAK", "code": 7}', '"code": 7'),
+    (rb'{"client_secret": "ab\"LEAK", "code": 7}', '"code": 7'),
+    (rb"{'password': 'ab LEAK', 'code': 7}", "'code': 7"),
+    (b'{"code": 7, "token": "ab ' + b"LEAK " * 90, '"code": 7'),  # the snippet ends inside the value
+    (b"task-abc123 not found", "task-abc123 not found"),
+])
+def test_redact_error_snippet_takes_a_quoted_value_whole(raw, kept):
+    redacted = api.local_live_agent._redact_error_snippet(raw)
+    assert "LEAK" not in redacted and kept in redacted
+
+
 def test_front_model_retries_once_on_transient_502(client, hermes):
     attempts = {"chat": 0}
 
