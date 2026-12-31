@@ -205,6 +205,27 @@ def test_another_report_of_the_feed_takes_the_cards_place_not_its_words(live):
     assert live.store.card(new["id"])["news"] == "Still today" and live.store.acted_at([new["id"]])
 
 
+def test_a_card_put_away_after_do_it_still_folds_into_the_next_report(live):
+    """Put away, its Do it isn't followed any more, so another report of its
+    feed takes its place and it doesn't come back beside that one."""
+    now = time.time()
+
+    def report_card(digit, line):
+        [card_id] = learning.add_noticed_cards(
+            live.store, turn=SimpleNamespace(session_id=SID, reply_id=7), lines=[("other", line, None)],
+            chat_id=SID, chat_title="Pulse", shown={}, kinds=("other",), item_chat_title=lambda item: "", now=now,
+            looks=[picks.dumps({"line": line, "incident": {"card": "new"}})],
+            subjects=[f"feed:default:f_0123456789ab:r_{digit * 16}"])
+        return card_id
+
+    old = report_card("a", "Missing invoice")
+    assert control.acted(live.store, old, now=now + 1, chat={"profile": "books", "id": "invoices"})
+    assert live.store.dismiss_card(old, True, now + 2, rest_until=now + 3600)
+    new = report_card("b", "Grant deadline")
+    assert new != old
+    assert live.store.done_marks([old])[old]["done_by"] == store.FOLDED
+
+
 @pytest.mark.parametrize("order", ["before_insert", "after_insert", "after_fold"])
 def test_booking_do_it_while_another_report_replaces_the_card(live, monkeypatch, order):
     """Two connections, with the tap and the fold each getting the last write."""
