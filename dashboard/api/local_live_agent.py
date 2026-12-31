@@ -606,7 +606,9 @@ _SENSITIVE_ERROR_RE = re.compile(
     r'(?i)(?<![A-Za-z0-9])(?:bearer\s+\S+|sk-[A-Za-z0-9_-]+)'
     # A quoted value goes whole, up to its closing quote or where the snippet was cut.
     r'|[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)["\']?\s*[:=]\s*'
-    r'(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|\'(?:[^\'\\]|\\.)*(?:\'|\\?$)|\S+)'
+    r'(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|\'(?:[^\'\\]|\\.)*(?:\'|\\?$)'
+    # One without quotes runs to the space, or to the next key named.
+    r'|(?:(?![,;&{\s]["\']?[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)["\']?\s*[:=])\S)+)'
 )
 
 
