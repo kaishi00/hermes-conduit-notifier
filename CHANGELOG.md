@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.364.6 (2026-12-31)
+
+### Fixes
+
+- Seating a group chat's member from another machine, or deleting that group
+  chat, no longer fails because one connection to the machine stalled: it's
+  tried again. If the machine still can't be reached, the error says what
+  stopped (the sign-in, the address, the live connection or the request) and
+  after how long, instead of only "unreachable". Needs Hermes v1.1.2 or later.
+
 ## 0.364.5 (2026-12-31)
 
 ### Fixes
