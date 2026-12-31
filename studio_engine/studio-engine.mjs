@@ -4441,12 +4441,17 @@ function memoryTrust() {
 }
 /**
 * A film from before its Cuts were counted: the cuts it kept are numbered in the order they were kept, then the Working
-* Cut, so the count goes on from there.
+* Cut, so the count goes on from there, and what was said on one of them says its number too.
 */
 function numberCuts(s) {
-	if (s.seq.cut !== void 0) return s;
+	if (s.seq.cut !== void 0 && s.cutNumbers) return s;
 	const numbers = /* @__PURE__ */ new Map();
-	for (const c of [...s.passes, s.cuts.working]) if (c?.key && !numbers.has(c.key)) numbers.set(c.key, numbers.size + 1);
+	const counted = s.seq.cut !== void 0;
+	for (const c of [...s.passes, s.cuts.working]) {
+		if (!c?.key || numbers.has(c.key)) continue;
+		const n = counted ? c.version : numbers.size + 1;
+		if (n) numbers.set(c.key, n);
+	}
 	for (const c of [
 		...s.passes,
 		s.cuts.working,
@@ -4455,10 +4460,15 @@ function numberCuts(s) {
 		const n = c?.key ? numbers.get(c.key) : void 0;
 		if (c && n) c.version = n;
 	}
-	s.seq = {
+	for (const n of [...s.notes, ...s.changes]) {
+		const version = n.cutKey ? numbers.get(n.cutKey) : void 0;
+		if (version) n.cutVersion ??= version;
+	}
+	if (!counted) s.seq = {
 		...s.seq,
 		cut: numbers.size
 	};
+	s.cutNumbers = Object.fromEntries(numbers);
 	return s;
 }
 var Production = class extends EventEmitter {
@@ -7341,19 +7351,15 @@ var Production = class extends EventEmitter {
 		};
 	}
 	/**
-	* The number of the Cut `key`: the one it already has (an undo brings the same cut back under its own number), else
-	* the next for a Working Cut. An Approved Cut no Working Cut was has none.
+	* The number of the Cut `key`: the one it was given before (an undo brings the same cut back under its own number),
+	* else the next for a Working Cut. An Approved Cut no Working Cut was has none.
 	*/
 	versionOf(kind, key) {
-		const { working, approved } = this.s.cuts;
-		const known = [
-			working,
-			approved,
-			...this.earlier,
-			...this.s.passes
-		].find((c) => c?.key === key && c.version)?.version;
+		const known = this.s.cutNumbers?.[key];
 		if (known || kind === "approved") return known;
 		const next = this.s.seq.cut = (this.s.seq.cut ?? 0) + 1;
+		this.s.cutNumbers = Object.fromEntries([...Object.entries(this.s.cutNumbers ?? {}), [key, next]].slice(-500));
+		const { approved } = this.s.cuts;
 		if (approved?.key === key) approved.version = next;
 		return next;
 	}
@@ -8033,17 +8039,21 @@ var Production = class extends EventEmitter {
 		if (c.kind === "keep") this.log(`unpinned ${describeAnchor(c)}`);
 		this.push();
 	}
-	/** Who a batch that names nobody goes to (a phone's Send all): as the window picks, an agent Studio can wake, else one still here. */
-	agentToSendTo() {
-		const here = Object.values(this.s.agents).map((a) => ({
+	/**
+	* Who a batch that names nobody can go to (a phone's Send all), the best first: the agents Studio can wake, else the
+	* ones still here, the one heard from last before the others (a bot that joined again under a new id, say).
+	*/
+	agentsToSendTo() {
+		const here = Object.values(this.s.agents).sort((a, b) => b.lastCall - a.lastCall).map((a) => ({
 			id: a.id,
 			c: this.deps.reach.capabilities(a)
 		})).filter((x) => !x.c.gone);
-		return (here.find((x) => x.c.live) ?? here[0])?.id ?? null;
+		const live = here.filter((x) => x.c.live);
+		return (live.length ? live : here.slice(0, 1)).map((x) => x.id);
 	}
 	/** Sends the given drafts (default: all with words) as one batch: one note each, one poke for all. */
 	async submit(ids, named) {
-		const to = named ?? this.agentToSendTo();
+		const [to = null, ...others] = named ? [named] : this.agentsToSendTo();
 		const list = this.s.changes.filter((c) => (!ids || ids.includes(c.id)) && c.kind === "change" && c.status === "draft" && c.text.trim());
 		if (!list.length) return null;
 		const batch = `B-${++this.s.seq.batch}`;
@@ -8068,14 +8078,26 @@ var Production = class extends EventEmitter {
 		}
 		this.log(`${batch} sent: ${notes.length} change${notes.length > 1 ? "s" : ""}`);
 		this.passBefore(batch, notes.find((n) => n.cut === "working" && n.cutKey)?.cutKey);
-		await this.deliver(notes);
+		this.push();
+		let reached = await this.deliver(notes);
+		for (const other of others) {
+			if (reached) break;
+			for (const n of notes) Object.assign(n, {
+				to: other,
+				pokes: 0
+			});
+			reached = await this.deliver(notes);
+		}
+		if (!reached) for (const n of notes) n.to = to;
 		this.push();
 		return batch;
 	}
+	/** Tells the notes' agent about them; true when it was woken. */
 	async deliver(ns, answer) {
 		const n = ns[0];
-		if (!n) return;
-		const set = (d) => ns.forEach((x) => x.delivery = d);
+		if (!n) return false;
+		const set = (d) => (ns.forEach((x) => x.delivery = d), false);
+		let reached = false;
 		const a = n.to ? this.s.agents[n.to] : void 0;
 		if (!a) return set("waiting for an agent to be picked");
 		const caps = this.deps.reach.capabilities(a);
@@ -8103,10 +8125,12 @@ var Production = class extends EventEmitter {
 				};
 			}
 			ns.forEach((x) => x.pokes = (x.pokes || 0) + 1);
+			reached = r.ok;
 			set(r.ok ? "sent to the session" : `queued (${r.why}); the agent gets it when it next checks`);
 			if (shown && !r.ok) this.chatLine(a.id, "studio", `Not delivered yet: ${r.why}. ${a.name} gets it when it next checks.`);
 		} else set(`queued: ${caps.why || `${a.name} gets it when it next checks`}`);
 		this.log(`${n.batch ?? n.id} to ${a.name}: ${n.delivery}`);
+		return reached;
 	}
 	/** Notes sent to this agent earlier and never closed (a poke that didn't reach it, say): named too, so none is left open. */
 	stillOpen(agentId, ns) {
@@ -9883,12 +9907,6 @@ var Films = class {
 	}
 };
 // src/main/studio/acts.ts
-/**
-* What the person does to a film, as plain data: the Studio window sends these (index.ts), the phone's acts come back
-* as them through the film's copy on Hermes (mirror.ts), and the engine on a Hermes host does them for a film whose
-* home is there. `actOn` does every one that needs no window or local app: a file dialog, the folder in Explorer,
-* Codex and Claude Code, and the Room's docked chat stay with the window, and `actOn` answers NOT_HERE for those.
-*/
 /** An act only the window can do (a dialog, the folder, Codex or Claude Code). */
 var NOT_HERE = Symbol("not here");
 async function actOn(p, a, hooks = {}) {

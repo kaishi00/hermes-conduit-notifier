@@ -1,6 +1,6 @@
 ### Fixes
 
-- Send all from the iPhone, for a Studio film kept on this host, goes to an agent Studio can wake instead of waiting unsent.
+- Send all from the iPhone, for a Studio film kept on this host, goes to an agent Studio can wake instead of waiting unsent, and on to the next when one can't be reached.
 
 ### New and improved
 
