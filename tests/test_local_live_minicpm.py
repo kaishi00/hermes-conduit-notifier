@@ -1197,11 +1197,13 @@ def test_tool_call_signature_canonicalizes_json_key_order():
 
 
 def test_redact_error_snippet_strips_tokens():
-    raw = b'{"error": "bad token Bearer secret123 and sk-abcXYZ999 api_key=foo"}'
+    raw = (
+        b'{"error": "bad token Bearer secret123 and sk-abcXYZ999 api_key=foo", '
+        b'"details": {"api_key": "supersecret", "client_secret": "topsecret", "access_token": "tok999"}}'
+    )
     redacted = api.local_live_agent._redact_error_snippet(raw)
-    assert "secret123" not in redacted
-    assert "sk-abcXYZ999" not in redacted
-    assert "foo" not in redacted
+    for leaked in ("secret123", "sk-abcXYZ999", "foo", "supersecret", "topsecret", "tok999"):
+        assert leaked not in redacted
     assert "[redacted]" in redacted
 
 
@@ -1275,6 +1277,77 @@ def test_front_model_retries_once_on_transient_502(client, hermes):
             )
             assert "Recovered after retry." in transcript
             assert attempts["chat"] == 2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_front_model_502_retry_exhausted_falls_back_to_hermes(client, hermes):
+    attempts = {"chat": 0}
+
+    class Always502Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            _ = self.rfile.read(length)
+            if self.path == "/v1/chat/completions":
+                attempts["chat"] += 1
+                self.send_response(502)
+                self.end_headers()
+                self.wfile.write(b"upstream 502")
+                return
+            if self.path == "/v1/audio/speech":
+                wav = _ieee_float32_wav([0.05, -0.05] * 200, rate=24_000)
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav)))
+                self.end_headers()
+                self.wfile.write(wav)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Always502Handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        hermes.config = {
+            "voice": {
+                "speech_server": {"url": ""},
+                "local_live": {
+                    "front_model": {
+                        "base_url": f"http://127.0.0.1:{port}/v1",
+                        "model": "minicpm-o-5.5",
+                        "audio_input": True,
+                        "vision": False,
+                        "speech_url": f"http://127.0.0.1:{port}/v1",
+                        "speech_model": "minicpm-o-5.5-speech",
+                    }
+                },
+            }
+        }
+        with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+            assert json.loads(ws.receive_text())["type"] == "session.created"
+            ws.send_text(json.dumps({"type": "conduit.agent", "instructions": "Be brief.", "tools": []}))
+            assert json.loads(ws.receive_text()) == {"type": "conduit.agent.ready", "tools": 0}
+            ws.send_text(json.dumps({
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fallback please"}]},
+            }))
+            ws.send_text(json.dumps({"type": "response.create", "response": {}}))
+            frames = _recv_until(ws, lambda f: f.get("type") == "conduit.turn", limit=25)
+            turn_id = frames[-1]["turn_id"]
+            ws.send_text(json.dumps({"type": "conduit.turn.delta", "turn_id": turn_id, "text": "Hermes answered."}))
+            ws.send_text(json.dumps({"type": "conduit.turn.done", "turn_id": turn_id}))
+            done_frames = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=30)
+            transcript = "".join(
+                f["delta"] for f in (frames + done_frames) if f.get("type") == "response.output_audio_transcript.delta"
+            )
+            assert attempts["chat"] == 2
+            assert "Hermes answered." in transcript
     finally:
         httpd.shutdown()
         httpd.server_close()

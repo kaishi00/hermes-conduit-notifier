@@ -603,7 +603,7 @@ class _ThinkFilter:
 
 
 _SENSITIVE_ERROR_RE = re.compile(
-    r"(?i)\b(?:bearer\s+\S+|sk-[A-Za-z0-9_-]+|(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S+)"
+    r'(?i)(?:bearer\s+\S+|sk-[A-Za-z0-9_-]+|[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)["\']?\s*[:=]\s*["\']?[^\s"\',}]+)'
 )
 
 
@@ -718,30 +718,33 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
                 out.append(msg)
         return out if changed else None
 
+    def ask_with_502_retry(payload: Dict[str, Any]) -> Tuple[Optional[int], str]:
+        status, detail = ask(payload)
+        if status == 502 and not stop.is_set() and not stop.wait(0.3):
+            logger.info("Local Live's fast model returned HTTP 502; retrying once after 300ms")
+            status, detail = ask(payload)
+        return status, detail
+
     def run() -> None:
         try:
             current = dict(body)
-            status, detail = ask(current)
-            if status == 502 and not stop.is_set():
-                logger.info("Local Live's fast model returned HTTP 502; retrying once after 300ms")
-                if not stop.wait(0.3):
-                    status, detail = ask(current)
+            status, detail = ask_with_502_retry(current)
             if status == 400 and "reasoning_effort" in current:
                 logger.info("Local Live's fast model refused reasoning_effort (%s); retrying without it", detail or "400")
                 current = {k: v for k, v in current.items() if k != "reasoning_effort"}
-                status, detail = ask(current)
+                status, detail = ask_with_502_retry(current)
             if status == 400:
                 plain = _plain_messages(current["messages"])
                 if plain is not None:
                     logger.info("Local Live's fast model refused multimodal input (%s); retrying with text", detail or "400")
                     current = {**current, "messages": plain}
-                    status, detail = ask(current)
+                    status, detail = ask_with_502_retry(current)
             if status == 400 and tools:
                 # A server without tool support refuses the request: talk
                 # without them rather than not at all.
                 logger.info("Local Live's fast model refused tools (%s); answering without them", detail or "400")
                 current = {k: v for k, v in current.items() if k not in ("tools", "tool_choice")}
-                status, detail = ask(current)
+                status, detail = ask_with_502_retry(current)
             put(("status", status) if status is not None else ("end", None))
         except core.ProxyUnavailableError:
             put(("error", "CONDUIT_PUSH_PROXY could not be applied on this Hermes host"))
