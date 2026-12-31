@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.364.7 (2026-12-31)
+
+### Fixes
+
+- When Pulse sets its older messages in its chat aside, a summary that an earlier Hermes release wrote there stays, so
+  Pulse's chat keeps what you told it before.
+
 ## 0.364.6 (2026-12-31)
 
 ### Fixes
