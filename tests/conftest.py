@@ -234,7 +234,7 @@ def _earlier_way_of_working(request, monkeypatch):
 # stand-ins a test made; inside a Hermes install a test that registers the
 # plugin and never unloads it would leave them on the real modules, where a
 # later test's stand-in finds them already installed (notifier #321).
-_GUARDS = ("room_memory", "room_planner", "room_cutoff", "room_wakeups", "room_cleanup", "cron_bot_chat",
+_GUARDS = ("room_memory", "room_planner", "room_cutoff", "room_wakeups", "room_cleanup", "room_reach", "cron_bot_chat",
            "compaction_skip", "hidden_silence", "helper_holds", "helper_routes", "cron_recovery_scope", "goal_continuations", "review_notices", "forks", "memory_scan", "dictation_vocabulary",
            "hook_gap")
 
