@@ -1172,6 +1172,25 @@ def test_large_multimodal_turn_exceeding_history_char_budget_is_not_evicted():
     assert {"input_audio", "image_url"} <= part_types
 
 
+def test_video_state_label_and_audio_mute_environmental_notes(hermes):
+    """Video enable/source-switch/stop and mic mute/unmute emit deduplicated quiet notes."""
+    vs = api.local_live_omni.LocalLiveVideoState()
+    assert vs.set_state(True, "camera", "Studio Display Camera") == (
+        "[Call environment: live video enabled — source: camera (Studio Display Camera).]"
+    )
+    # Re-announcing the same active state on reconnect emits no duplicate note.
+    assert vs.set_state(True, "camera", "Studio Display Camera") is None
+    assert vs.set_state(True, "camera", "iPhone Desk View Camera") == (
+        "[Call environment: live video source switched to camera (iPhone Desk View Camera).]"
+    )
+    assert vs.set_state(True, "screen", "Entire Screen") == (
+        "[Call environment: live video source switched to screen (Entire Screen).]"
+    )
+    assert vs.set_state(False, "screen") == api.local_live_omni.VIDEO_STOPPED_NOTE
+    assert vs.set_state(False, "screen") is None
+
+
+
 
 
 

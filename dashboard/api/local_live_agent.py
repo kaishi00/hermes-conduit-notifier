@@ -445,6 +445,7 @@ class _LocalLiveAgent:
         self._append(user_entry)
         said_anything = False
         ran_a_tool = False
+        seen_calls: set = set()
         budget = local_live.LOCAL_LIVE_MAX_REPLY_CHARS
         try:
             for round_number in range(LOCAL_LIVE_AGENT_MAX_ROUNDS):
@@ -512,12 +513,29 @@ class _LocalLiveAgent:
                         self._drop_unanswered(user_entry)
                         raise _LocalLiveFrontUnavailable("The fast model gave no answer")
                     return
+                all_duplicate = True
                 for slot in calls:
                     if generation != self.generation:
                         return
-                    ran_a_tool = True
-                    output = await self.run_tool(call, slot["name"], slot["arguments"])
+                    sig = (slot["name"], " ".join((slot["arguments"] or "").split()))
+                    if sig in seen_calls:
+                        output = json.dumps({
+                            "status": "already_sent",
+                            "note": "Already sent to Hermes in this turn. Stop calling tools and wait for Hermes to finish.",
+                        })
+                    else:
+                        all_duplicate = False
+                        seen_calls.add(sig)
+                        ran_a_tool = True
+                        output = await self.run_tool(call, slot["name"], slot["arguments"])
                     self._append({"role": "tool", "tool_call_id": slot["id"], "content": output})
+                if all_duplicate and said_anything:
+                    return
+                # Normalize raw input_audio/image_url before the tool-result round:
+                # re-sending raw audio tokens on round 1+ causes omni models (MiniCPM-o)
+                # to re-trigger the same tool call in a loop instead of answering the result.
+                if isinstance(user_entry.get("content"), list):
+                    self.replace_user_message_text(user_entry, text, had_visual=video_frame is not None)
                 if generation != self.generation:
                     return
         finally:

@@ -311,6 +311,7 @@ class LocalLiveVideoState:
         self.clock = clock
         self.active = False
         self.source = ""
+        self.label = ""
         self.latest_b64: Optional[str] = None
         self.latest_mime = "image/jpeg"
         self.latest_at = 0.0
@@ -318,10 +319,13 @@ class LocalLiveVideoState:
         self.pinned_mime = "image/jpeg"
         self.pinned_source = "photo"
 
-    def set_state(self, active: Any, source: Any = "") -> Optional[str]:
+    def set_state(self, active: Any, source: Any = "", label: Any = "") -> Optional[str]:
         was_active = self.active
+        prev_source = self.source
+        prev_label = self.label
         self.active = bool(active is True)
         clean_source = str(source or "").strip().lower()
+        clean_label = " ".join(str(label or "").split())[:80]
         if clean_source in VIDEO_SOURCES:
             self.source = clean_source
         elif self.active and not self.source:
@@ -329,8 +333,16 @@ class LocalLiveVideoState:
         if not self.active:
             self.latest_b64 = None
             self.latest_at = 0.0
+            self.label = ""
             if was_active:
                 return VIDEO_STOPPED_NOTE
+            return None
+        self.label = clean_label
+        desc = f"{self.source} ({clean_label})" if clean_label and clean_label.lower() != self.source else self.source
+        if not was_active:
+            return f"[Call environment: live video enabled — source: {desc}.]"
+        if self.source != prev_source or clean_label != prev_label:
+            return f"[Call environment: live video source switched to {desc}.]"
         return None
 
     def add_frame(self, data_b64: Any, mime_type: Any = "image/jpeg", *, pinned: bool = False,
@@ -768,10 +780,13 @@ class LocalLiveDirectOmniRelay:
     async def _answer_utterance(self, gen: int, wav_bytes: Optional[bytes], text_override: str = "") -> None:
         response_id = f"resp_omni_{uuid.uuid4().hex[:16]}"
         item_id = f"item_omni_{uuid.uuid4().hex[:16]}"
-        agent = self.call.agent
         target = await local_live_agent._local_live_front_target(self.profile)
-        if agent is None or target is None:
+        if target is None:
             return
+        agent = self.call.agent
+        if agent is None:
+            agent = local_live_agent._LocalLiveAgent("", [])
+            self.call.agent = agent
         omni_cfg = await core._run_scoped(
             self.profile, front_model_omni_settings, speech_server._speech_server_executor
         )
@@ -974,6 +989,12 @@ class LocalLiveDirectOmniRelay:
                 if text is None:
                     continue
                 if await self.call.intercept(text):
+                    if self.in_speech and '"conduit.audio.state"' in text:
+                        with contextlib.suppress(ValueError, RecursionError):
+                            parsed_state = json.loads(text)
+                            if isinstance(parsed_state, dict) and parsed_state.get("type") == "conduit.audio.state" and parsed_state.get("muted") is True:
+                                await self.send_event({"type": "input_audio_buffer.speech_stopped"})
+                                await self._flush_speech()
                     continue
                 try:
                     frame = json.loads(text)

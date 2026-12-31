@@ -500,6 +500,7 @@ class _LocalLiveCall:
         self.own_model: Any = None
         self.video = local_live_omni.LocalLiveVideoState()
         self.utterance_audio = local_live_omni.UtteranceAudioBuffer()
+        self.mic_muted: Optional[bool] = None
 
     async def send(self, payload: Dict[str, Any]) -> bool:
         if self.closed:
@@ -553,12 +554,28 @@ class _LocalLiveCall:
         if not isinstance(kind, str) or not kind.startswith("conduit."):
             return False
         if kind == "conduit.video.state":
-            stop_note = self.video.set_state(frame.get("active"), frame.get("source"))
-            if stop_note:
+            state_note = self.video.set_state(frame.get("active"), frame.get("source"), frame.get("label"))
+            if state_note:
                 if self.agent is not None:
-                    self.agent.note(stop_note)
+                    self.agent.note(state_note)
                 if self.own_model is not None:
-                    await self.own_model.note(stop_note)
+                    await self.own_model.note(state_note)
+            return True
+        if kind == "conduit.audio.state":
+            muted = frame.get("muted")
+            if isinstance(muted, bool) and muted != self.mic_muted:
+                prev_muted = self.mic_muted
+                self.mic_muted = muted
+                if muted or prev_muted is True:
+                    mute_note = (
+                        "[Call environment: user muted their microphone.]"
+                        if muted
+                        else "[Call environment: user unmuted their microphone.]"
+                    )
+                    if self.agent is not None:
+                        self.agent.note(mute_note)
+                    if self.own_model is not None:
+                        await self.own_model.note(mute_note)
             return True
         if kind == "conduit.video.frame":
             self.video.add_frame(
