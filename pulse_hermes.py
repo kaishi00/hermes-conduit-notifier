@@ -450,6 +450,28 @@ def later_messages(home: Path, *, after: float, exclude: Iterable[str], max_char
     return _run(home, _LATER.replace("{shown}", _shown_chat(home)), (ids, max_chars, after, _workstreams(home), limit))
 
 
+def live_rows(home: Path, chat_id: str) -> list[sqlite3.Row]:
+    """The chat's rows that Hermes still sends the model, oldest first: id, role, content,
+    display kind and about how many bytes each takes (what Hermes sends in the
+    content's place, api_content, when that is longer)."""
+    conn = _connect(home)
+    try:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
+        sent = "LENGTH(CAST(COALESCE({}, '') AS BLOB))"
+        size = sent.format("m.content")
+        if "api_content" in columns:
+            size = f"MAX({size}, {sent.format('m.api_content')})"
+        if "tool_calls" in columns:
+            size += " + " + sent.format("m.tool_calls")
+        return conn.execute(
+            f"SELECT m.id, m.role, m.content, m.display_kind, {size} AS bytes FROM messages m "
+            "WHERE m.session_id = ? AND m.active = 1 ORDER BY m.id", (chat_id,)).fetchall()
+    except sqlite3.Error as error:
+        raise HermesUnreadable(str(error)) from error
+    finally:
+        conn.close()
+
+
 def chain_ids(home: Path, chat_id: str) -> set[str]:
     """``chat_id`` and the chats in its compression chain, up and down."""
     rows = _run(home, (

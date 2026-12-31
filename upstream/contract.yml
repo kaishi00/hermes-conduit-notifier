@@ -33,6 +33,8 @@ watch_paths:
   # carried_rows.py wraps commit_compaction, loaded by name (persistence/ above covers what the store does with it),
   # and compacting_shown.py _announce_compression_start.
   - agent/conversation_compression*.py
+  # pulse_transcript.py heads its note with SUMMARY_PREFIX (loaded with importlib).
+  - agent/context_compressor*.py
   # hidden_silence.py wraps the gateway's silence rule (silence_allowed) for hidden turns.
   - gateway/response_filters.py
   # new_chat.py reads a chat's stored id with _physical_target.
@@ -152,6 +154,11 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  Pulse's chat kept small: >-
+    pulse_transcript.py archives Pulse's older turns with the store's compaction (messages.compact with
+    HeldCoverage and lineage.tip, or SessionDB's archive_and_compact and get_compression_tip) and heads the note in
+    their place with agent.context_compressor.SUMMARY_PREFIX, flagged _compressed_summary so a session host with
+    the chat open reads it again. upstream/test_pulse_chat_stays_small.py holds it.
   a chat replaced by /new: >-
     dashboard/api/new_chat.py runs the on_session_reset hook (hermes_cli.lifecycle.invoke_hook, else
     hermes_cli.plugins.invoke_hook) with session_id, reason new_session, platform, old_session_id and

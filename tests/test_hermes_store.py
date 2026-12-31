@@ -156,6 +156,10 @@ class Store:
                 store.calls.append(("note", session_id, admission_id, content, display_kind, metadata))
                 return 7
 
+            def compact(self, session_id, compacted, *, coverage):
+                store.calls.append(("compact", session_id, [m.live for m in compacted], coverage.covered_ids))
+                return types.SimpleNamespace(active_count=3)
+
             def has_platform_message_id(self, session_id, platform_message_id):
                 return any(m.get("platform_message_id") == platform_message_id
                            for m in store.sessions_rows.get(session_id, {}).get("messages", ()))
@@ -174,6 +178,7 @@ class Store:
 
         self.sessions, self.messages = Sessions(), Messages()
         self.maintenance, self.state_meta = Maintenance(), StateMeta()
+        self.lineage = types.SimpleNamespace(tip=lambda session_id: f"{session_id}-tip")
 
     def close(self):
         self.closed = True
@@ -245,6 +250,7 @@ def interface(monkeypatch, tmp_path):
     sessions.SessionOrder = types.SimpleNamespace(LAST_ACTIVE="last_active", STARTED_AT="started_at")
     messages = types.ModuleType("persistence.conversation.messages")
     messages.NewMessage = NewMessage
+    messages.HeldCoverage = lambda *, covered_ids: types.SimpleNamespace(covered_ids=covered_ids)
     retention = types.ModuleType("session_retention")
     retention.after_sessions_removed = lambda store, home, ids, **kw: removed.append((home, ids, kw))
     media = types.ModuleType("gateway.session_ingress_media")
@@ -388,6 +394,14 @@ def test_a_note_and_an_archive_go_through_the_stores_own_verbs(store_module, int
     assert ("note", "chat", "key", "text", "internal_notification", {"a": 1}) in calls
     assert all(call in calls for call in (("auto_archive", "chat"), ("set_archived", "chat", False),
                                           ("set_hidden", "chat", False), ("end", "chat", "voice_call_ended")))
+
+
+def test_rows_are_archived_through_the_stores_own_compaction(store_module, interface, tmp_path):
+    note = [{"role": "user", "content": "note", "display_kind": "hidden"}]
+    with store_module.open_store(tmp_path) as db:
+        assert db.get_compression_tip("chat") == "chat-tip"
+        assert db.archive_and_compact("chat", note, covered_ids=[4, 5]) == 3
+    assert ("compact", "chat", note, (4, 5)) in interface.opened[-1].calls
 
 
 def test_can_answers_for_the_door_this_hermes_has(store_module, interface, monkeypatch):

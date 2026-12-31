@@ -110,6 +110,8 @@ ON_DUTY = "conduit_push_room_memory_guards"
 PULSE_DB = "conduit-pulse.db"
 PULSE_TAG = re.compile(r"\bp[0-9a-f]{8}-[0-9]+\b")
 PULSE_NAME = "Pulse"
+# How the note ends that stands in Pulse's chat for its turns set aside (pulse_transcript).
+PULSE_ASIDE = "Pulse set its earlier messages in this chat aside. Pulse keeps what it needs from them itself."
 # A whole text shorter than this (a delivery check's line) is easy to quote,
 # so only the ask itself matches it, by its digest.
 QUOTABLE = 500
@@ -375,13 +377,15 @@ def _home(manager: Any) -> Any:
 
 
 def without_pulse(home: Any, messages: Any) -> Any:
-    """``messages`` with Pulse's turns left out: each of its asks and what
-    followed it (the reply, its tool calls) up to the next user message. The
+    """``messages`` with Pulse's turns left out: each of its asks (and the note
+    in place of those set aside) and what followed it (the reply, its tool calls) up to the next user message. The
     list itself when nothing in it is Pulse's."""
     if not isinstance(messages, list) or not messages:
         return messages
     asks = [i for i, row in enumerate(messages) if isinstance(row, dict) and row.get("role") == "user"]
-    flags = pulse_asks(home, [messages[i].get("content") for i in asks])
+    texts = [messages[i].get("content") for i in asks]
+    flags = [flag or (isinstance(text, str) and text.endswith(PULSE_ASIDE))
+             for flag, text in zip(pulse_asks(home, texts), texts)]
     if not any(flags):
         return messages
     pulse = {i for i, flag in zip(asks, flags) if flag}
