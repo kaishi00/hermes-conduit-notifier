@@ -98,7 +98,8 @@ def test_the_newest_turn_stays_however_long(chat):
     assert transcript.set_aside(chat.home, SID) == 0  # nothing older left, the note included
 
 
-@pytest.mark.parametrize("head", [transcript.NOTE_HEAD, "[CONTEXT COMPACTION] Earlier turns:", "[CONTEXT SUMMARY]: Earlier turns:"])
+@pytest.mark.parametrize("head", [transcript.NOTE_HEAD, "[CONTEXT COMPACTION] Earlier turns:", "[CONTEXT SUMMARY]: Earlier turns:",
+                                  pulse.hermes._MERGED_PRIOR_HEADER])
 def test_what_the_user_quotes_and_hermes_own_summary_stay(chat, head):
     for n in range(8):
         pulse_turn(chat, n)
@@ -109,6 +110,12 @@ def test_what_the_user_quotes_and_hermes_own_summary_stay(chat, head):
                     display_kind="hidden")
     assert transcript.set_aside(chat.home, SID) == 12
     assert texts(chat)[-3:] == ["What is this? Pulse re", "A report.", head[:22]]
+
+
+def test_a_report_that_quotes_a_summarys_heading_still_goes(chat):
+    for n in range(8):
+        pulse_turn(chat, n, size=f"From a chat: [CONTEXT SUMMARY]: old. [CONTEXT COMPACTION] {BIG}")
+    assert transcript.set_aside(chat.home, SID) == 12
 
 
 def test_the_note_is_no_news_to_a_memory_provider(chat):
