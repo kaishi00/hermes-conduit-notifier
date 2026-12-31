@@ -1029,3 +1029,59 @@ def test_voice_only_multimodal_turn_retries_as_plain_text_on_http_400(client, he
         httpd.server_close()
 
 
+def test_wav_rate_bounds_cross_origin_header_isolation_and_pre_init_audio_cap(hermes):
+    # 1. Implausible WAV sample rates (e.g. rate=1 OOM attack) are rejected before allocation.
+    bad_wav = _ieee_float32_wav([0.1] * 64, rate=1)
+    with pytest.raises(ValueError, match="sample rate"):
+        api.local_live_omni.decode_speech_audio_to_pcm16_24k(bad_wav)
+    with pytest.raises(ValueError, match="sample rate"):
+        api.local_live_omni.resample_pcm16_mono(b"\x00\x01" * 32, 1, 24_000)
+
+    # 2. Custom front_model.headers and api_key never leak to a different speech_url host/scheme.
+    cross_settings = {
+        "base_url": "https://api.provider.example/v1",
+        "model": "fast-cloud",
+        "api_key": "sk-front-secret",
+        "headers": {"X-Provider-Key": "secret-header"},
+        "speech_url": "http://127.0.0.1:8011/v1",
+        "speech_model": "minicpm-o-5.5-speech",
+    }
+    _, _, _, leaked_key, leaked_headers = api.local_live_omni._speech_target(cross_settings)
+    assert leaked_key == ""
+    assert leaked_headers == {}
+
+    # Same host + scheme (dual-core local Flare :8010 + :8011) still inherits when speech_* aren't set.
+    same_settings = {
+        "base_url": "http://127.0.0.1:8010/v1",
+        "model": "minicpm-o-5.5",
+        "api_key": "local-flare-key",
+        "headers": {"X-Local": "ok"},
+        "speech_url": "http://127.0.0.1:8011/v1",
+        "speech_model": "minicpm-o-5.5-speech",
+    }
+    _, _, _, same_key, same_headers = api.local_live_omni._speech_target(same_settings)
+    assert same_key == "local-flare-key"
+    assert same_headers == {"X-Local": "ok"}
+
+    # 3. Pre-session.created MiniCPM audio buffer stays strictly bounded to <= 2 s of f32 samples.
+    async def check_pre_init_cap():
+        call = types.SimpleNamespace(
+            profile="default",
+            agent=None,
+            video=api.local_live_omni.LocalLiveVideoState(),
+        )
+        mcpm = api.local_live_minicpm.LocalLiveMiniCPM(
+            call, lambda _t: asyncio.sleep(0), lambda _r: asyncio.sleep(0), {}, omni_mode=False
+        )
+        try:
+            one_sec_24k = base64.b64encode(_sine_pcm16(24_000, 1.0)).decode("ascii")
+            for _ in range(6):
+                await mcpm.from_client(json.dumps({"type": "input_audio_buffer.append", "audio": one_sec_24k}))
+            assert len(mcpm.f32_buf) <= api.local_live_minicpm.TDM_UNIT_F32_BYTES * 2
+        finally:
+            mcpm.close()
+
+    asyncio.run(check_pre_init_cap())
+
+
+

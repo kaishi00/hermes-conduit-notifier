@@ -1630,11 +1630,10 @@ mid-call without reconnecting), and bridges `response.tool_call.done` to
 Conduit's voice tools.
 
 Only `Live > Local` agent calls run on a `map.realtime` speech server: calls
-that bring no `conduit.agent` setup (Classic's hands-free option and the Watch
-on `/local-live/socket`) are closed after the readiness window with `"Start the
-call from Live > Local in Conduit."`, and Classic's `/speech-server/socket`
-listen/speak connections pass OpenAI-Realtime frames directly without
-`map.realtime` translation.
+that bring no `conduit.agent` setup (Classic's hands-free option and the Watch)
+are closed after the readiness window with `"Start the call from Live > Local
+in Conduit."`, and Classic's `/speech-server/socket` listen/speak connections
+pass OpenAI-Realtime frames directly without `map.realtime` translation.
 
 ### Local Live on a read-back speech server (plugin 0.50+)
 

@@ -53,6 +53,9 @@ DIRECT_VAD_NOISE_MULT = 2.6
 DIRECT_SPEECH_TIMEOUT_S = 30.0
 DIRECT_TRANSCRIBE_TIMEOUT_S = 12.0
 DIRECT_AUDIO_DELTA_BYTES = 9600  # 200 ms at 24 kHz PCM16
+MIN_SPEECH_SAMPLE_RATE = 8_000
+MAX_SPEECH_SAMPLE_RATE = 192_000
+MAX_SPEECH_OUTPUT_SAMPLES = OMNI_OUTPUT_RATE * 180  # 3 min cap at 24 kHz
 
 VIDEO_STOPPED_NOTE = (
     "[Background only. The user turned off their live video: don't describe anything from earlier frames "
@@ -105,10 +108,18 @@ def pcm16_24k_to_16k(pcm24: bytes) -> bytes:
 def resample_pcm16_mono(pcm16: bytes, src_rate: int, dst_rate: int) -> bytes:
     """Linearly resamples mono little-endian PCM16 from ``src_rate`` to ``dst_rate``."""
     usable = len(pcm16) - (len(pcm16) % 2)
-    if usable <= 0 or src_rate <= 0 or dst_rate <= 0:
+    if usable <= 0:
         return b""
+    if (
+        src_rate < MIN_SPEECH_SAMPLE_RATE
+        or src_rate > MAX_SPEECH_SAMPLE_RATE
+        or dst_rate < MIN_SPEECH_SAMPLE_RATE
+        or dst_rate > MAX_SPEECH_SAMPLE_RATE
+    ):
+        raise ValueError(f"Unsupported audio sample rate ({src_rate} -> {dst_rate})")
     if src_rate == dst_rate:
-        return pcm16[:usable]
+        max_bytes = MAX_SPEECH_OUTPUT_SAMPLES * 2
+        return pcm16[:min(usable, max_bytes)]
     if src_rate == 24_000 and dst_rate == 16_000:
         return pcm16_24k_to_16k(pcm16[:usable])
     src = array.array("h")
@@ -116,7 +127,7 @@ def resample_pcm16_mono(pcm16: bytes, src_rate: int, dst_rate: int) -> bytes:
     if struct.pack("<h", 1) != array.array("h", [1]).tobytes():
         src.byteswap()
     count = len(src)
-    out_count = max(1, int(round(count * (dst_rate / float(src_rate)))))
+    out_count = min(MAX_SPEECH_OUTPUT_SAMPLES, max(1, int(round(count * (dst_rate / float(src_rate))))))
     ratio = src_rate / float(dst_rate)
     dst = array.array("h", [0]) * out_count
     for i in range(out_count):
@@ -200,6 +211,8 @@ def decode_speech_audio_to_pcm16_24k(raw: bytes, default_rate: int = OMNI_OUTPUT
             offset = body_start + chunk_len + (chunk_len % 2)
         if not data_bytes:
             return b""
+        if rate < MIN_SPEECH_SAMPLE_RATE or rate > MAX_SPEECH_SAMPLE_RATE:
+            raise ValueError(f"Unsupported WAV sample rate: {rate}")
         channels = max(1, channels)
         if fmt_tag == 3 and bits == 32:
             # IEEE float32 WAV (e.g. Flare AUDIO_PCM_F32).
@@ -543,16 +556,28 @@ def _speech_target(settings: Optional[Dict[str, Any]] = None) -> Tuple[str, str,
     key = speech_server._speech_server_key(
         speech_settings, config_key="voice.local_live.front_model.speech_api_key_file"
     )
-    if not key:
-        front_url = str(settings.get("base_url") or "").strip()
-        if front_url:
-            front_host = urllib.parse.urlsplit(front_url if "://" in front_url else f"http://{front_url}").hostname
-            speech_host = urllib.parse.urlsplit(speech_url).hostname
-            if front_host and front_host == speech_host:
-                key = speech_server._speech_server_key(
-                    settings, config_key="voice.local_live.front_model.api_key_file"
-                )
-    headers = local_live_agent.local_live_front_model_headers(settings)
+    same_host = False
+    front_url = str(settings.get("base_url") or "").strip()
+    if front_url:
+        front_parts = urllib.parse.urlsplit(front_url if "://" in front_url else f"http://{front_url}")
+        speech_parts = urllib.parse.urlsplit(speech_url)
+        front_host = (front_parts.hostname or "").lower()
+        speech_host = (speech_parts.hostname or "").lower()
+        same_host = bool(
+            front_host
+            and front_host == speech_host
+            and front_parts.scheme.lower() == speech_parts.scheme.lower()
+        )
+    if not key and same_host:
+        key = speech_server._speech_server_key(
+            settings, config_key="voice.local_live.front_model.api_key_file"
+        )
+    if isinstance(settings.get("speech_headers"), dict):
+        headers = local_live_agent.local_live_front_model_headers({"headers": settings.get("speech_headers")})
+    elif same_host:
+        headers = local_live_agent.local_live_front_model_headers(settings)
+    else:
+        headers = {}
     return speech_url, omni["speech_model"], omni["speech_voice"], key, headers
 
 
@@ -661,19 +686,11 @@ class LocalLiveDirectOmniRelay:
                 self.idle.from_server(json.dumps(payload))
             await self.call.send(payload)
 
-    async def _close_response(self, response_id: str, status: str,
-                              full_parts: Optional[List[str]] = None) -> None:
+    async def _cancel_open_response(self, response_id: str) -> None:
         if response_id not in self.open_responses or self.closed:
             return
         self.open_responses.discard(response_id)
-        if status == "completed" and full_parts:
-            await self.send_event({
-                "type": "response.output_audio_transcript.done",
-                "response_id": response_id,
-                "item_id": f"item_{response_id}",
-                "transcript": " ".join(full_parts),
-            })
-        await self.send_event({"type": "response.done", "response": {"id": response_id, "status": status}})
+        await self.send_event({"type": "response.done", "response": {"id": response_id, "status": "cancelled"}})
 
     async def _cancel_reply_async(self) -> None:
         self.reply_gen += 1
@@ -684,7 +701,7 @@ class LocalLiveDirectOmniRelay:
         if hermes is not None:
             await self.call.cancel_turn(hermes)
         for rid in list(self.open_responses):
-            await self._close_response(rid, "cancelled")
+            await self._cancel_open_response(rid)
 
     async def _speak_sentences(self, gen: int, response_id: str, item_id: str, sentences: List[str],
                                full_parts: List[str]) -> bool:
@@ -726,23 +743,27 @@ class LocalLiveDirectOmniRelay:
                     said.append(delta)
         if self.closed:
             return
+        gen = self.reply_gen
         response_id = f"resp_omni_{uuid.uuid4().hex[:16]}"
         item_id = f"item_omni_{uuid.uuid4().hex[:16]}"
         await self.send_event({"type": "response.created", "response": {"id": response_id, "status": "in_progress"}})
+        self.open_responses.add(response_id)
         greeting = " ".join("".join(said).split())[:local_live.LOCAL_LIVE_MAX_REPLY_CHARS]
+        full_parts: List[str] = []
         if greeting:
-            gen = self.reply_gen
-            full_parts: List[str] = []
             with contextlib.suppress(Exception):
                 await self._speak_sentences(gen, response_id, item_id, [greeting], full_parts)
-            if full_parts:
+        if response_id in self.open_responses and not self.closed:
+            self.open_responses.discard(response_id)
+            final_status = "cancelled" if gen != self.reply_gen else "completed"
+            if final_status == "completed" and full_parts:
                 await self.send_event({
                     "type": "response.output_audio_transcript.done",
                     "response_id": response_id,
                     "item_id": item_id,
                     "transcript": " ".join(full_parts),
                 })
-        await self.send_event({"type": "response.done", "response": {"id": response_id, "status": "completed"}})
+            await self.send_event({"type": "response.done", "response": {"id": response_id, "status": final_status}})
 
     async def _answer_utterance(self, gen: int, wav_bytes: Optional[bytes], text_override: str = "") -> None:
         response_id = f"resp_omni_{uuid.uuid4().hex[:16]}"

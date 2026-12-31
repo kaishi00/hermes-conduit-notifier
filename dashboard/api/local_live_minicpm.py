@@ -313,6 +313,10 @@ class LocalLiveMiniCPM:
                     await self._send_client({"type": "output_audio_buffer.cleared"})
                 pcm16 = local_live_omni.pcm16_24k_to_16k(pcm24)
                 self.f32_buf.extend(local_live_omni.pcm16_to_f32(pcm16))
+                if not self.created:
+                    max_pre_init = TDM_UNIT_F32_BYTES * 2
+                    if len(self.f32_buf) > max_pre_init:
+                        del self.f32_buf[:len(self.f32_buf) - max_pre_init]
                 while self.created and len(self.f32_buf) >= TDM_UNIT_F32_BYTES:
                     chunk = bytes(self.f32_buf[:TDM_UNIT_F32_BYTES])
                     del self.f32_buf[:TDM_UNIT_F32_BYTES]
