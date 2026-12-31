@@ -15,6 +15,18 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.366.4 (2026-12-31)
+
+### Security
+
+- An error from Local Live's fast model no longer leaves part of a key or
+  token in Hermes' log when the value holds a comma, a brace or a quote.
+
+### Fixes
+
+- A guest's message that quotes a workstream note no longer disappears from the
+  chat when Hermes joins it to a real note while shortening the chat.
+
 ## 0.366.3 (2026-12-31)
 
 ### Fixes
