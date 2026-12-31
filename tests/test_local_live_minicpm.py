@@ -671,13 +671,13 @@ def test_direct_omni_dual_http_mode_without_websocket_speech_server(client, herm
         voice_b64 = base64.b64encode(_sine_pcm16(24_000, 0.35, amp=7000)).decode("ascii")
         quiet_b64 = base64.b64encode(_silence_pcm16(24_000, 0.10)).decode("ascii")
         ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": voice_b64}))
+        _recv_until(ws, lambda f: f.get("type") == "input_audio_buffer.speech_started", limit=15)
         import time as _time
         _time.sleep(0.16)
         ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": quiet_b64}))
 
         # Round 0 calls start_job; answer it, then receive synthesized IEEE Float32 WAV -> PCM16 audio + transcript!
         frames_t1 = _recv_until(ws, lambda f: f.get("type") == "conduit.tool.call", limit=30)
-        assert any(f.get("type") == "input_audio_buffer.speech_started" for f in frames_t1)
         tool_call = frames_t1[-1]
         assert tool_call["name"] == "start_job"
         ws.send_text(json.dumps({
@@ -694,8 +694,8 @@ def test_direct_omni_dual_http_mode_without_websocket_speech_server(client, herm
 
         # Speak Turn 2 to prove Turn 1's user history was normalized to plain text (<= 1 input_audio total!).
         ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": voice_b64}))
-        _time.sleep(0.16)
-        ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": quiet_b64}))
+        _recv_until(ws, lambda f: f.get("type") == "input_audio_buffer.speech_started", limit=15)
+        ws.send_text(json.dumps({"type": "input_audio_buffer.commit"}))
         done_t2 = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=40)
         transcript_t2 = next(f for f in done_t2 if f.get("type") == "response.output_audio_transcript.done")
         assert transcript_t2["transcript"] == "Second turn answered cleanly."
@@ -1008,11 +1008,9 @@ def test_voice_only_multimodal_turn_retries_as_plain_text_on_http_400(client, he
             ws.send_text(json.dumps({"type": "conduit.agent", "instructions": "You are quick.", "tools": []}))
             assert json.loads(ws.receive_text()) == {"type": "conduit.agent.ready", "tools": 0}
             voice_b64 = base64.b64encode(_sine_pcm16(24_000, 0.35, amp=7000)).decode("ascii")
-            quiet_b64 = base64.b64encode(_silence_pcm16(24_000, 0.10)).decode("ascii")
             ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": voice_b64}))
-            import time as _time
-            _time.sleep(0.16)
-            ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": quiet_b64}))
+            _recv_until(ws, lambda f: f.get("type") == "input_audio_buffer.speech_started", limit=15)
+            ws.send_text(json.dumps({"type": "input_audio_buffer.commit"}))
             frames = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=30)
             transcript = "".join(
                 f["delta"] for f in frames if f.get("type") == "response.output_audio_transcript.delta"
@@ -1082,6 +1080,78 @@ def test_wav_rate_bounds_cross_origin_header_isolation_and_pre_init_audio_cap(he
             mcpm.close()
 
     asyncio.run(check_pre_init_cap())
+
+
+def test_direct_omni_ready_greeting_reports_cancelled_on_response_cancel(client, hermes):
+    tts_started = threading.Event()
+    tts_release = threading.Event()
+
+    class SlowGreetingHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            _ = self.rfile.read(length)
+            if self.path == "/v1/audio/speech":
+                tts_started.set()
+                tts_release.wait(timeout=3.0)
+                wav_bytes = _ieee_float32_wav([0.1, -0.1] * 400, rate=24_000)
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    httpd = _ThreadedHTTPServer(("127.0.0.1", 0), SlowGreetingHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}/v1"
+    try:
+        hermes.config = {
+            "voice": {
+                "speech_server": {"url": ""},
+                "local_live": {
+                    "front_model": {
+                        "base_url": base_url,
+                        "model": "minicpm-o-5.5",
+                        "audio_input": True,
+                        "vision": False,
+                        "speech_url": base_url,
+                    }
+                },
+            }
+        }
+        with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+            assert json.loads(ws.receive_text())["type"] == "session.created"
+            marker = f"{api.local_live_agent.LOCAL_LIVE_READY_PREFIX}greet1"
+            ws.send_text(json.dumps({
+                "type": "response.create",
+                "response": {
+                    "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": marker}]}]
+                },
+            }))
+            turn_frames = _recv_until(ws, lambda f: f.get("type") == "conduit.turn", limit=10)
+            turn_id = turn_frames[-1]["turn_id"]
+            ws.send_text(json.dumps({"type": "conduit.turn.delta", "turn_id": turn_id, "text": "Hello from Hermes!"}))
+            ws.send_text(json.dumps({"type": "conduit.turn.done", "turn_id": turn_id}))
+            created_frames = _recv_until(ws, lambda f: f.get("type") == "response.created", limit=10)
+            resp_id = created_frames[-1]["response"]["id"]
+            assert tts_started.wait(timeout=3.0)
+
+            ws.send_text(json.dumps({"type": "response.cancel"}))
+            tts_release.set()
+            done_frames = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=15)
+            assert done_frames[-1]["response"] == {"id": resp_id, "status": "cancelled"}
+            assert not any(f.get("type") == "response.output_audio_transcript.done" for f in done_frames)
+    finally:
+        tts_release.set()
+        httpd.shutdown()
+        httpd.server_close()
+
 
 
 
