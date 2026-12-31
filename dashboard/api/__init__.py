@@ -52,6 +52,7 @@ MODULES = (
     "watch_audio",
     "watch_local_live",
     "link_status",
+    "teams_transcript",
     "desktop_views",
     "session_route",
     "bot_toolsets",

@@ -127,6 +127,63 @@
     });
   }
 
+  // Existing provider transcript export, not a recorder or a chat message.
+  function TeamsTranscriptExport() {
+    var React=SDK.React;
+    var config=useState(null), choices=config[0], setChoices=config[1];
+    var review=useState(null), picked=review[0], setPicked=review[1];
+    var data=useState(null), file=data[0], setFile=data[1];
+    var work=useState(false), busy=work[0], setBusy=work[1];
+    var problem=useState(""), error=problem[0], setError=problem[1];
+    var openState=useState(false), open=openState[0], setOpen=openState[1];
+    var seq=React.useRef(0), lock=React.useRef(false);
+    var path="/api/plugins/conduit_push/teams-transcript";
+    useEffect(function(){
+      var live=true;
+      SDK.fetchJSON(path).then(function(r){if(live)setChoices(r&&r.enabled?r.choices:null);})
+        .catch(function(){if(live)setChoices(null);});
+      return function(){live=false;seq.current++;};
+    },[]);
+    if(!choices||!choices.length)return null;
+    function clear(){seq.current++;lock.current=false;setBusy(false);setPicked(null);setFile(null);setError("");}
+    function get(){
+      if(lock.current||!picked)return;
+      var n=++seq.current;lock.current=true;setBusy(true);setError("");
+      SDK.fetchJSON(path+"/export",{method:"POST",headers:{"Content-Type":"application/json","X-Conduit-Transcript-Intent":"export"},body:JSON.stringify({alias:picked.alias,review:picked.review,consent:true})})
+        .then(function(r){if(seq.current===n){if(!r||r.alias!==picked.alias||typeof r.webvtt!=="string"||!/^[\w-]+\.vtt$/.test(r.filename)||!r.sha256||!r.source_receipt)throw Error("Unexpected transcript receipt");setFile(r);}})
+        .catch(function(){if(seq.current===n)setError("The authorized transcript was not retrieved. Check the organization’s permissions, meeting and transcript availability. Nothing was saved.");})
+        .finally(function(){if(seq.current===n){lock.current=false;setBusy(false);}});
+    }
+    function download(receipt){
+      if(!file)return;
+      var blob=receipt?new Blob([JSON.stringify(file.source_receipt,null,2)],{type:"application/json"}):new Blob([file.webvtt],{type:"text/vtt;charset=utf-8"});
+      var url=URL.createObjectURL(blob);
+      var anchor=document.createElement("a");anchor.href=url;anchor.download=receipt?file.filename.replace(/\.vtt$/,".source.json"):file.filename;
+      document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(function(){URL.revokeObjectURL(url);},0);
+    }
+    function button(label,action,disabled){return h("button",{type:"button",className:"underline mr-3",disabled:!!disabled,onClick:action},label);}
+    if(!open)return button("Export a Teams transcript",function(){
+      // Renew the short-lived owner review. This does not contact Microsoft.
+      var n=++seq.current;
+      setBusy(true);setOpen(true);
+      SDK.fetchJSON(path).then(function(r){if(seq.current===n)setChoices(r&&r.enabled?r.choices:null);})
+        .catch(function(){if(seq.current===n){setChoices(null);setOpen(false);}})
+        .finally(function(){if(seq.current===n)setBusy(false);});
+    });
+    return h("section",{"aria-label":"Export a Teams transcript",className:"grid gap-2 border border-border p-3"},
+      h("strong",null,"Export a Teams transcript"),
+      h("p",null,"Only existing transcripts approved by your host administrator. No voice capture, automatic retrieval, Bot Chat or upload to a model."),
+      !picked?h("div",null,choices.map(function(c){return h("div",{key:c.alias},button(c.alias,function(){clear();setPicked(c);},busy));})):null,
+      picked&&!file?h("div",null,h("p",null,"Export the recorded transcript for "+picked.alias+" only after confirming the organizer and participants have authorized this use. Microsoft’s access rules still apply."),button("Retrieve this approved transcript",get,busy),button(busy?"Discard pending result":"Cancel",clear),error?h("p",{role:"alert"},error):null):null,
+      file?h("div",null,h("p",{role:"status"},"Microsoft Graph · "+file.alias+" · "+file.bytes+" bytes. The original WebVTT is preserved. This transcript may contain confidential information."),h("small",null,"SHA-256: "+file.sha256),
+        h("small",null,"Host meeting reference: "+file.source_receipt.meeting_ref),
+        h("small",null,"Host transcript reference: "+file.source_receipt.transcript_ref),
+        h("p",null,"Optional source receipt: compare the above refs directly with the trusted host before importing. The receipt is host-claimed, not provider-signed or proof of current permission."),
+        h("p",null,"Save the file, then use Desktop Artifacts → Review meeting transcript to review it locally if available. Some provider cues may not be supported by the review parser."),
+        button("Save original WebVTT",function(){download(false);}),button("Save source receipt JSON",function(){download(true);}),button("Done / discard transcript",clear)):null,
+      button("Close transcript controls",function(){clear();setOpen(false);}));
+  }
+
   function ConduitCard() {
     var pair = useState(null);
     var status = pair[0];
@@ -164,7 +221,8 @@
         { className: "grid gap-3" },
         h(Row, { key: "app", label: "App", row: appRow(status.app) })
       ].concat(clientRows(status.clients), [
-        h(Row, { key: "push", label: "Push notifications", row: pushRow(status.push) })
+        h(Row, { key: "push", label: "Push notifications", row: pushRow(status.push) }),
+        h(TeamsTranscriptExport, {key:"teams-transcript"})
       ]))
     );
   }

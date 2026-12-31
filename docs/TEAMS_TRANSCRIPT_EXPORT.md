@@ -1,0 +1,27 @@
+# Export one existing Teams transcript
+
+This optional, disabled-by-default integration offers a provider-generated WebVTT for an exact, administrator-approved scheduled private Teams meeting. It is separate from inviting a bot. Joining gives no transcript permission.
+
+The organization must already allow Graph access to Teams transcripts, and the actual organizer/participants must authorize this use. Use a dedicated Teams app declaring the meeting-specific application permission **OnlineMeetingTranscript.Read.Chat** in its manifest and already installed with explicit resource-owner/administrator consent for that scheduled private meeting. See Microsoft’s [meeting-specific transcript access](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/meeting-transcripts/overview-transcripts) and [RSC installation scope](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent). This permission does not cover channel meetings. Follow Microsoft's [meeting transcript permission and setup rules](https://learn.microsoft.com/graph/api/calltranscript-get?view=graph-rest-1.0), including the required administrator-created application access policy granted to the exact named organizer for application-permission access. The integration never grants permission, installs a meeting app, creates subscriptions or obtains user consent. Do not give it tenant-wide directory/chat/calendar/recording/media permissions. Graph remains authoritative; if it denies access or speaker attribution, this feature stops instead of retrying through a less restricted format or another account.
+
+On the trusted owner host, an administrator can set the following environment values out of band:
+
+- CONDUIT_TEAMS_TRANSCRIPT_ENABLED=1
+- CONDUIT_TEAMS_TRANSCRIPT_TENANT_ID
+- CONDUIT_TEAMS_TRANSCRIPT_CLIENT_ID (dedicated registration, not the calling-bot client)
+- CONDUIT_TEAMS_TRANSCRIPT_CLIENT_SECRET
+- CONDUIT_TEAMS_TRANSCRIPT_ALLOWED: a JSON array of at most 20 entries, each with a unique, non-sensitive alias (ASCII letters, numerals, underscore or hyphen, up to 64 characters), the organizer's Entra ID, the Graph onlineMeeting ID, and the Graph callTranscript ID. Example with synthetic placeholders:
+
+```json
+[{"alias":"approved-demo","organizer":"11111111-1111-4111-8111-111111111111","meeting":"opaqueGraphMeetingId","transcript":"opaqueGraphTranscriptId"}]
+```
+
+These are Graph resource IDs supplied by the authorized operator, not the public numeric meeting ID. Obtain them using an organization's already authorized administrative workflow. Do not scrape other users' meetings or search their transcripts. No lists are requested from Graph. Alias names are public to the host owner in this panel, so keep them non-sensitive. Keep credentials and IDs out of application logs, chats, and source control. Configuration review tokens expire after five minutes, on a process restart or when any matching credentials/resource IDs change. Close and reopen the controls to renew a review.
+
+On the owner's default dashboard, choose Sessions → Conduit → Export a Teams transcript, select an approved alias, and explicitly confirm the permitted retrieval. The panel verifies the exact selected metadata endpoint then asks Graph for only that transcript's content. Graph permission, tenant speaker rules and unavailable artifacts all fail closed. Save the original UTF-8 WebVTT if wanted; a SHA-256-based filename records the source/provider alias and content fingerprint. The browser receives the bytes only after confirmation. Closing, canceling or discarding clears the UI and does not write files. An already confirmed provider read may still finish; its result is discarded locally. Saving is fully manual; no API write or automatic chat/notes/persistence occurs. The downloaded file is private meeting data and should be handled accordingly.
+
+Optionally save the separate source receipt JSON after verifying the visible host meeting and transcript references. The host issues independent random opaque references, scoped to this configured registration/meeting/transcript and process, not derived from public meeting IDs. The receipt includes a format/version, provider label, references, SHA-256 and byte count only; no credentials, raw meeting/transcript IDs, names or transcript content. References may rotate at host restart, configuration change or bounded cache eviction. Match against the current trusted host display separately; it is a host claim, not a Microsoft signature or verification of current access. The optional local reviewer can compare the two references and original bytes without contacting Microsoft.
+
+If a local Conduit Desktop WebVTT review is available (initial implementation proposed separately), import the saved file there. That local review parser can reject some legitimate vendor-specific cue markup, timestamps or mixed speakers; this export does not strip markup, rewrite names or invent attribution. The 1 MB export limit matches the local import bound. Conduit does not attach transcript data to meetings by proximity or guess the identity of a participant. The exact resource IDs are configured server-side; the file is not cryptographically signed by Microsoft and its filename is a content fingerprint, not proof of identity.
+
+Provider interoperability, native app support and credentials have not been tested against a live Teams tenant.

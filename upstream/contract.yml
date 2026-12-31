@@ -1954,6 +1954,8 @@ routes:
   - GET /studio/next
   - POST /studio/note
   - POST /studio/result
+  - GET /teams-transcript
+  - POST /teams-transcript/export
   - DELETE /terminals
   - GET /terminals
   - POST /terminals
