@@ -750,10 +750,7 @@ def act(pulse_store: store.PulseStore, card_id: Any, *, now: float,
     own chat. ``new_chat``: Do it opened a new chat in place of the card's
     own, found by its subject (issue 3827)."""
     card = learning.action_card(pulse_store, card_id)
-    if pulse_store.done_marks([card["id"]]):
-        return False
-    pulse_store.act_on_card(card["id"], now=now, check_at=now + ACT_FIRST_S, chat=chat, new_chat=new_chat)
-    return True
+    return pulse_store.act_on_card(card["id"], now=now, check_at=now + ACT_FIRST_S, chat=chat, new_chat=new_chat)
 
 
 def act_material(home: Path, card: dict, acted_at: float, *, zone: tzinfo,

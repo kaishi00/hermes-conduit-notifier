@@ -556,8 +556,9 @@ def add_noticed_cards(pulse_store: store.PulseStore, *, turn: Any, lines: list[t
         row_links.append(link)
     ids = pulse_store.add_cards(rows, attempt=attempt, marks=marks, keep=keep,
                                 links=row_links if links else (), updates=updates, closes=closes, now=now)
-    if ids and replaced:
-        fold_cards(pulse_store, replaced, now)
+    if ids:
+        for card in replaced:
+            pulse_store.mark_done(card["id"], None, closed_by="", now=now, by=FOLDED, replacing=card)
     # Counted once: a tick that finds the attempt already landed (another
     # process's) adds nothing and counts nothing; one whose picks all
     # dropped had nothing to add and still counts them.

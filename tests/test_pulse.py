@@ -4719,7 +4719,8 @@ def test_do_it_checks_run_with_follow_ups_off(remembering, monkeypatch):
     monkeypatch.setattr(pulse.followup, "check_acts", acts)
     pulse._memory_run(store_.path.parent, SID, now, threading.Event())
     assert ran == []  # nothing booked
-    store_.act_on_card(1, now=now - 700, check_at=now - 100)
+    card_id = store_.add_card({"kind": "noticed", "level": "screen", "created_at": now - 800})
+    assert store_.act_on_card(card_id, now=now - 700, check_at=now - 100)
     reserve_cap = store_.get("reserve_daily_tokens")
     pulse._memory_run(store_.path.parent, SID, now, threading.Event())
     assert ran == [("acts", reserve_cap)]

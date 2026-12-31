@@ -348,7 +348,7 @@ async def terminal_socket(ws: WebSocket) -> None:
                         # drops the key. Returning here would cancel send().
                         pass
                 elif frame.get("type") == "resize":
-                    terminal.resize(frame.get("cols"), frame.get("rows"))
+                    terminal.resize(frame.get("cols"), frame.get("rows"), viewer=key)
 
         tasks = [asyncio.ensure_future(send()), asyncio.ensure_future(receive())]
         try:

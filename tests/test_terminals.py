@@ -225,6 +225,51 @@ def test_routes_open_list_rename_and_close(client, tmp_path):
     assert client.delete(f"{BASE}/terminals", params={"id": terminal["id"]}).status_code == 404
 
 
+def test_the_remaining_socket_gets_its_grid_back(client, host, tmp_path):
+    row = client.post(f"{BASE}/terminals", json={"root": str(tmp_path)}).json()["terminal"]
+    term = host.get("", row["id"])
+    url = f"{BASE}/terminals/socket?id={term.id}"
+
+    def size(ws, cols, rows):
+        ws.send_json({"type": "resize", "cols": cols, "rows": rows, "viewer": -1})
+        until(lambda: os.get_terminal_size(term.fd) == (cols, rows))
+
+    with client.websocket_connect(url) as phone:
+        assert phone.receive_json()["type"] == "hello"
+        size(phone, 48, 20)
+        with client.websocket_connect(url) as desktop:
+            assert desktop.receive_json()["type"] == "hello"
+            size(desktop, 120, 40)
+        until(lambda: term.row()["cols"] == 48)
+        assert os.get_terminal_size(term.fd) == (48, 20)
+        size(phone, 62, 26)
+    until(lambda: not term.watched)
+    assert os.get_terminal_size(term.fd) == (62, 26)
+
+
+def test_only_the_last_sizing_viewer_hands_off_to_a_known_grid(host, tmp_path, monkeypatch):
+    t = host.create("", str(tmp_path))
+    a, b, c, unknown = [t.watch(lambda *_: None)[0] for _ in range(4)]
+    t.resize(48, 20, viewer=a)
+    t.resize(120, 40, viewer=b)
+    t.resize(62, 26, viewer=a)
+    t.resize(120, 40, viewer=c)
+    t.resize("bad", None, viewer=unknown)
+    t.unwatch(b)
+    assert os.get_terminal_size(t.fd) == (120, 40)
+    t.unwatch(c)
+    t.unwatch(c)
+    t.resize(90, 30, viewer=c)
+    assert os.get_terminal_size(t.fd) == (62, 26)
+    with monkeypatch.context() as m:
+        m.setattr(t, "_resize_fd", lambda *_: False)
+        t.resize(80, 24, viewer=unknown)
+    t.unwatch(unknown)
+    assert (t.cols, t.rows) == (62, 26)
+    t.unwatch(a)
+    assert not t.watched and not t._grids
+
+
 def test_the_socket_replays_streams_takes_input_and_says_when_it_ends(client, tmp_path):
     terminal = client.post(f"{BASE}/terminals", json={"root": str(tmp_path)}).json()["terminal"]
     with client.websocket_connect(f"{BASE}/terminals/socket?id={terminal['id']}&since=0") as ws:
@@ -272,6 +317,7 @@ def test_reconnecting_viewer_gets_last_bytes_before_exit(client, host, monkeypat
     term.created, term._clock, term.cols, term.rows = 0, time.time, 80, 24
     term._buffer, term._end = bytearray(prefix + missed), len(prefix + missed)
     term._lock, term._io, term._viewers, term._next_viewer = threading.Lock(), threading.Lock(), {}, 0
+    term._grids, term._sized_by = {}, None
     term.fd, term.exit_code, term._wait = -1, None, lambda: 3
     chunks = iter(tail + [b""])
 
