@@ -393,6 +393,17 @@ class _LocalLiveAgent:
             self.history.pop()
 
     @staticmethod
+    def _tool_call_signature(name: str, arguments: str) -> Tuple[str, str]:
+        raw = (arguments or "").strip()
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                return (name, json.dumps(parsed, sort_keys=True, separators=(",", ":")))
+            except Exception:
+                pass
+        return (name, " ".join(raw.split()))
+
+    @staticmethod
     def replace_user_message_text(user_entry: Optional[Dict[str, Any]], text: str, *, had_visual: bool = False) -> None:
         """Normalizes a turn's user history entry to plain text once the turn
         finishes or off-path transcription completes, preserving multi-turn
@@ -517,7 +528,7 @@ class _LocalLiveAgent:
                 for slot in calls:
                     if generation != self.generation:
                         return
-                    sig = (slot["name"], " ".join((slot["arguments"] or "").split()))
+                    sig = self._tool_call_signature(slot["name"], slot["arguments"])
                     if sig in seen_calls:
                         output = json.dumps({
                             "status": "already_sent",
@@ -591,6 +602,19 @@ class _ThinkFilter:
         return rest
 
 
+_SENSITIVE_ERROR_RE = re.compile(
+    r'(?i)(?:bearer\s+\S+|sk-[A-Za-z0-9_-]+|[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)["\']?\s*[:=]\s*["\']?[^\s"\',}]+)'
+)
+
+
+def _redact_error_snippet(raw: bytes, limit: int = 200) -> str:
+    text = " ".join(raw[: limit * 2].decode("utf-8", "replace").split())
+    if not text:
+        return ""
+    text = _SENSITIVE_ERROR_RE.sub("[redacted]", text)
+    return text[:limit]
+
+
 async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], Dict[str, str]],
                                    messages: List[Dict[str, Any]],
                                    tools: List[Dict[str, Any]]) -> Any:
@@ -612,8 +636,8 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
         if not stop.is_set():
             loop.call_soon_threadsafe(queue.put_nowait, item)
 
-    def ask(payload: Dict[str, Any]) -> Optional[int]:
-        """Streams one request into the queue; the HTTP status of a refusal."""
+    def ask(payload: Dict[str, Any]) -> Tuple[Optional[int], str]:
+        """Streams one request into the queue; (HTTP status, redacted error snippet) on refusal."""
         addresses = speech_server._speech_server_check_resolved_host(url)
         if url.startswith("http:"):
             # Never through a proxy: dial the addresses just checked.
@@ -641,14 +665,21 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
         try:
             response = opener.open(request, timeout=LOCAL_LIVE_FRONT_TIMEOUT_S)
         except urllib.error.HTTPError as exc:
-            exc.close()
-            return exc.code
+            snippet = ""
+            try:
+                if exc.code == 400:
+                    snippet = _redact_error_snippet(exc.read(512))
+            except Exception:
+                snippet = ""
+            finally:
+                exc.close()
+            return exc.code, snippet
         with response:
             if "json" in (response.headers.get("Content-Type") or "") and \
                     "event-stream" not in (response.headers.get("Content-Type") or ""):
                 # A server that ignored "stream": one whole answer.
                 put(("whole", response.read(LOCAL_LIVE_FRONT_MAX_LINE_BYTES * 4)))
-                return None
+                return None, ""
             while not stop.is_set():
                 line = response.readline(LOCAL_LIVE_FRONT_MAX_LINE_BYTES)
                 if not line:
@@ -661,7 +692,7 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
                     put(("finished", None))
                     break
                 put(("data", data))
-        return None
+        return None, ""
 
     def _plain_messages(msgs: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
         changed = False
@@ -687,26 +718,33 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
                 out.append(msg)
         return out if changed else None
 
+    def ask_with_502_retry(payload: Dict[str, Any]) -> Tuple[Optional[int], str]:
+        status, detail = ask(payload)
+        if status == 502 and not stop.is_set() and not stop.wait(0.3):
+            logger.info("Local Live's fast model returned HTTP 502; retrying once after 300ms")
+            status, detail = ask(payload)
+        return status, detail
+
     def run() -> None:
         try:
             current = dict(body)
-            status = ask(current)
+            status, detail = ask_with_502_retry(current)
             if status == 400 and "reasoning_effort" in current:
-                logger.info("Local Live's fast model refused reasoning_effort; retrying without it")
+                logger.info("Local Live's fast model refused reasoning_effort (%s); retrying without it", detail or "400")
                 current = {k: v for k, v in current.items() if k != "reasoning_effort"}
-                status = ask(current)
+                status, detail = ask_with_502_retry(current)
             if status == 400:
                 plain = _plain_messages(current["messages"])
                 if plain is not None:
-                    logger.info("Local Live's fast model refused multimodal input; retrying with text")
+                    logger.info("Local Live's fast model refused multimodal input (%s); retrying with text", detail or "400")
                     current = {**current, "messages": plain}
-                    status = ask(current)
+                    status, detail = ask_with_502_retry(current)
             if status == 400 and tools:
                 # A server without tool support refuses the request: talk
                 # without them rather than not at all.
-                logger.info("Local Live's fast model refused tools; answering without them")
+                logger.info("Local Live's fast model refused tools (%s); answering without them", detail or "400")
                 current = {k: v for k, v in current.items() if k not in ("tools", "tool_choice")}
-                status = ask(current)
+                status, detail = ask_with_502_retry(current)
             put(("status", status) if status is not None else ("end", None))
         except core.ProxyUnavailableError:
             put(("error", "CONDUIT_PUSH_PROXY could not be applied on this Hermes host"))
