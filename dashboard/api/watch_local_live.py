@@ -13,7 +13,6 @@ import secrets
 import sys
 import threading
 import time
-import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
@@ -69,8 +68,6 @@ LOCAL_LIVE_WATCH_CHATS_PER_GRANT = 8
 # As Conduit's spoken turns (AppState.spokenPromptSurface): Hermes answers for
 # speech, on its voice model when one is set.
 LOCAL_LIVE_WATCH_SURFACE = "voice-live"
-# How the id of what the user said starts (carried_display.SAID_SUBMISSION): the plugin sends it, but the words are theirs.
-LOCAL_LIVE_WATCH_SAID = "conduit-plugin-said-"
 # Spoken by the user's speech server instead of a reply (LocalLiveTurnRunner's lines).
 LOCAL_LIVE_WATCH_FAILURE_LINE = "Hermes couldn't take that just now."
 LOCAL_LIVE_WATCH_ERROR_LINE = "Hermes ran into a problem with that."
@@ -544,9 +541,6 @@ class _WatchCallChat:
         params: Dict[str, Any] = {"session_id": self.session_id, "text": text, "surface": LOCAL_LIVE_WATCH_SURFACE}
         if self.voice_turn:
             params["voice_turn"] = True
-        if self.on_authority:
-            # Without one it gets the id of the plugin's own notes, which aren't drawn as the user's words.
-            params["submission_id"] = LOCAL_LIVE_WATCH_SAID + uuid.uuid4().hex
         # Before the send: its own turn's first events can beat Hermes' answer.
         # Another device's turn waiting in the line runs first, too.
         busy = self.running or self.queued > 0

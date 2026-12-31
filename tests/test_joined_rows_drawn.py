@@ -5,6 +5,7 @@ message, and all of it was drawn as the user's (Eric, 2026-12-25)."""
 import json
 import sqlite3
 import types
+from pathlib import Path
 
 import pytest
 
@@ -323,13 +324,21 @@ def test_all_kindless_plugin_submissions_joined_are_hidden(carried):
     assert carried.joined(["own", "m1"], ROWS["own"][0] + "\n\n" + MINE, rows) is None
 
 
-def test_what_the_user_said_on_a_watch_call_is_never_hidden(carried):
-    """The plugin sends a Watch call's words (watch_local_live), so their ids start as its own notes' do."""
-    said = {name: [(words, None, {"submission_id": carried.SAID_SUBMISSION + name * 16})] for name, words in (("s1", "Is it up?"), ("s2", "And the logs?"))}
-    rows = {**said, "own": [ROWS["own"]], "w1": [ROWS["w1"]]}
-    assert carried.joined(["s1", "s2"], "Is it up?\n\nAnd the logs?", rows) is None
-    assert carried.joined(["s1", "own"], "Is it up?\n\n" + ROWS["own"][0], rows) is None
-    assert carried.joined(["w1", "s1"], WAKE + "\n\nIs it up?", rows)["display_metadata"][DRAWN] == "Is it up?"
+@pytest.mark.parametrize("words,sent", [
+    ("And the logs?", "conduit-plugin-" + "c" * 32),              # said on a Watch call, or typed on the Work panel
+    ("[Ana is writing.]\nIs it up?", "conduit-plugin-guest-7"),  # a guest's message
+])
+def test_a_persons_words_the_plugin_sent_are_never_hidden(carried, words, sent):
+    rows = {"own": [ROWS["own"]], "p1": [(words, None, {"submission_id": sent})], "p2": [("Thanks.", None, {"submission_id": sent})]}
+    for first, then in (("p1", "p2"), ("own", "p1"), ("p1", "own")):
+        assert carried.joined([first, then], rows[first][0][0] + "\n\n" + rows[then][0][0], rows) is None
+
+
+def test_the_notes_it_knows_are_the_ones_the_plugin_writes(carried):
+    source = Path(carried.__file__).with_name("work_tool.py").read_text(encoding="utf-8")
+    assert 'FOLLOW_UP = "{bot}, who coordinates this work, passes on:\\n{text}"' in source
+    assert carried.NOTE_HEAD.match("Raiden answered A3, the ask you sent for this work. Yes.")
+    assert not carried.NOTE_HEAD.match("Hi.\nRaiden, who coordinates this work, passes on:\nGo.")
 
 
 def test_repair_joined_marks_all_kindless_plugin_submission_row(carried, tmp_path):

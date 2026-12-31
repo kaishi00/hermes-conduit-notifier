@@ -518,31 +518,6 @@ def authority_call(call, monkeypatch):
     return call
 
 
-@pytest.mark.parametrize("authority", [True, False])
-def test_what_the_user_said_has_an_id_that_says_so(call, monkeypatch, authority):
-    """With none, the gateway's listener gives it the id of the plugin's own notes, which are hidden (notifier 2167)."""
-    hermes = AuthorityHermes() if authority else call.hermes
-    monkeypatch.setattr(api.watch_local_live, "_watch_chat_session_api", lambda: hermes)
-
-    async def scenario():
-        bridge = _bridge()
-        await _start(bridge, await _attach(bridge), Watch())
-        for count, words in enumerate(("Is it up?", "And the logs?"), 1):
-            turn = await bridge.session.call.start_turn(words)
-            await _until(lambda: len(hermes.prompts()) == count)
-            hermes.emit("message.complete", {"text": "Yes."})
-            await _frames(turn)
-        await bridge._end_session("test")
-
-    _run(scenario())
-    ids = [sent.get("submission_id") for sent in hermes.prompts()]
-    if not authority:
-        assert ids == [None, None]  # an older Hermes takes no such key
-        return
-    said = api.core._plugin_package_module("carried_display").SAID_SUBMISSION
-    assert len(set(ids)) == 2 and all(sent.startswith(said) for sent in ids)
-
-
 def test_a_watch_call_runs_in_the_bots_bot_chat(call, monkeypatch):
     """Eric 2026-12-10, issue 4309: a Watch call to a bot goes into that bot's
     Bot Chat, found by its title (its tip), never made here."""
