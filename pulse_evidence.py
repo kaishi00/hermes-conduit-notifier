@@ -10,7 +10,9 @@ Two lookups, both read-only:
 
 - ``later``: rows in other chats and cron runs after the item came up that
   share at least ``MIN_SHARED`` words with what the item says, the closest
-  first, as much as a budget holds;
+  first, as much as a budget holds. Words count by how rare they are in the
+  rows read, so the common words of any language weigh next to nothing
+  (notifier issue 2174);
 - ``background``: what Hermes is running in the background right now, from
   the process registry's crash-recovery checkpoint (``processes.json``),
   with the chat that started each process.
@@ -20,13 +22,17 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import os
 import re
+import unicodedata
+from collections import Counter
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from . import pulse_hermes as hermes
+from . import word_scripts
 
 PROCESSES = "processes.json"
 # Rows read per lookup, newest first, each cut to PER_ROW characters.
@@ -34,14 +40,18 @@ MAX_ROWS = 5000
 PER_ROW = 600
 # Shared words a row needs to count as on the same subject.
 MIN_SHARED = 2
+# How much of what the item's words weigh together a row's shared words must
+# weigh: less is only words that are in most rows ("yang", "sudah", "dan").
+MIN_WEIGHT = 0.1
 LATER_BUDGET = 3_000
 MAX_PROCESSES = 12
 # Largest pid os.kill takes; a bigger one is a corrupt checkpoint.
 MAX_PID = 2**31 - 1
 
 _QUOTES = str.maketrans("‘’“”", "''\"\"")
-_WORD = re.compile(r"[a-z0-9][a-z0-9'.-]{2,}")
-# Words too common to say two messages are about the same thing.
+_WORD = re.compile(rf"{word_scripts.LETTER}(?:{word_scripts.LETTER}|['.-]){{2,}}")
+# English words too common to say two messages are about the same thing.
+# Other languages need no list: ``weights`` finds theirs in the rows.
 _COMMON = frozenset("""
 the and for are but not you your yours with this that these those from have has had was were will would
 could should can just any all into onto out about after before again also been being both each few more
@@ -62,8 +72,18 @@ def words(text: Any) -> frozenset[str]:
 @functools.lru_cache(maxsize=MAX_ROWS)
 def _words(text: str) -> frozenset[str]:
     # Cached: the report scores the same rows against every item.
-    raw = re.sub(r"\s+", " ", text.translate(_QUOTES)).casefold()
-    return frozenset({word.strip(".-'") for word in _WORD.findall(raw)} - _COMMON - {""})
+    raw = re.sub(r"\s+", " ", unicodedata.normalize("NFC", text).translate(_QUOTES)).casefold()
+    pairs, rest = word_scripts.split_pairs(raw)
+    return frozenset((pairs | {word.strip(".-'") for word in _WORD.findall(rest)}) - _COMMON - {""})
+
+
+def weights(wanted: Iterable[str], texts: Sequence[Iterable[str]]) -> dict[str, float]:
+    """What sharing each of ``wanted`` says, by how few of ``texts`` (each
+    its words) have it: near nothing for a word most of them have, in any
+    language. A word none of them has is left out."""
+    wanted = frozenset(wanted)
+    seen = Counter(word for text in texts for word in wanted.intersection(text))
+    return {word: math.log(1 + len(texts) / count) ** 2 for word, count in seen.items()}
 
 
 def _local(epoch: float, zone: tzinfo) -> str:
@@ -81,18 +101,22 @@ def later_rows(home: Path, *, after: float, exclude: Iterable[str], limit: int =
 
 
 def _scored(rows: Sequence[Any], subject: str, after: float) -> list[Any]:
-    """The rows after ``after`` sharing at least MIN_SHARED words with
-    ``subject``, the closest first, then the newest."""
+    """The rows after ``after`` on ``subject``: those sharing at least
+    MIN_SHARED words with it that weigh at least MIN_WEIGHT of all its words
+    found in ``rows``. The closest first, then the newest."""
     wanted = words(subject)
     if len(wanted) < MIN_SHARED:
         return []
+    shared = [wanted & words(row["content"]) for row in rows]
+    weight = weights(wanted, shared)
+    least = MIN_WEIGHT * sum(weight.values())
     scored = []
-    for row in rows:
-        if row["timestamp"] <= after:
+    for row, found in zip(rows, shared):
+        if row["timestamp"] <= after or len(found) < MIN_SHARED:
             continue
-        shared = len(wanted & words(row["content"]))
-        if shared >= MIN_SHARED:
-            scored.append((shared, row))
+        score = math.fsum(weight[word] for word in found)
+        if score >= least:
+            scored.append((score, row))
     scored.sort(key=lambda pair: (-pair[0], -pair[1]["timestamp"]))
     return [row for _, row in scored]
 
@@ -104,9 +128,9 @@ def closest(rows: Sequence[Any], subject: str, *, after: float) -> Any:
 
 
 def related(rows: Sequence[Any], subject: str, *, after: float, budget: int = LATER_BUDGET) -> list[Any]:
-    """The rows after ``after`` that share at least MIN_SHARED words with
-    ``subject``: the closest first, then the newest, as many as ``budget``
-    characters hold; oldest first."""
+    """The rows after ``after`` on ``subject`` (``_scored``): the closest
+    first, then the newest, as many as ``budget`` characters hold; oldest
+    first."""
     kept, used = [], 0
     for row in _scored(rows, subject, after):
         size = min(len(row["content"] or ""), PER_ROW) + 60

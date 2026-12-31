@@ -70,7 +70,7 @@ from typing import Any, Callable, NamedTuple, Optional
 import uuid
 from urllib.parse import quote, unquote
 
-from . import (degraded, directory_tool, hermes_store, room_rules, room_work, screen_lock, stamps, work_broker,
+from . import (degraded, directory_tool, hermes_store, room_rules, room_work, screen_lock, stamps, word_scripts, work_broker,
                work_claims, work_coord, work_decisions, work_links, work_models, work_passive, work_replay, work_runtime, work_intent, work_split, work_stall, work_store, work_trees, work_worker_ask,
                work_watch)
 
@@ -11805,13 +11805,8 @@ def _related(store: work_store.Store, title: str, instructions: str, cwd: str) -
 _SHORT_WORDS = frozenset("on in to of is it up at be do as or if by an my we so no me us am go".split())
 
 
-# Scripts written without spaces between words: Chinese and Japanese, Thai, Lao, Burmese and Khmer. The Thai to
-# Khmer blocks hold their vowel signs too, which \w leaves out; their digits stay out, so a number is one word.
-_UNSPACED = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff\u0e00-\u0e4f\u0e5a-\u0ecf\u0eda-\u0eff\u1000-\u103f\u104a-\u108f\u109a-\u109f\u1780-\u17df\u17ea-\u17ff"
-_UNSPACED_RUN = re.compile(f"[{_UNSPACED}]+")
-# A letter or a digit of any other script. India's write their vowels as marks (U+0964 and
-# U+0965 are full stops), Hebrew and Arabic may.
-_WORD = re.compile(r"(?:[^\W_]|[\u0300-\u036f\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0900-\u0963\u0966-\u0dff])+(?:\.[0-9]+)*")
+_UNSPACED_RUN = re.compile(f"[{word_scripts.UNSPACED}]+")
+_WORD = re.compile(rf"{word_scripts.LETTER}+(?:\.[0-9]+)*")
 
 
 def _words(value: Any) -> set[str]:
@@ -11819,7 +11814,7 @@ def _words(value: Any) -> set[str]:
     neighbouring characters (``_pairs``)."""
     text = unicodedata.normalize("NFC", str(value or "").lower())
     runs = _UNSPACED_RUN.findall(text)
-    pairs = {run[at:at + 2] for run in runs for at in range(max(1, len(run) - 1))}
+    pairs = set().union(*(word_scripts.pairs(run) for run in runs))
     # A version stays one word ("3.12"), so 3.11 and 3.12 differ.
     return pairs | {word for word in _WORD.findall(_UNSPACED_RUN.sub(" ", text))
                     if (len(word) > 2 or word[0].isdigit() or (len(word) == 2 and word not in _SHORT_WORDS))

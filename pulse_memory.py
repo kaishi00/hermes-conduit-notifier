@@ -47,8 +47,10 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass, replace
 from datetime import datetime, tzinfo
 from pathlib import Path
@@ -56,9 +58,11 @@ from typing import Any, Callable, Collection, Iterator, Optional, Sequence
 
 from . import pulse_claims
 from . import pulse_dates
+from . import pulse_evidence
 from . import pulse_hermes as hermes
 from . import pulse_ledger as ledger
 from . import pulse_store as store
+from . import word_scripts
 
 logger = logging.getLogger(__name__)
 
@@ -577,16 +581,19 @@ def handoffs_in(home: Path, chat_id: str, rows: Sequence[Any], texts: Sequence[t
 
 # What's already remembered -----------------------------------------------------------
 
-_WORD = re.compile(r"[a-z0-9][a-z0-9'-]{3,}")
+_WORD = re.compile(rf"{word_scripts.LETTER}(?:{word_scripts.LETTER}|['-]){{2,}}")
 
 
 _ENDINGS = ("ing", "ed", "es", "s")
 
 
 def _words(text: Any) -> set[str]:
-    """The words of 4 letters or more, each as stem gives it, so a close
-    said in other words meets its item."""
-    return {stem(word) for word in _WORD.findall(_norm(text))}
+    """The words of 4 letters or more (3 with a letter that isn't English:
+    Hindi's and Arabic's are short), each as stem gives it, so a close
+    said in other words meets its item; pairs of characters in a script
+    without spaces (word_scripts)."""
+    pairs, rest = word_scripts.split_pairs(unicodedata.normalize("NFC", _norm(text)))
+    return pairs | {stem(word) for word in _WORD.findall(rest) if len(word) > 3 or not word.isascii()}
 
 
 def stem(word: str) -> str:
@@ -608,15 +615,19 @@ def stem(word: str) -> str:
 def candidates(remembered: Sequence[dict], chunk: Sequence[Any], chat_id: str, profile: str = "") -> list[dict]:
     """The remembered items (open, or reminded lately) the model should see
     beside a chunk: this chat's newest (``profile``'s chat: another
-    profile's may share its id), then the ones sharing the most words with
-    the chunk, any profile's."""
+    profile's may share its id), then the ones closest to the chunk by the
+    words they share, any profile's: a word few items have says more than
+    one most of them do (``pulse_evidence.weights``)."""
     words = set().union(*(_words(_text(row["content"])) for row in chunk)) if chunk else set()
     same = [item for item in remembered
             if item["chat_id"] == chat_id and item.get("profile", "") == profile][:MAX_CANDIDATES // 2]
     taken = {item["id"] for item in same}
-    scored = sorted(((len(words & _words(item["text"] + " " + item["evidence"])), item) for item in remembered
-                     if item["id"] not in taken), key=lambda pair: (-pair[0], -pair[1]["mentioned_at"]))
-    return same + [item for score, item in scored if score >= 2][:MAX_CANDIDATES - len(same)]
+    shared = [(words & _words(item["text"] + " " + item["evidence"]), item) for item in remembered]
+    weight = pulse_evidence.weights(words, [found for found, _ in shared])
+    scored = sorted(((math.fsum(weight[word] for word in found), item) for found, item in shared
+                     if len(found) >= 2 and item["id"] not in taken),
+                    key=lambda pair: (-pair[0], -pair[1]["mentioned_at"]))
+    return same + [item for _, item in scored][:MAX_CANDIDATES - len(same)]
 
 
 def render_remembered(remembered: Sequence[dict], zone: tzinfo) -> str:
