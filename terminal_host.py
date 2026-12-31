@@ -100,13 +100,16 @@ class Terminal:
         self.last_watched = self.created
         self.exit_code: Optional[int] = None
         self._lock = threading.Lock()
-        # Guards the pty's descriptor: it's closed (and set to -1) only while no write or resize holds it,
+        # Guards writes against close. Resizes hold _lock, which the reader must take to mark exit first,
         # so a late write never lands on a number the system has given to something else.
         self._io = threading.Lock()
         self._buffer = bytearray()
         self._end = 0
         self._viewers: Dict[int, Callable[[Optional[bytes], int], None]] = {}
         self._next_viewer = 0
+        # Live sockets in resize order. A new viewer has no known grid until it sends one.
+        self._grids: Dict[int, Tuple[int, int]] = {}
+        self._sized_by: Optional[int] = None
         self.cols, self.rows = cols, rows
         command = argv or _shell()
         env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Conduit"}
@@ -214,6 +217,12 @@ class Terminal:
     def unwatch(self, key: int) -> None:
         with self._lock:
             self._viewers.pop(key, None)
+            self._grids.pop(key, None)
+            if self._sized_by == key:
+                self._sized_by = None
+                if self._grids:
+                    remaining = next(reversed(self._grids))
+                    self._apply_grid(remaining, self._grids[remaining])
             self.last_watched = self._clock()
 
     @property
@@ -248,19 +257,35 @@ class Terminal:
                 raise TerminalError(409, "This terminal has ended")
             view = view[written:]
 
-    def _resize_fd(self, cols: int, rows: int) -> None:
-        with self._io:
-            if self.fd < 0:
-                return
-            try:
-                fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-            except OSError:
-                pass
+    def _resize_fd(self, cols: int, rows: int) -> bool:
+        # At construction, or under _lock before the reader marks exit and closes the fd.
+        try:
+            fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        except OSError:
+            return False
+        return True
 
-    def resize(self, cols: Any, rows: Any) -> None:
-        self.cols, self.rows = _size(cols, rows)
-        if self.exit_code is None:
-            self._resize_fd(self.cols, self.rows)
+    def _apply_grid(self, viewer: Optional[int], grid: Tuple[int, int]) -> None:
+        if self.exit_code is None and self.fd >= 0 and self._resize_fd(*grid):
+            self.cols, self.rows = grid
+            self._sized_by = viewer
+
+    def resize(self, cols: Any, rows: Any, *, viewer: Optional[int] = None) -> None:
+        with self._lock:
+            if self.exit_code is not None:
+                return
+            if viewer is not None:
+                if viewer not in self._viewers or type(cols) not in (int, str) or type(rows) not in (int, str):
+                    return
+                try:
+                    cols, rows = int(cols), int(rows)
+                except ValueError:
+                    return
+            grid = _size(cols, rows)
+            if viewer is not None:
+                self._grids.pop(viewer, None)
+                self._grids[viewer] = grid
+            self._apply_grid(viewer, grid)
 
     def close(self) -> None:
         if self.exit_code is not None:
