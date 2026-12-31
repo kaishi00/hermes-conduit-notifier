@@ -8,7 +8,9 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from test_pulse import ROOT, SID, _load, report, store  # noqa: F401
+import pytest
+
+from test_pulse import ROOT, SID, control, _load, report, store  # noqa: F401
 from test_pulse_followup import live  # noqa: F401 — the fixture
 from test_pulse_next import UTC, candidate, candidates
 
@@ -201,6 +203,50 @@ def test_another_report_of_the_feed_takes_the_cards_place_not_its_words(live):
     beside = carded(invoice, first)
     assert beside["id"] != new["id"] and live.store.card_open(new["id"])
     assert live.store.card(new["id"])["news"] == "Still today" and live.store.acted_at([new["id"]])
+
+
+@pytest.mark.parametrize("order", ["before_insert", "after_insert", "after_fold"])
+def test_booking_do_it_while_another_report_replaces_the_card(live, monkeypatch, order):
+    """Two connections, with the tap and the fold each getting the last write."""
+    now = time.time()
+    other = store.open_store(live.home)
+    chat = {"profile": "books", "id": "invoices"}
+
+    def report_card(digit, line):
+        [card_id] = learning.add_noticed_cards(
+            live.store, turn=SimpleNamespace(session_id=SID, reply_id=7), lines=[("other", line, None)],
+            chat_id=SID, chat_title="Pulse", shown={}, kinds=("other",), item_chat_title=lambda item: "", now=now,
+            looks=[picks.dumps({"line": line, "incident": {"card": "new"}})],
+            subjects=[f"feed:default:f_0123456789ab:r_{digit * 16}"])
+        return card_id
+
+    old = report_card("a", "Missing invoice")
+    add, book = live.store.add_cards, other.act_on_card
+    if order == "after_fold":
+        # The tap has read the card but hasn't booked its check yet.
+        def replace_then_book(*args, **kwargs):
+            assert report_card("b", "Grant deadline") != old
+            return book(*args, **kwargs)
+
+        monkeypatch.setattr(other, "act_on_card", replace_then_book)
+        assert not control.acted(other, old, now=now + 1, chat=chat)
+        assert live.store.done_marks([old])[old]["done_by"] == store.FOLDED
+        assert live.store.act(old) is None
+        return
+
+    def book_during_replacement(*args, **kwargs):
+        if order == "after_insert":
+            ids = add(*args, **kwargs)
+        assert control.acted(other, old, now=now + 1, chat=chat)
+        return ids if order == "after_insert" else add(*args, **kwargs)
+
+    monkeypatch.setattr(live.store, "add_cards", book_during_replacement)
+    new = report_card("b", "Grant deadline")
+    reopened = store.open_store(live.home)
+    assert new != old and reopened.card_open(old) and reopened.card_open(new)
+    assert reopened.act(new) is None
+    [check] = reopened.due_acts(now + 86400)
+    assert (check["card_id"], check["chat_profile"], check["chat_id"]) == (old, "books", "invoices")
 
 
 def test_a_later_report_picked_as_new_updates_the_feeds_open_card(live):
