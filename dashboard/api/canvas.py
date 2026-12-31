@@ -1,0 +1,267 @@
+"""Conduit Canvas routes: real-time dual-model vector canvas store, SSE patch stream,
+snapshot/undo/redo, and 2x PNG raster upload."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, Callable, Dict, Optional
+
+from fastapi import HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+
+from . import core
+
+router = core.router
+
+NO_STORE = {"Cache-Control": "no-store"}
+SVG_HEADERS = {
+    **NO_STORE,
+    "Content-Security-Policy": "sandbox",
+    "X-Content-Type-Options": "nosniff",
+}
+COMMIT_MAX_BODY_BYTES = 512 * 1024
+RASTER_MAX_BODY_BYTES = 16 * 1024 * 1024
+_canvas_limiter = core._MintLimiter(600, 60.0, message="Too many canvas requests; try again shortly")
+
+
+def _modules() -> tuple:
+    return core._plugin_package_module("canvas_store"), core._plugin_package_module("canvas_tool")
+
+
+def _run(action: Callable[[Any, Any], Any]) -> Any:
+    cs, ct = _modules()
+    store = cs.CanvasStore(core._calls_home())
+    try:
+        return action(store, ct)
+    except cs.CanvasError as exc:
+        status = {
+            "not_found": 404,
+            "conflict": 409,
+            "too_large": 413,
+            "too_many": 413,
+        }.get(exc.code, 400)
+        raise core.TokenError(status, str(exc), code=exc.code)
+    except OSError:
+        raise core.TokenError(503, "Canvas cannot be read or saved on this host right now")
+
+
+async def _scoped(request: Request, profile: Optional[str], run: Callable[[], Any]) -> Any:
+    profile = await core._conduit_route_profile_no_store(request, profile)
+    try:
+        return await core._run_scoped(profile, core._limited(_canvas_limiter, profile, run))
+    except core.TokenError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=NO_STORE)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NO_STORE}
+        raise
+    except Exception as exc:
+        raise core._unexpected("canvas", exc, feature="Canvas")
+
+
+async def _route(request: Request, profile: Optional[str], run: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+    return {"ok": True, **(await _scoped(request, profile, run))}
+
+
+@router.get("/canvas")
+async def get_canvases(request: Request, response: Response, session: Optional[str] = None,
+                       profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return await _route(request, profile, lambda: _run(lambda store, _: {"canvases": store.list_canvases(session_id=session)}))
+
+
+@router.post("/canvas")
+async def post_canvas(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, 64 * 1024)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object", headers=NO_STORE)
+
+    def _open(store: Any, _: Any) -> Dict[str, Any]:
+        view = store.open_canvas(
+            title=str(body.get("title") or "Untitled Canvas"),
+            layout=str(body.get("layout") or "LR"),
+            theme=str(body.get("theme") or "technical"),
+            session_id=str(body.get("session_id") or ""),
+            auto_enrich=bool(body.get("auto_enrich", False)),
+            actor=str(body.get("actor") or "live"),
+            canvas_id=body.get("canvas_id"),
+        )
+        return {"canvas": view, "canvas_id": view["id"], "rev": view["rev"]}
+
+    return await _route(request, profile, lambda: _run(_open))
+
+
+@router.get("/canvas/{canvas_id}")
+async def get_canvas(canvas_id: str, request: Request, response: Response,
+                     profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return await _route(request, profile, lambda: _run(lambda store, _: {"canvas": store.get_canvas(canvas_id)}))
+
+
+@router.post("/canvas/{canvas_id}/commit")
+async def post_canvas_commit(canvas_id: str, request: Request, response: Response,
+                             profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, COMMIT_MAX_BODY_BYTES)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object", headers=NO_STORE)
+
+    def _commit(store: Any, ct: Any) -> Dict[str, Any]:
+        actor = str(body.get("actor") or "live")
+        res = store.commit(
+            canvas_id,
+            body.get("ops") or [],
+            actor=actor,
+            base_rev=body.get("base_rev"),
+            summary=str(body.get("summary") or ""),
+            camera=body.get("camera"),
+            layout=body.get("layout"),
+            theme=body.get("theme"),
+            auto_enrich=body.get("auto_enrich"),
+        )
+        sid = res["canvas"].get("session_id") or str(body.get("session_id") or "")
+        if actor == "live":
+            ct.steer_hermes_on_live_commit(
+                store.home, sid, canvas_id, res["digest"], auto_enrich=bool(res["canvas"].get("auto_enrich"))
+            )
+        elif actor == "hermes":
+            ct.notify_live_of_hermes_commit(store.home, sid, res["digest"])
+        return res
+
+    return await _route(request, profile, lambda: _run(_commit))
+
+
+@router.post("/canvas/{canvas_id}/viewport")
+async def post_canvas_viewport(canvas_id: str, request: Request, response: Response,
+                               profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, 16 * 1024)
+    if not isinstance(body, dict) or not isinstance(body.get("camera"), dict):
+        raise HTTPException(status_code=400, detail="Expected {camera: {...}}", headers=NO_STORE)
+    return await _route(
+        request, profile,
+        lambda: _run(lambda store, _: store.set_viewport(canvas_id, body["camera"], actor=str(body.get("actor") or "live"))),
+    )
+
+
+@router.post("/canvas/{canvas_id}/snapshot")
+async def post_canvas_snapshot(canvas_id: str, request: Request, response: Response,
+                               profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, 8 * 1024)
+    name = str(body.get("name") or body.get("snapshot_name") or "") if isinstance(body, dict) else ""
+    actor = str(body.get("actor") or "live") if isinstance(body, dict) else "live"
+    return await _route(request, profile, lambda: _run(lambda store, _: store.save_snapshot(canvas_id, name, actor=actor)))
+
+
+@router.post("/canvas/{canvas_id}/restore")
+async def post_canvas_restore(canvas_id: str, request: Request, response: Response,
+                              profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, 8 * 1024)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object", headers=NO_STORE)
+    return await _route(
+        request, profile,
+        lambda: _run(lambda store, _: store.restore_snapshot(
+            canvas_id,
+            snapshot_name=body.get("name") or body.get("snapshot_name"),
+            rev=body.get("rev"),
+            actor=str(body.get("actor") or "live"),
+        )),
+    )
+
+
+@router.post("/canvas/{canvas_id}/undo")
+async def post_canvas_undo(canvas_id: str, request: Request, response: Response,
+                           profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, 4 * 1024)
+    steps = int(body.get("steps") or 1) if isinstance(body, dict) else 1
+    actor = str(body.get("actor") or "user") if isinstance(body, dict) else "user"
+    return await _route(request, profile, lambda: _run(lambda store, _: store.undo(canvas_id, steps=steps, actor=actor)))
+
+
+@router.post("/canvas/{canvas_id}/redo")
+async def post_canvas_redo(canvas_id: str, request: Request, response: Response,
+                           profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, 4 * 1024)
+    actor = str(body.get("actor") or "user") if isinstance(body, dict) else "user"
+    return await _route(request, profile, lambda: _run(lambda store, _: store.redo(canvas_id, actor=actor)))
+
+
+@router.post("/canvas/{canvas_id}/raster")
+async def post_canvas_raster(canvas_id: str, request: Request, response: Response,
+                             profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    body = await core._read_json_body(request, RASTER_MAX_BODY_BYTES)
+    if not isinstance(body, dict) or not isinstance(body.get("png"), str):
+        raise HTTPException(status_code=400, detail="Expected {png: 'data:image/png;base64,...'}", headers=NO_STORE)
+
+    def _save(store: Any, _: Any) -> Dict[str, Any]:
+        cs, _ = _modules()
+        png_bytes = cs.decode_png_data_url(body["png"])
+        out_path = store.save_raster(canvas_id, png_bytes)
+        return {"path": str(out_path), "bytes": len(png_bytes)}
+
+    return await _route(request, profile, lambda: _run(_save))
+
+
+@router.get("/canvas/{canvas_id}/svg")
+async def get_canvas_svg(canvas_id: str, request: Request, light: Optional[bool] = False,
+                         profile: Optional[str] = None) -> Response:
+    svg = await _scoped(request, profile, lambda: _run(lambda store, _: store.export_svg(canvas_id, light=bool(light))))
+    return Response(content=svg, media_type="image/svg+xml; charset=utf-8", headers=SVG_HEADERS)
+
+
+@router.get("/canvas/{canvas_id}/stream")
+async def stream_canvas(canvas_id: str, request: Request, profile: Optional[str] = None) -> StreamingResponse:
+    """Server-Sent Events stream pushing live canvas commits to iOS & Desktop clients."""
+    resolved_profile = await core._conduit_route_profile_no_store(request, profile)
+    initial = await core._run_scoped(
+        resolved_profile,
+        core._limited(_canvas_limiter, resolved_profile, lambda: _run(lambda store, _: store.get_canvas(canvas_id))),
+    )
+    cs, _ = _modules()
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=64)
+
+    def _on_event(ev: Dict[str, Any]) -> None:
+        if ev.get("canvas_id") != canvas_id:
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, ev)
+        except Exception:
+            pass
+
+    unsub = cs.subscribe(_on_event)
+
+    async def _gen():
+        try:
+            yield f"data: {json.dumps({'type': 'canvas.init', 'canvas': initial}, ensure_ascii=False)}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            unsub()
+
+    return StreamingResponse(_gen(), media_type="text/event-stream", headers={**NO_STORE, "X-Accel-Buffering": "no"})
+
+
+@router.delete("/canvas/{canvas_id}")
+async def delete_canvas(canvas_id: str, request: Request, response: Response,
+                        profile: Optional[str] = None) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+
+    def _del(store: Any, _: Any) -> Dict[str, Any]:
+        store.delete_canvas(canvas_id)
+        return {"deleted": canvas_id}
+
+    return await _route(request, profile, lambda: _run(_del))

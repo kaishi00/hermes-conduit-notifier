@@ -91,8 +91,47 @@ class _LocalLiveOwnModel:
         # The latest call ids, so one the server names twice runs once.
         self.seen: "collections.OrderedDict[str, None]" = collections.OrderedDict()
         self.tasks: Set["asyncio.Task[None]"] = set()
+        self.pending_notes: List[str] = []
+        self._unsub_canvas: Optional[Callable[[], None]] = None
         self.closed = False
         call.own_model = self
+        self._hook_canvas()
+
+    def _hook_canvas(self) -> None:
+        try:
+            ct = core._plugin_package_module("canvas_tool")
+            loop = asyncio.get_running_loop()
+            home = core._calls_home()
+            sid = str(getattr(self.call, "session_id", "") or "")
+
+            def _on_steer(digest: str) -> None:
+                if not self.closed:
+                    loop.call_soon_threadsafe(self.queue_steer, digest)
+
+            self._unsub_canvas = ct.register_live_steer_hook(home, sid, _on_steer)
+        except Exception:
+            self._unsub_canvas = None
+
+    def queue_steer(self, text: Any) -> None:
+        """Queue a silent steering note (e.g. a Hermes canvas commit) so it never
+        interrupts speech or an in-flight tool call: flushes onto the yielding
+        function_call_output or on response.done."""
+        if not self.mine or self.closed or not isinstance(text, str) or not text.strip():
+            return
+        words = text.strip()[:local_live_agent.LOCAL_LIVE_AGENT_MAX_NOTE_CHARS]
+        if self.pending > 0 or self.active:
+            self.pending_notes.append(words)
+            if len(self.pending_notes) > 16:
+                self.pending_notes = self.pending_notes[-16:]
+            return
+        self._spawn(self.note(words))
+
+    def _drain_pending_notes(self) -> str:
+        if not self.pending_notes:
+            return ""
+        joined = "\n".join(self.pending_notes)
+        self.pending_notes.clear()
+        return joined[:local_live_agent.LOCAL_LIVE_AGENT_MAX_NOTE_CHARS]
 
     def attach(self, to_server: Callable[[str], Awaitable[None]],
                close_server: Optional[Callable[[], Awaitable[None]]] = None) -> None:
@@ -101,6 +140,10 @@ class _LocalLiveOwnModel:
 
     def close(self) -> None:
         self.closed = True
+        if self._unsub_canvas is not None:
+            with contextlib.suppress(Exception):
+                self._unsub_canvas()
+            self._unsub_canvas = None
         for task in list(self.tasks):
             task.cancel()
         self.read_back.close()
@@ -175,6 +218,10 @@ class _LocalLiveOwnModel:
             output = response.get("output") if isinstance(response.get("output"), list) else []
             for item in output:
                 self._call(item)
+            if self.pending <= 0 and self.pending_notes:
+                notes = self._drain_pending_notes()
+                if notes:
+                    await self.note(notes)
             await self._settle()
             return text
         if kind == "error":
@@ -286,6 +333,18 @@ class _LocalLiveOwnModel:
                 output = await agent.run_tool(self.call, name, arguments, call_id=call_id)
             if self.closed:
                 return
+            if self.pending_notes:
+                notes = self._drain_pending_notes()
+                if notes:
+                    try:
+                        parsed = json.loads(output)
+                        if isinstance(parsed, dict):
+                            parsed["canvas_updates"] = notes
+                            output = json.dumps(parsed, ensure_ascii=False)
+                        else:
+                            output = f"{output}\n{notes}"
+                    except ValueError:
+                        output = f"{output}\n{notes}"
             await self._send({"type": "conversation.item.create",
                               "item": {"type": "function_call_output", "call_id": call_id, "output": output}})
             self.owed = True

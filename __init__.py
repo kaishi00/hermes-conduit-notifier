@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, device_asks, call_tool, carried_display, carried_rows, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compacting_shown, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
+from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, canvas_tool, device_asks, call_tool, carried_display, carried_rows, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compacting_shown, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_manage_tool, feed_tool, forks, guest_admissions, guest_phone_tool, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
@@ -109,6 +109,8 @@ def _existing_execution(**kwargs: Any) -> Any:
     tool, args = kwargs.get("tool_name"), kwargs.get("args")
     if browser_look.is_look(tool, args) or browser_look.is_upload(tool, args):
         return browser_look.middleware(**kwargs)
+    if canvas_tool.is_inspect(tool, args):
+        return canvas_tool.middleware(**kwargs)
     return clarify_loop.middleware(is_child_session=_is_child, **kwargs)
 
 
@@ -304,6 +306,9 @@ def register(ctx: Any) -> None:
     # Pages: HTML documents Hermes publishes and keeps updating, which the
     # user opens in Conduit's Pages and in a chat (hermes-conduit: Pages).
     page_tool.register(ctx, is_child=_is_child)
+    # Conduit Canvas: shared live vector diagram canvas for iOS, Desktop,
+    # Live Voice Mode 2 (hybrid), and Hermes.
+    canvas_tool.register(ctx)
     pulse_asks.register(ctx, is_child=_is_child)
     reactions.register(ctx, is_child=_is_child)
     # Where the user is, as Conduit shares it, with place rules and its skill.

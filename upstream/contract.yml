@@ -1682,6 +1682,19 @@ routes:
   - POST /calls/watches
   - DELETE /calls/watches/{watch_id}
   - PUT /calls/watches/{watch_id}
+  - GET /canvas
+  - POST /canvas
+  - DELETE /canvas/{canvas_id}
+  - GET /canvas/{canvas_id}
+  - POST /canvas/{canvas_id}/commit
+  - POST /canvas/{canvas_id}/raster
+  - POST /canvas/{canvas_id}/redo
+  - POST /canvas/{canvas_id}/restore
+  - POST /canvas/{canvas_id}/snapshot
+  - GET /canvas/{canvas_id}/stream
+  - GET /canvas/{canvas_id}/svg
+  - POST /canvas/{canvas_id}/undo
+  - POST /canvas/{canvas_id}/viewport
   - GET /capabilities
   - GET /chats/done
   - POST /chats/done
