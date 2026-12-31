@@ -36,9 +36,9 @@ MAX_BYTES = 60_000
 KEEP_TURNS = 4
 KEEP_BYTES = 24_000
 
-NOTE_TAIL = "Pulse set its earlier messages in this chat aside. Pulse keeps what it needs from them itself."
 # Hermes' own heading (agent.context_compressor.SUMMARY_PREFIX), for one that can't be read.
-NOTE_HEAD = "[CONTEXT COMPACTION \u2014 REFERENCE ONLY] Earlier turns were compacted into the summary below."
+NOTE_MARK = "[CONTEXT COMPACTION \u2014 REFERENCE ONLY]"
+NOTE_HEAD = NOTE_MARK + " Earlier turns were compacted into the summary below."
 NOTE_REPLY = "Understood."
 
 
@@ -46,15 +46,19 @@ def set_aside(home: Path, chat_id: str) -> int:
     """Archives Pulse's older turns in ``chat_id`` once they take too much
     room; how many rows went. The caller has checked that no turn runs there.
     Raises when Hermes' store can't be read or written."""
+    if not any(old_rows(hermes.live_rows(home, session)) for session in hermes.chain_ids(home, chat_id)):
+        return 0  # nearly every time, without opening Hermes' store to write
+    if not (hermes_store.can("get_compression_tip") and hermes_store.can("archive_and_compact")):
+        return 0  # a Hermes that can't: its own compaction is all there is
     with hermes_store.open_store(home) as db:
         # A Hermes that compacts into a new session goes on in the newest one.
         tip = db.get_compression_tip(chat_id) or chat_id
-        ids = old_rows(hermes.live_rows(home, tip), home)
+        ids = old_rows(hermes.live_rows(home, tip))
         if not ids:
             return 0
         # Marked as a summary, so a session host with the chat open reads it again
         # (tui_gateway/prompt_turn.py, _adopt_out_of_band_turns). The answer keeps the roles alternating.
-        note = [{"role": "user", "content": f"{_note_head()}\n{NOTE_TAIL}", "display_kind": "hidden",
+        note = [{"role": "user", "content": f"{_note_head()}\n{room_memory.PULSE_ASIDE}", "display_kind": "hidden",
                  "_compressed_summary": True},
                 {"role": "assistant", "content": NOTE_REPLY, "display_kind": "hidden"}]
         db.archive_and_compact(tip, note, covered_ids=ids)
@@ -62,7 +66,7 @@ def set_aside(home: Path, chat_id: str) -> int:
     return len(ids)
 
 
-def old_rows(rows: Sequence[Any], home: Any) -> list[int]:
+def old_rows(rows: Sequence[Any]) -> list[int]:
     """The ids of the rows to set aside: Pulse's turns (its ask and what
     followed, up to the next user row) but the newest few, and the note of
     the last time; [] while they still fit."""
@@ -71,31 +75,35 @@ def old_rows(rows: Sequence[Any], home: Any) -> list[int]:
         if row["role"] == "user" or not turns:
             turns.append([])
         turns[-1].append(row)
-    flags = room_memory.pulse_asks(home, [turn[0]["content"] for turn in turns])
-    ours = [turn for turn, flag in zip(turns, flags) if turn[0]["role"] == "user" and (flag or _hidden_ask(turn[0]))]
+    ours = [turn for turn in turns if _is_ask(turn[0])]
     sizes = [sum(int(row["bytes"] or 0) for row in turn) for turn in ours]
     if sum(sizes) <= MAX_BYTES:
         return []
     kept = room = 0
     for size in reversed(sizes):
-        if kept == KEEP_TURNS or room + size > KEEP_BYTES:
-            break
+        if kept and (kept == KEEP_TURNS or room + size > KEEP_BYTES):
+            break  # the newest stays however long it is
         kept, room = kept + 1, room + size
+    if kept == len(ours):
+        return []
     notes = [turn for turn in turns if _is_note(turn[0])]
     return sorted(int(row["id"]) for turn in ours[:len(ours) - kept] + notes for row in turn)
 
 
-def _hidden_ask(row: Any) -> bool:
-    """A Pulse ask its store can't vouch for (sent before it kept digests):
-    one with Pulse's tag that nobody typed."""
+def _is_ask(row: Any) -> bool:
+    """A turn Pulse sent: Pulse's tag in a message nobody typed. The user
+    quoting one isn't hidden. One that Hermes put its own summary in
+    (compacting, it can join the two) stays: that may be all that's left of
+    what the user wrote before."""
     text = row["content"]
-    return (row["display_kind"] == "hidden" and isinstance(text, str) and room_memory.PULSE_NAME in text
-            and room_memory.PULSE_TAG.search(text) is not None)
+    return (row["role"] == "user" and row["display_kind"] == "hidden" and isinstance(text, str)
+            and room_memory.PULSE_NAME in text and room_memory.PULSE_TAG.search(text) is not None
+            and NOTE_MARK not in text)
 
 
 def _is_note(row: Any) -> bool:
     return (row["role"] == "user" and row["display_kind"] == "hidden" and isinstance(row["content"], str)
-            and row["content"].endswith(NOTE_TAIL))
+            and row["content"].endswith(room_memory.PULSE_ASIDE))
 
 
 def _note_head() -> str:

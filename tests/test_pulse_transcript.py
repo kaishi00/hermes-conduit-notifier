@@ -46,6 +46,7 @@ def chat(live, tmp_path, monkeypatch):  # noqa: F811
     live.home = tmp_path
     live.hermes = Store(live.db.path)
     monkeypatch.setattr(transcript.hermes_store, "open_store", lambda home: live.hermes)
+    monkeypatch.setattr(transcript.hermes_store, "can", lambda method: True)
     return live
 
 
@@ -87,6 +88,43 @@ def test_a_chat_that_fits_and_one_the_user_filled_are_left_alone(chat):
         chat.db.message("user", BIG)
         chat.db.message("assistant", BIG)
     assert transcript.set_aside(chat.home, SID) == 0 and not chat.hermes.calls
+
+
+def test_the_newest_turn_stays_however_long(chat):
+    pulse_turn(chat, 1)
+    pulse_turn(chat, 2, size="x" * 70_000)
+    assert transcript.set_aside(chat.home, SID) == 2
+    assert texts(chat)[-2:] == ["Pulse report p00000002", "report 2"]
+    assert transcript.set_aside(chat.home, SID) == 0  # nothing older left, the note included
+
+
+def test_what_the_user_quotes_and_hermes_own_summary_stay(chat):
+    for n in range(8):
+        pulse_turn(chat, n)
+    # The user pastes a whole ask back; Hermes joined its summary with one.
+    chat.db.message("user", f"What is this? Pulse report p00000001-1. {BIG}")
+    chat.db.message("assistant", "A report.")
+    chat.db.message("user", f"{transcript.NOTE_HEAD} The user moves in May.\n\nPulse report p00000001-1. {BIG}",
+                    display_kind="hidden")
+    assert transcript.set_aside(chat.home, SID) == 12
+    assert texts(chat)[-3:] == ["What is this? Pulse re", "A report.", transcript.NOTE_HEAD[:22]]
+
+
+def test_the_note_is_no_news_to_a_memory_provider(chat):
+    for n in range(8):
+        pulse_turn(chat, n)
+    transcript.set_aside(chat.home, SID)
+    note = chat.hermes.calls[0][1]
+    said = {"role": "user", "content": "I moved."}
+    assert transcript.room_memory.without_pulse(chat.home, [*note, said]) == [said]
+    assert transcript.room_memory.without_pulse(chat.home, note) == []
+
+
+def test_a_hermes_that_cant_is_left_alone(chat, monkeypatch):
+    for n in range(8):
+        pulse_turn(chat, n)
+    monkeypatch.setattr(transcript.hermes_store, "can", lambda method: False)
+    assert transcript.set_aside(chat.home, SID) == 0
 
 
 def test_the_last_note_goes_with_the_next_ones(chat):
@@ -141,6 +179,8 @@ def test_the_turn_still_goes_when_trimming_fails(chat, monkeypatch):
     def broken(home):
         raise RuntimeError("locked")
 
+    for n in range(8):
+        pulse_turn(chat, n)
     monkeypatch.setattr(transcript.hermes_store, "open_store", broken)
     row = pulse._send(chat.store, kind=pulse.PROBE, chat_id=SID, text=lambda tag: pulse.PROBE_TEXT.format(tag=tag))
     assert row["state"] == store.SUBMITTED and len(chat.sent()) == 1

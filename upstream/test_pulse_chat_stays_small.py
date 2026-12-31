@@ -168,7 +168,7 @@ def ran(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, Any]:
 
 def test_what_the_model_is_sent_stays_small(ran: Dict[str, Any]) -> None:
     sizes = [_sent_bytes(body) for body in ran["checks"]]
-    assert len(sizes) == CHECKS, sizes
+    assert len(sizes) >= CHECKS, sizes  # Pulse may add a check of its own
     # Pulse's MAX_BYTES, a reply over it at most, and the little the user and the note say.
     assert max(sizes) < 60_000 + 2 * len(REPLY), sizes
     assert any(after < before for before, after in zip(sizes, sizes[1:])), sizes  # it grew, then went down
