@@ -304,7 +304,8 @@ function describeAnchor(c) {
 		}
 		return `${c.mark ? `${describeMark(c.mark)} on ` : ""}${typeof c.t === "number" ? `${moment(c.t)} of ` : ""}${c.asset.title} v${c.asset.version} from the shelf`;
 	}
-	if (c.film) return `the whole film (${c.seenIn ?? "the Cut"})`;
+	const seenIn = `${c.seenIn ?? "the Cut"}${c.cutVersion ? `, version ${c.cutVersion}` : ""}`;
+	if (c.film) return `the whole film (${seenIn})`;
 	if (c.cutFrames) {
 		const [a, b] = c.cutFrames;
 		const named = c.sounds?.length ? `the sound${c.sounds.length > 1 ? "s" : ""} ${c.sounds.map((x) => x.id ?? x.file).join(", ")} at ` : "the sound at ";
@@ -312,7 +313,7 @@ function describeAnchor(c) {
 		const fps = c.fps ?? 30;
 		const when = a === b ? `${secs(a, fps)} s` : `${secs(a, fps)}–${secs(b + 1, fps)} s`;
 		const parts = (c.sceneParts ?? []).map((p) => `${p.scene} v${p.version} frames ${p.from_frame}${p.to_frame > p.from_frame ? "–" + p.to_frame : ""}`).join(", ");
-		return `${c.join ? `the join from ${c.join[0]} into ${c.join[1]}, ` : c.mark ? `${describeMark(c.mark)} on the frame at ` : ""}${track}${when} of ${c.seenIn ?? "the Cut"}${parts ? ` (${parts})` : ""}`;
+		return `${c.join ? `the join from ${c.join[0]} into ${c.join[1]}, ` : c.mark ? `${describeMark(c.mark)} on the frame at ` : ""}${track}${when} of ${seenIn}${parts ? ` (${parts})` : ""}`;
 	}
 	return `${c.object || (c.box ? "a region" : "the frame")} at ${(c.t ?? 0).toFixed(2)} s of ${c.scene} v${c.sceneVersion} on the Stage`;
 }
@@ -4438,6 +4439,38 @@ function memoryTrust() {
 		set: (f, k, a) => void m.set(`${f}\n${k}`, a)
 	};
 }
+/**
+* A film from before its Cuts were counted: the cuts it kept are numbered in the order they were kept, then the Working
+* Cut, so the count goes on from there, and what was said on one of them says its number too.
+*/
+function numberCuts(s) {
+	if (s.seq.cut !== void 0 && s.cutNumbers) return s;
+	const numbers = /* @__PURE__ */ new Map();
+	const counted = s.seq.cut !== void 0;
+	for (const c of [...s.passes, s.cuts.working]) {
+		if (!c?.key || numbers.has(c.key)) continue;
+		const n = counted ? c.version : numbers.size + 1;
+		if (n) numbers.set(c.key, n);
+	}
+	for (const c of [
+		...s.passes,
+		s.cuts.working,
+		s.cuts.approved
+	]) {
+		const n = c?.key ? numbers.get(c.key) : void 0;
+		if (c && n) c.version = n;
+	}
+	for (const n of [...s.notes, ...s.changes]) {
+		const version = n.cutKey ? numbers.get(n.cutKey) : void 0;
+		if (version) n.cutVersion ??= version;
+	}
+	if (!counted) s.seq = {
+		...s.seq,
+		cut: numbers.size
+	};
+	s.cutNumbers = Object.fromEntries(numbers);
+	return s;
+}
 var Production = class extends EventEmitter {
 	folder;
 	data;
@@ -4562,12 +4595,12 @@ var Production = class extends EventEmitter {
 					...n.status === "done" ? { done: true } : {}
 				}]
 			});
-			return {
+			return numberCuts({
 				...fresh,
 				...kept,
 				notes,
 				sceneUrl: pageAddressOf(kept.sceneUrl) ?? fresh.sceneUrl
-			};
+			});
 		} catch {
 			return fresh;
 		}
@@ -5452,7 +5485,7 @@ var Production = class extends EventEmitter {
 		if (items.length) {
 			const approved = items.filter((x) => this.s.scenes[x.id]?.approved === x.hash).length;
 			const len = c?.frames ? `, ${mmss(c.frames / fps)} long at ${fps} fps` : "";
-			out.push(`The Working Cut has ${plural(items.length, "shot")}${len}; ${approved} approved by ${this.person}, ${items.length - approved} not yet.`);
+			out.push(`The Working Cut${c?.version ? ` is version ${c.version}: it` : ""} has ${plural(items.length, "shot")}${len}; ${approved} approved by ${this.person}, ${items.length - approved} not yet.`);
 		} else if (plan.scenes.length) out.push(`The plan lists ${plural(plan.scenes.length, "scene")}; none is in the Working Cut yet.`);
 		else if (!this.s.shelf.some((e) => e.approved && !e.declined)) out.push("Nothing is made yet: the plan has no scenes.");
 		const ap = this.s.cuts.approved;
@@ -6820,8 +6853,10 @@ var Production = class extends EventEmitter {
 		const a = await assemble(tools, join(this.data, "parts"), join(this.data, "cuts"), out, music, plan.musicIn ?? 0, fps, mix, audio);
 		const prev = this.s.cuts[kind];
 		if (kind === "working" && prev?.key && prev.file && prev.key !== a.key) this.remember(prev);
+		const cutVersion = this.versionOf(kind, a.key);
 		this.s.cuts[kind] = {
 			key: a.key,
+			...cutVersion ? { version: cutVersion } : {},
 			file: a.file,
 			frames: a.frames,
 			...fps !== 30 ? { fps } : {},
@@ -7315,6 +7350,19 @@ var Production = class extends EventEmitter {
 			status
 		};
 	}
+	/**
+	* The number of the Cut `key`: the one it was given before (an undo brings the same cut back under its own number),
+	* else the next for a Working Cut. An Approved Cut no Working Cut was has none.
+	*/
+	versionOf(kind, key) {
+		const known = this.s.cutNumbers?.[key];
+		if (known || kind === "approved") return known;
+		const next = this.s.seq.cut = (this.s.seq.cut ?? 0) + 1;
+		this.s.cutNumbers = Object.fromEntries([...Object.entries(this.s.cutNumbers ?? {}), [key, next]].slice(-500));
+		const { approved } = this.s.cuts;
+		if (approved?.key === key) approved.version = next;
+		return next;
+	}
 	/** The Cut a window shows: by id, or a Working Cut that was replaced while the window kept showing it (by its key). */
 	cutSeen(id, key) {
 		const c = this.cutById(id);
@@ -7663,6 +7711,7 @@ var Production = class extends EventEmitter {
 			}
 			return {
 				cut: name,
+				cut_version: c.version,
 				fps,
 				seconds: +len.toFixed(4),
 				frames,
@@ -7683,6 +7732,7 @@ var Production = class extends EventEmitter {
 		const frames = fs.map(where);
 		return {
 			cut: name,
+			cut_version: c.version,
 			fps,
 			seconds: +len.toFixed(4),
 			frames,
@@ -7767,6 +7817,7 @@ var Production = class extends EventEmitter {
 				seenIn: this.cutName("working"),
 				cut: "working",
 				cutKey: c?.key ?? b.cutKey,
+				...c?.version ? { cutVersion: c.version } : {},
 				film: true
 			});
 		} else if (b.where === "cut") {
@@ -7792,6 +7843,7 @@ var Production = class extends EventEmitter {
 				seenIn: this.cutName(b.cut),
 				cut: b.cut,
 				cutKey: c.key,
+				...c.version ? { cutVersion: c.version } : {},
 				cutFrames: [f0, f1],
 				...fps !== 30 ? { fps } : {},
 				sceneParts: parts,
@@ -7987,8 +8039,21 @@ var Production = class extends EventEmitter {
 		if (c.kind === "keep") this.log(`unpinned ${describeAnchor(c)}`);
 		this.push();
 	}
+	/**
+	* Who a batch that names nobody can go to (a phone's Send all), the best first: the agents Studio can wake, else the
+	* ones still here, the one heard from last before the others (a bot that joined again under a new id, say).
+	*/
+	agentsToSendTo() {
+		const here = Object.values(this.s.agents).sort((a, b) => b.lastCall - a.lastCall).map((a) => ({
+			id: a.id,
+			c: this.deps.reach.capabilities(a)
+		})).filter((x) => !x.c.gone);
+		const live = here.filter((x) => x.c.live);
+		return (live.length ? live : here.slice(0, 1)).map((x) => x.id);
+	}
 	/** Sends the given drafts (default: all with words) as one batch: one note each, one poke for all. */
-	async submit(ids, to) {
+	async submit(ids, named) {
+		const [to = null, ...others] = named ? [named] : this.agentsToSendTo();
 		const list = this.s.changes.filter((c) => (!ids || ids.includes(c.id)) && c.kind === "change" && c.status === "draft" && c.text.trim());
 		if (!list.length) return null;
 		const batch = `B-${++this.s.seq.batch}`;
@@ -8013,14 +8078,26 @@ var Production = class extends EventEmitter {
 		}
 		this.log(`${batch} sent: ${notes.length} change${notes.length > 1 ? "s" : ""}`);
 		this.passBefore(batch, notes.find((n) => n.cut === "working" && n.cutKey)?.cutKey);
-		await this.deliver(notes);
+		this.push();
+		let reached = await this.deliver(notes);
+		for (const other of others) {
+			if (reached) break;
+			for (const n of notes) Object.assign(n, {
+				to: other,
+				pokes: 0
+			});
+			reached = await this.deliver(notes);
+		}
+		if (!reached) for (const n of notes) n.to = to;
 		this.push();
 		return batch;
 	}
+	/** Tells the notes' agent about them; true when it was woken. */
 	async deliver(ns, answer) {
 		const n = ns[0];
-		if (!n) return;
-		const set = (d) => ns.forEach((x) => x.delivery = d);
+		if (!n) return false;
+		const set = (d) => (ns.forEach((x) => x.delivery = d), false);
+		let reached = false;
 		const a = n.to ? this.s.agents[n.to] : void 0;
 		if (!a) return set("waiting for an agent to be picked");
 		const caps = this.deps.reach.capabilities(a);
@@ -8048,10 +8125,12 @@ var Production = class extends EventEmitter {
 				};
 			}
 			ns.forEach((x) => x.pokes = (x.pokes || 0) + 1);
+			reached = r.ok;
 			set(r.ok ? "sent to the session" : `queued (${r.why}); the agent gets it when it next checks`);
 			if (shown && !r.ok) this.chatLine(a.id, "studio", `Not delivered yet: ${r.why}. ${a.name} gets it when it next checks.`);
 		} else set(`queued: ${caps.why || `${a.name} gets it when it next checks`}`);
 		this.log(`${n.batch ?? n.id} to ${a.name}: ${n.delivery}`);
+		return reached;
 	}
 	/** Notes sent to this agent earlier and never closed (a poke that didn't reach it, say): named too, so none is left open. */
 	stillOpen(agentId, ns) {
@@ -8145,6 +8224,7 @@ var Production = class extends EventEmitter {
 			seenIn: this.cutName("working"),
 			cut: "working",
 			cutKey: c?.key,
+			...c?.version ? { cutVersion: c.version } : {},
 			film: true,
 			thread: []
 		};
@@ -8202,6 +8282,7 @@ var Production = class extends EventEmitter {
 			seenIn: this.cutName("working"),
 			cut: "working",
 			cutKey: c?.key,
+			...c?.version ? { cutVersion: c.version } : {},
 			film: true
 		};
 		const { id: _id, kind: _kind, status: _status, created: _created, text: _text, ...anchorOnly } = where;
@@ -8906,6 +8987,7 @@ var Production = class extends EventEmitter {
 			} } : {})(this.outOfStep()),
 			...((offer) => offer ? { no_cut: offer } : {})(this.noCutOffer()),
 			read_first: mine.some((n) => n.batch) ? `Notes that share a batch were sent together: ${this.person} decided them as one set. Work out how they affect each other (new music can change where cuts belong; taking out a range moves everything after it) before you change anything, then make them all. Never undo anything under keep.` : void 0,
+			working_cut_version: this.s.cuts.working?.version,
 			notes: mine.map((n) => ({
 				id: n.id,
 				batch: n.batch,
@@ -8928,6 +9010,7 @@ var Production = class extends EventEmitter {
 				frame: n.t == null ? void 0 : n.asset ? n.fps ? clipFrame(n.t, n.fps) : void 0 : Math.round(n.t * (n.fps ?? (n.cutFrames ? 30 : this.fps()))),
 				...n.asset && n.fps && n.t != null ? { clip_fps: n.fps } : {},
 				track: n.track,
+				cut_version: n.cutVersion,
 				cut_frames: n.cutFrames,
 				...n.cutFrames ? { cut_fps: n.fps ?? 30 } : {},
 				scene_ranges: this.withClips(n.sceneParts, n.fps),
@@ -9824,12 +9907,6 @@ var Films = class {
 	}
 };
 // src/main/studio/acts.ts
-/**
-* What the person does to a film, as plain data: the Studio window sends these (index.ts), the phone's acts come back
-* as them through the film's copy on Hermes (mirror.ts), and the engine on a Hermes host does them for a film whose
-* home is there. `actOn` does every one that needs no window or local app: a file dialog, the folder in Explorer,
-* Codex and Claude Code, and the Room's docked chat stay with the window, and `actOn` answers NOT_HERE for those.
-*/
 /** An act only the window can do (a dialog, the folder, Codex or Claude Code). */
 var NOT_HERE = Symbol("not here");
 async function actOn(p, a, hooks = {}) {
