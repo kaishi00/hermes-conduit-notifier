@@ -281,6 +281,19 @@ class _Store:
     def get_messages(self, session_id: str) -> list:
         return [row.as_wire_row() for row in self._handle.messages.read_transcript(session_id)]
 
+    def get_compression_tip(self, session_id: str) -> str:
+        return self._handle.lineage.tip(session_id)
+
+    def archive_and_compact(self, session_id: str, compacted_messages: list, *, covered_ids: list) -> int:
+        """Archives the rows in ``covered_ids`` as compacted (kept and
+        searchable, no longer sent) and puts ``compacted_messages`` ahead of
+        every other live row, in one write; the rows live after it."""
+        module = _hermes("persistence.conversation.messages")
+        result = self._handle.messages.compact(
+            session_id, [module.NewMessage.from_live(message) for message in compacted_messages],
+            coverage=module.HeldCoverage(covered_ids=tuple(covered_ids)))
+        return int(getattr(result, "active_count", 0) or 0)
+
     def append_messages_batch(self, session_id: str, messages: list) -> int:
         if not messages:
             return 0

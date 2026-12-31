@@ -3898,6 +3898,16 @@ chat in another profile adds it to the one Pulse on the host.
 `GET /pulse/memory`'s items say `asked` (`chat`, `screen`, or `""` for what
 memory found), and capabilities list `pulse_asks`.
 
+## Pulse's chat stays small
+
+Every report, brief and follow-up is a turn in Pulse's one hidden chat, and
+Hermes sends a chat's whole history with each turn. Pulse keeps what it needs
+in its own store, so before a turn, once its earlier ones there take more than
+about 60 KB, it archives all but the newest few through Hermes' own store, as
+Hermes' compaction does but without a model: they stay in the chat's history
+and in search, and are no longer sent. What you wrote in that chat, and the
+answers, stay. A chat that grew too long to compact recovers at the next turn.
+
 ## Pulse and memory providers (plugin 0.147.1+)
 
 Pulse's reports, morning briefs, follow-ups and delivery checks are hidden

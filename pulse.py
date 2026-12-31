@@ -80,6 +80,7 @@ from . import pulse_report as report
 from . import pulse_spots as spots
 from . import pulse_store as store
 from . import pulse_tools as tools
+from . import pulse_transcript as transcript
 
 logger = logging.getLogger(__name__)
 
@@ -1195,7 +1196,35 @@ def _sender(pulse_store: store.PulseStore) -> Callable[[str, str], host.Sent]:
     """Sends a Pulse turn on this profile, on the model Settings > Pulse picked."""
     profile = str(getattr(_ctx, "profile_name", "") or "")
     model = turn_model(pulse_store)
-    return lambda chat_id, body: host.send(chat_id, body, profile=profile, model=model)
+
+    def send(chat_id: str, body: str) -> host.Sent:
+        _set_aside(pulse_store, chat_id)
+        return host.send(chat_id, body, profile=profile, model=model)
+
+    return send
+
+
+def _set_aside(pulse_store: store.PulseStore, chat_id: str) -> None:
+    """Archives Pulse's older turns in its chat when they take too much room
+    (pulse_transcript), so a turn gets through whether or not Hermes can
+    compact the chat. Not while a turn runs there: the next one does it. A
+    failure leaves the chat as it is, and the turn goes all the same."""
+    home = Path(get_hermes_home())
+    try:
+        # The attempt about to go is recorded already.
+        if len(pulse_store.in_flight()) > 1 or _turn_running(home, chat_id):
+            return
+        transcript.set_aside(home, chat_id)
+    except Exception:  # noqa: BLE001 — Hermes' compaction may still manage
+        logger.warning("conduit_push: Pulse couldn't set its older messages aside", exc_info=True)
+
+
+def _turn_running(home: Path, chat_id: str) -> bool:
+    """Whether a turn this process saw start is still running in the chat."""
+    since = time.time() - delivery.STUCK_S
+    with _turns_lock:
+        running = {session for (session, _), started in _started.items() if started >= since}
+    return bool(running) and not running.isdisjoint(hermes.chain_ids(home, chat_id))
 
 
 def _send(pulse_store: store.PulseStore, *, kind: str, chat_id: str, text: Any) -> dict:
