@@ -15,6 +15,13 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.366.3 (2026-12-31)
+
+### Fixes
+
+- Two notes a bot passed on no longer show up together as a message from you
+  after Hermes shortens a long chat.
+
 ## 0.366.2 (2026-12-31)
 
 ### Fixes
