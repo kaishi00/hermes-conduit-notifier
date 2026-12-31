@@ -107,6 +107,7 @@ def test_a_stalled_machine_is_tried_again_and_a_dead_one_named(tmp_path: Path) -
     kind, reason, field, detail = said["seated"]
     assert (kind, field) == ("AuthorityRefusal", "socket")
     assert reason == detail and reason.startswith("The live connection (/api/ws) didn't open in ")
+    assert reason.endswith(" (2 tries). The saved address and sign-in work.")
     kind, reason, field, detail = said["disbanded"]
     assert (kind, reason, field) == ("AuthorityRefusal", "peer_unreachable", "request")
     assert detail.startswith("The saved address didn't answer")

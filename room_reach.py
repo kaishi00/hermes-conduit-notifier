@@ -100,7 +100,7 @@ def _resolve(own: Callable[..., Any]) -> Callable[..., Any]:
 def _lookup_failure(exc: Exception, took: str) -> str:
     reason = getattr(exc, "reason", None)
     if isinstance(reason, str) and reason not in VAGUE:  # sign_in_required, asleep: Hermes knows why
-        return f"The saved connection can't be used ({reason[:60]})."
+        return f"The saved connection can't be used ({' '.join(reason.split())[:60]})."
     # Hermes raises its own error over the wait's timeout, which stays as the context.
     if isinstance(exc.__context__, TimeoutError):
         return f"The saved connection's sign-in or SSH tunnel wasn't ready after {took}."
@@ -134,7 +134,7 @@ def _socket_failure(exc: Exception, target: Any, took: str, tries: int) -> tuple
         return "address", f"The saved address didn't answer the sign-in check, after {took}{again}."
     if isinstance(exc, TimeoutError):
         # With a sign-in, that address has just handed out the ticket this socket carried.
-        fine = " The saved address and sign-in work." if "Authorization" in getattr(target, "headers", {}) else ""
+        fine = " The saved address and sign-in work." if "Authorization" in (getattr(target, "headers", None) or {}) else ""
         return "socket", f"The live connection (/api/ws) didn't open in {took}{again}.{fine}"
     if type(exc).__module__.split(".")[0] == "hermes_cli":  # Hermes asks for the socket's ticket first
         return "ticket", f"The machine gave no ticket for the live connection, after {took}{again}."

@@ -237,14 +237,26 @@ def test_a_refused_ticket_is_not_the_live_connection(hermes, reach):
     assert refusal.field == "ticket" and "no ticket" in refusal.reason
 
 
-def test_every_sentence_fits_a_refusal(reach):
+def test_every_sentence_fits_a_refusal(hermes, reach):
     target = types.SimpleNamespace(headers={"Authorization": "x"})
     refused = Exception()
     refused.response = types.SimpleNamespace(status_code=502)
     httpx = type("ReadTimeout", (Exception,), {"__module__": "httpx"})()
-    for exc in (TimeoutError(), OSError(), refused, httpx, ValueError()):
-        step, sentence = reach._socket_failure(exc, target, "120 s", 2)
+    notes = [reach._socket_failure(exc, target, "120 s", 2)
+             for exc in (TimeoutError(), OSError(), refused, httpx, ValueError())]
+    notes += [("lookup", reach._lookup_failure(MachineUnreachable(reason), "120 s"))
+              for reason in ("unreachable", "ssh_auth\n" * 40)]
+    hermes.link.steps["answer"] = _raises(TimeoutError())
+    with pytest.raises(TimeoutError) as caught:
+        hermes.link._answer("ws", "groups.capabilities", {}, 20.0)
+    notes.append(reach.noted(caught.value))
+    for step, sentence in notes:
         assert len(step) <= 80 and len(sentence) <= 160 and "\n" not in sentence
+
+
+def test_a_target_without_headers_still_names_the_step(reach):
+    step, sentence = reach._socket_failure(TimeoutError(), types.SimpleNamespace(headers=None), "20 s", 2)
+    assert step == "socket" and "sign-in" not in sentence
 
 
 def test_uninstall_gives_hermes_its_own_back(hermes):
