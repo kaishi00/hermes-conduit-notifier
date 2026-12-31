@@ -15,6 +15,16 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.365.0 (2026-12-31)
+
+### Fixes
+
+- Send all from the iPhone, for a Studio film kept on this host, goes to an agent Studio can wake instead of waiting unsent, and on to the next when one can't be reached.
+
+### New and improved
+
+- Each Working Cut of a Studio film kept on this host has a number, so you and your agents mean the same version.
+
 ## 0.364.7 (2026-12-31)
 
 ### Fixes
