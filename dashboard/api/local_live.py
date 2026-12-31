@@ -23,7 +23,17 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response, WebSocket
 
-from . import core, local_live_agent, local_live_own_model, local_live_read_back, pairing, speech_server
+from . import (
+    core,
+    grok_live,
+    local_live_agent,
+    local_live_minicpm,
+    local_live_omni,
+    local_live_own_model,
+    local_live_read_back,
+    pairing,
+    speech_server,
+)
 
 logger = core.logger
 router = core.router
@@ -483,10 +493,14 @@ class _LocalLiveCall:
         # answers the call and hands the work to Hermes through the call's
         # tools. None keeps one Hermes turn per utterance.
         self.agent: Optional[local_live_agent._LocalLiveAgent] = None
-        # The relay's local_live_own_model._LocalLiveOwnModel, when the
-        # profile's speech server answers agent calls with its own model:
-        # it is told of the agent's setup and notes.
+        # The relay's local_live_own_model._LocalLiveOwnModel (or
+        # local_live_minicpm.LocalLiveMiniCPM), when the profile's speech
+        # server answers agent calls with its own model: it is told of the
+        # agent's setup and notes.
         self.own_model: Any = None
+        self.video = local_live_omni.LocalLiveVideoState()
+        self.utterance_audio = local_live_omni.UtteranceAudioBuffer()
+        self.mic_muted: Optional[bool] = None
 
     async def send(self, payload: Dict[str, Any]) -> bool:
         if self.closed:
@@ -519,6 +533,16 @@ class _LocalLiveCall:
         """A frame from the phone: True for turn frames, which stay here."""
         if self.speaks and '"conversation.item.create"' in text:
             self._note_words(text)
+        elif not self.speaks and '"input_audio_buffer.append"' in text:
+            with contextlib.suppress(ValueError, RecursionError, AttributeError):
+                parsed_audio = json.loads(text)
+                if isinstance(parsed_audio, dict) and parsed_audio.get("type") == "input_audio_buffer.append":
+                    self.utterance_audio.append_24k_b64(parsed_audio.get("audio"))
+        elif not self.speaks and '"input_image_buffer.append"' in text:
+            with contextlib.suppress(ValueError, RecursionError, AttributeError):
+                parsed_img = json.loads(text)
+                if isinstance(parsed_img, dict) and parsed_img.get("type") == "input_image_buffer.append":
+                    self.video.add_frame(parsed_img.get("image"), "image/jpeg", pinned=True, source="photo")
         if '"conduit.' not in text:
             return False
         try:
@@ -529,6 +553,38 @@ class _LocalLiveCall:
         kind = frame.get("type") if isinstance(frame, dict) else None
         if not isinstance(kind, str) or not kind.startswith("conduit."):
             return False
+        if kind == "conduit.video.state":
+            state_note = self.video.set_state(frame.get("active"), frame.get("source"), frame.get("label"))
+            if state_note:
+                if self.agent is not None:
+                    self.agent.note(state_note)
+                if self.own_model is not None:
+                    await self.own_model.note(state_note)
+            return True
+        if kind == "conduit.audio.state":
+            muted = frame.get("muted")
+            if isinstance(muted, bool) and muted != self.mic_muted:
+                prev_muted = self.mic_muted
+                self.mic_muted = muted
+                if muted or prev_muted is True:
+                    mute_note = (
+                        "[Call environment: user muted their microphone.]"
+                        if muted
+                        else "[Call environment: user unmuted their microphone.]"
+                    )
+                    if self.agent is not None:
+                        self.agent.note(mute_note)
+                    if self.own_model is not None:
+                        await self.own_model.note(mute_note)
+            return True
+        if kind == "conduit.video.frame":
+            self.video.add_frame(
+                frame.get("data"),
+                frame.get("mime_type") or "image/jpeg",
+                pinned=frame.get("pinned") is True,
+                source=str(frame.get("source") or ""),
+            )
+            return True
         if kind.startswith(("conduit.agent", "conduit.tool.")):
             await self._agent_frame(kind, frame)
             return True
@@ -727,15 +783,23 @@ def local_live_status(
     The route reads ``in_call`` and ``last_request_at`` on the event loop,
     which owns the call registry, and passes them in."""
     server = speech_server.speech_server_status()
+    front = local_live_agent.local_live_front_model_status()
+    omni = local_live_omni.front_model_omni_settings()
+    omni_direct = bool(front.get("available") and omni.get("audio_input") and omni.get("speech_available"))
+    video_ready = bool(
+        (server.get("available") and server.get("video") and (server.get("own_model") or server.get("protocol") == local_live_minicpm.MAP_REALTIME_SUBPROTOCOL))
+        or (front.get("available") and omni.get("vision") and (server.get("available") or omni_direct))
+    )
     auth_ready = bool(_local_live_auth_state.get("ready"))
     reason = None if auth_ready else str(_local_live_auth_state.get("reason") or LOCAL_LIVE_UNAVAILABLE)
     if auth_ready and not _local_live_profile_can_carry_key(profile):
         auth_ready = False
         reason = LOCAL_LIVE_PROFILE_NAME_REASON
-    if reason is None and not server.get("available"):
-        reason = server.get("reason")
+    can_call = bool(server.get("available") or omni_direct)
+    if reason is None and not can_call:
+        reason = omni.get("speech_reason") or front.get("reason") or server.get("reason")
     return {
-        "available": auth_ready and bool(server.get("available")),
+        "available": auth_ready and can_call,
         "reason": reason,
         "model_path": LOCAL_LIVE_MOUNT + LOCAL_LIVE_MODEL_PATH,
         "model_name": LOCAL_LIVE_MODEL_ID,
@@ -744,7 +808,18 @@ def local_live_status(
         "api_key": local_live_key(profile) if auth_ready and server.get("configured") else None,
         "speech_server": server,
         # Agent mode's fast model; without one, Hermes answers each turn.
-        "front_model": local_live_agent.local_live_front_model_status(),
+        "front_model": front,
+        "omni": {
+            "audio_input": omni["audio_input"],
+            "vision": omni["vision"],
+            "speech_url": omni["speech_url"],
+            "speech_model": omni["speech_model"],
+            "speech_voice": omni["speech_voice"],
+            "speech_available": omni["speech_available"],
+            "speech_reason": omni["speech_reason"],
+        },
+        "omni_direct": omni_direct,
+        "video": video_ready,
         "in_call": (_local_live_active_call(profile or "") is not None) if in_call is None else in_call,
         "last_request_at": (_local_live_last_request.get(_local_live_profile_key(profile))
                             if last_request_at is None else last_request_at),
@@ -816,14 +891,81 @@ async def post_local_live_key(request: Request, response: Response, profile: Opt
     return {"ok": True, "api_key": key}
 
 
+def _local_live_call_setup(profile: Optional[str], speaks: bool) -> Tuple[str, str, str, Optional[speech_server.SpeechServerSetup], Dict[str, Any]]:
+    """Resolves one ``/local-live/socket`` connection inside ``profile``'s scope:
+    ``(transport, url, key, drive, server_settings)`` where ``transport`` is
+    ``"speech_server"`` or ``"direct_omni"``."""
+    server_settings = speech_server._speech_server_settings()
+    if str(server_settings.get("url") or "").strip():
+        url, key, drive = speech_server._speech_server_call_setup(profile)
+        return "speech_server", url, key, drive, server_settings
+    if not speaks:
+        front = local_live_agent.local_live_front_model_status()
+        omni = local_live_omni.front_model_omni_settings()
+        if front.get("available") and omni.get("audio_input") and omni.get("speech_available"):
+            speech_server._speech_server_limiter.acquire(core._limiter_key(profile))
+            return "direct_omni", "", "", None, {}
+    url, key, drive = speech_server._speech_server_call_setup(profile)
+    return "speech_server", url, key, drive, server_settings
+
+
 @router.websocket("/local-live/socket")
 async def local_live_socket(ws: WebSocket) -> None:
-    """A Local Live call: relayed to the speech server like Classic voice, plus its turns."""
+    """A Local Live call: relayed to the speech server (or direct omni front
+    model + HTTP speech endpoint) like Classic voice, plus its turns."""
+    authorized = await grok_live._ws_authorized(ws)
+    if not authorized:
+        try:
+            speech_server._speech_server_auth_failure_limiter.acquire("")
+        except core.TokenError:
+            await ws.close(code=speech_server.SPEECH_SERVER_CLOSE_UNAUTHORIZED)
+            return
+    await ws.accept()
+    profile = (ws.query_params.get("profile") or "").strip() or None
+    speaks = ws.query_params.get("mode") == "speak"
 
-    async def relay(refuse: Callable[[int, str], Any], url: str, key: str, profile: Optional[str],
-                    drive: Optional[speech_server.SpeechServerSetup] = None) -> None:
+    async def refuse(code: int, reason: str) -> None:
+        with contextlib.suppress(Exception):
+            await ws.close(code=code, reason=grok_live._close_reason(reason))
+
+    if not authorized:
+        await refuse(speech_server.SPEECH_SERVER_CLOSE_UNAUTHORIZED, "Dashboard sign-in required")
+        return
+    try:
+        profile = await core._conduit_route_profile(ws, profile)
+    except HTTPException as exc:
+        await refuse(
+            speech_server.SPEECH_SERVER_CLOSE_FAILED if exc.status_code >= 500 else speech_server.SPEECH_SERVER_CLOSE_REFUSED,
+            str(exc.detail),
+        )
+        return
+    try:
+        transport, url, key, drive, server_settings = await asyncio.wait_for(
+            core._run_scoped(profile, lambda: _local_live_call_setup(profile, speaks), speech_server._speech_server_executor),
+            timeout=speech_server.SPEECH_SERVER_SETUP_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        await refuse(speech_server.SPEECH_SERVER_CLOSE_UNREACHABLE, "The Hermes host timed out reading the speech server settings")
+        return
+    except core.TokenError as exc:
+        code = speech_server.SPEECH_SERVER_CLOSE_RATE_LIMITED if exc.status == 429 else speech_server.SPEECH_SERVER_CLOSE_NOT_CONFIGURED
+        await refuse(code, str(exc))
+        return
+    except HTTPException as exc:
+        await refuse(speech_server.SPEECH_SERVER_CLOSE_REFUSED, str(exc.detail))
+        return
+    except Exception as exc:
+        logger.warning("Local Live socket setup failed: %s", type(exc).__name__)
+        await refuse(speech_server.SPEECH_SERVER_CLOSE_FAILED, f"The speech server relay failed on the host ({type(exc).__name__})")
+        return
+
+    open_key = core._limiter_key(profile)
+    if not speech_server._speech_server_take_open(open_key):
+        await refuse(speech_server.SPEECH_SERVER_CLOSE_RATE_LIMITED, "Too many speech server connections are open on this host")
+        return
+    try:
         _local_live_start_auth()
-        call = _LocalLiveCall(ws, _local_live_profile_key(profile), speaks=ws.query_params.get("mode") == "speak")
+        call = _LocalLiveCall(ws, _local_live_profile_key(profile), speaks=speaks)
 
         async def to_phone(text: str) -> None:
             async with call.send_lock:
@@ -832,25 +974,36 @@ async def local_live_socket(ws: WebSocket) -> None:
         async def fail(reason: str) -> None:
             await refuse(speech_server.SPEECH_SERVER_CLOSE_REFUSED, reason)
 
-        # A live call's turns, should its server only read text back, or
-        # from the start when the profile has the plugin run them.
-        read_back = None if call.speaks else local_live_read_back._LocalLiveReadBack(call, to_phone, fail, drive=drive)
-        if read_back is not None and getattr(drive, "answers", False):
-            # The server's own model answers a call in agent mode; the
-            # read-back stays for one that isn't.
-            read_back = local_live_own_model._LocalLiveOwnModel(call, to_phone, read_back, drive)
         if not _local_live_register(call):
             call.close()
             await fail("A Local Live call is already running on this Hermes profile")
             return
         try:
-            await speech_server._speech_server_relay(ws, refuse, url, key, intercept=call.intercept, send_lock=call.send_lock,
-                                       read_back=read_back, drive=drive)
+            if transport == "direct_omni":
+                direct_relay = local_live_omni.LocalLiveDirectOmniRelay(ws, call, profile or "")
+                await direct_relay.run(refuse)
+                return
+
+            read_back: Any = None
+            if not call.speaks:
+                if local_live_minicpm.is_minicpm_protocol(server_settings, url):
+                    omni_mode = local_live_minicpm.speech_server_supports_video(server_settings, url)
+                    read_back = local_live_minicpm.LocalLiveMiniCPM(
+                        call, to_phone, fail, server_settings, omni_mode=omni_mode
+                    )
+                else:
+                    read_back = local_live_read_back._LocalLiveReadBack(call, to_phone, fail, drive=drive)
+                    if getattr(drive, "answers", False):
+                        read_back = local_live_own_model._LocalLiveOwnModel(call, to_phone, read_back, drive)
+            await speech_server._speech_server_relay(
+                ws, refuse, url, key, intercept=call.intercept, send_lock=call.send_lock,
+                read_back=read_back, drive=drive
+            )
         finally:
             call.close()
             _local_live_unregister(call)
-
-    await speech_server._speech_server_socket(ws, relay)
+    finally:
+        speech_server._speech_server_give_open(open_key)
 
 
 def _local_live_request_profile(request: Request) -> str:

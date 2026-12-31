@@ -211,6 +211,8 @@ def test_every_capability_names_a_served_route_family():
         "local-live": "/local-live/",
         # Agent mode: the call's tools for an engine with its own front model.
         "local-live-agent": "/local-live/v1/tools",
+        "local-live-omni": "/local-live/status",
+        "local-live-video": "/local-live/socket",
         "artifacts": "/artifacts",
         "artifact-video-audio": "/artifacts",
         "artifact-remove": "/artifacts/removed",

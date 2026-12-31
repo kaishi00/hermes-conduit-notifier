@@ -382,6 +382,13 @@ ROUTE_CAPABILITIES = (
     "room-images",
     "speech-server",
     "local-live-agent",
+    # Local Live omni front model: raw input_audio WAV soft tokens, vision
+    # frames and direct HTTP /audio/speech synthesis (local_live_omni.py).
+    "local-live-omni",
+    # Local Live live video (1 fps camera or screen) and still photos on
+    # /local-live/socket (conduit.video.state, conduit.video.frame) and
+    # MiniCPM-o 5.5 map.realtime speech servers (local_live_minicpm.py).
+    "local-live-video",
     "artifacts",
     # GET /artifacts?kind=videos|audios: the video and audio kinds on their
     # own, beside Images and Files (hermes-conduit#3856). Older Conduits

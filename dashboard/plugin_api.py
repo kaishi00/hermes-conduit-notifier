@@ -22,6 +22,10 @@ they run:
     local_live_agent      Local Live agent mode: a fast front model in front of
                           Hermes
     local_live_own_model  Local Live on a speech server whose own model answers
+    local_live_omni       Local Live omni front model: direct audio soft
+                          tokens, live video frames and HTTP speech synthesis
+    local_live_minicpm    Local Live on a MiniCPM-o 5.5 map.realtime speech
+                          server
     voice_calls           Voice transcripts and call end: a live call's turns
                           saved into its chat
     chats                 Chat takeover, where in Conduit a message was sent,

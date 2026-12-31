@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
-from . import capabilities, core, gemini_qwen_live, local_live, speech_server
+from . import capabilities, core, gemini_qwen_live, local_live, local_live_omni, speech_server
 
 logger = core.logger
 router = core.router
@@ -211,13 +211,25 @@ def local_live_front_model_status() -> Dict[str, Any]:
     raw_effort = settings.get("reasoning_effort")
     # As it's set, valid or not, so Conduit can show it and change it.
     effort = "none" if raw_effort is False else str(raw_effort or "").strip() or None
+    omni = local_live_omni.front_model_omni_settings(settings)
+    extra: Dict[str, Any] = {}
+    if omni["audio_input"] or omni["vision"] or omni["speech_url"] is not None:
+        extra = {
+            "audio_input": omni["audio_input"],
+            "vision": omni["vision"],
+            "speech_url": omni["speech_url"],
+            "speech_model": omni["speech_model"],
+            "speech_voice": omni["speech_voice"],
+            "speech_available": omni["speech_available"],
+            "speech_reason": omni["speech_reason"],
+        }
     try:
         local_live_front_model_target(settings)
     except core.TokenError as exc:
         return {"configured": configured, "available": False, "base_url": base_url, "model": model,
-                "has_key": has_key, "reasoning_effort": effort, "reason": str(exc) if configured else None}
+                "has_key": has_key, "reasoning_effort": effort, "reason": str(exc) if configured else None, **extra}
     return {"configured": True, "available": True, "base_url": base_url, "model": model, "has_key": has_key,
-            "reasoning_effort": effort, "reason": None}
+            "reasoning_effort": effort, "reason": None, **extra}
 
 
 def _local_live_sorted_keys(value: Any) -> Any:
@@ -311,16 +323,31 @@ class _LocalLiveAgent:
                  "content": json.dumps({"status": "interrupted", "note": "The user spoke before this answered."})}
                 for call_id in owed]
 
+    @staticmethod
+    def _history_entry_chars(message: Dict[str, Any]) -> int:
+        content = message.get("content")
+        if isinstance(content, list):
+            # Active multimodal turn: base64 audio/image payloads are transient
+            # and normalized back to short plain text when reply() finishes, so
+            # count only their text parts against the text history budget.
+            text_len = sum(
+                len(p.get("text") or "")
+                for p in content
+                if isinstance(p, dict) and p.get("type") in ("text", "input_text")
+            )
+            return max(text_len, 64)
+        return len(json.dumps(message))
+
     def _append(self, message: Dict[str, Any]) -> None:
         self.history.append(message)
-        total = sum(len(json.dumps(m)) for m in self.history)
-        while self.history and (len(self.history) > LOCAL_LIVE_AGENT_MAX_HISTORY
-                                or total > LOCAL_LIVE_AGENT_MAX_HISTORY_CHARS):
-            total -= len(json.dumps(self.history.pop(0)))
+        total = sum(self._history_entry_chars(m) for m in self.history)
+        while len(self.history) > 1 and (len(self.history) > LOCAL_LIVE_AGENT_MAX_HISTORY
+                                         or total > LOCAL_LIVE_AGENT_MAX_HISTORY_CHARS):
+            total -= self._history_entry_chars(self.history.pop(0))
             # Never start on a tool result or an assistant's tool calls whose
             # user message went: the server would refuse the conversation.
-            while self.history and self.history[0].get("role") != "user":
-                total -= len(json.dumps(self.history.pop(0)))
+            while len(self.history) > 1 and self.history[0].get("role") != "user":
+                total -= self._history_entry_chars(self.history.pop(0))
 
     def resolve(self, call_id: str, output: str) -> bool:
         waiter = self.waiters.pop(call_id, None)
@@ -361,95 +388,159 @@ class _LocalLiveAgent:
             self.waiters.pop(call_id, None)
             raise
 
-    def _drop_unanswered(self, text: str) -> None:
-        if self.history and self.history[-1] == {"role": "user", "content": text}:
+    def _drop_unanswered(self, user_entry: Dict[str, Any]) -> None:
+        if self.history and self.history[-1] is user_entry:
             self.history.pop()
 
-    async def reply(self, call: Any, text: str, target: Tuple[str, str, str, Optional[str], Dict[str, str]]) -> Any:
+    @staticmethod
+    def replace_user_message_text(user_entry: Optional[Dict[str, Any]], text: str, *, had_visual: bool = False) -> None:
+        """Normalizes a turn's user history entry to plain text once the turn
+        finishes or off-path transcription completes, preserving multi-turn
+        prefix caching and single-slot ``input_audio`` servers."""
+        if not isinstance(user_entry, dict) or user_entry.get("role") != "user":
+            return
+        clean = " ".join((text or "").split())
+        if had_visual and clean and not clean.startswith("[Shared "):
+            clean = f"[Shared live video frame] {clean}"
+        elif had_visual and not clean:
+            clean = "[Shared live video frame]"
+        user_entry["content"] = clean or "[Spoken audio turn]"
+
+    async def reply(self, call: Any, text: str, target: Tuple[str, str, str, Optional[str], Dict[str, str]],
+                    *, wav_bytes: Optional[bytes] = None,
+                    video_frame: Optional[Tuple[str, str, str]] = None,
+                    turn_box: Optional[List[Dict[str, Any]]] = None) -> Any:
         """The front model's spoken answer to ``text``, as it streams. Raises
         _LocalLiveFrontUnavailable when the model failed before saying or
         doing anything (Hermes may take the words), and _LocalLiveReplyFailed
         when it failed after that: the reply is unfinished, and handing the
         words on could do again what a tool already did (notifier 1291)."""
+        utterance_buf = getattr(call, "utterance_audio", None)
+        video_buf = getattr(call, "video", None)
+        if wav_bytes is None and video_frame is None and (utterance_buf is not None or video_buf is not None):
+            has_buffered_audio = utterance_buf is not None and len(utterance_buf._pcm16_16k) > 0
+            has_buffered_video = video_buf is not None and (video_buf.active or video_buf.pinned_b64 is not None)
+            if has_buffered_audio or has_buffered_video:
+                try:
+                    omni_cfg = await core._run_scoped(
+                        getattr(call, "profile", None) or None,
+                        local_live_omni.front_model_omni_settings,
+                        speech_server._speech_server_executor,
+                    )
+                except Exception:
+                    omni_cfg = {}
+                if omni_cfg.get("audio_input") and utterance_buf is not None:
+                    wav_bytes = utterance_buf.take_wav()
+                elif utterance_buf is not None:
+                    utterance_buf.reset()
+                if omni_cfg.get("vision") and video_buf is not None:
+                    video_frame = video_buf.take_for_turn()
+
         self.generation += 1
         generation = self.generation
-        self._append({"role": "user", "content": text})
+        user_content = local_live_omni.build_multimodal_user_content(text, wav_bytes, video_frame)
+        user_entry: Dict[str, Any] = {"role": "user", "content": user_content}
+        if turn_box is not None:
+            turn_box.append(user_entry)
+        self._append(user_entry)
         said_anything = False
         ran_a_tool = False
+        seen_calls: set = set()
         budget = local_live.LOCAL_LIVE_MAX_REPLY_CHARS
-        for round_number in range(LOCAL_LIVE_AGENT_MAX_ROUNDS):
-            spoken: List[str] = []
-            tool_calls: Dict[int, Dict[str, Any]] = {}
-            completed = False
-            failed = False
-            try:
-                async with contextlib.aclosing(_local_live_front_stream(target, self.messages(), self.tools)) as stream:
-                    async for kind, value in stream:
-                        if generation != self.generation:
-                            # A reconnect took over: the new connection
-                            # starts with a conversation that alternates.
-                            if not said_anything and not tool_calls:
-                                self._drop_unanswered(text)
-                            return
-                        if kind == "text":
-                            # A model that never stops talking is cut off
-                            # like an over-long Hermes reply.
-                            value = value[:budget]
-                            budget -= len(value)
-                            spoken.append(value)
-                            said_anything = True
-                            yield value
-                            if budget <= 0:
+        try:
+            for round_number in range(LOCAL_LIVE_AGENT_MAX_ROUNDS):
+                spoken: List[str] = []
+                tool_calls: Dict[int, Dict[str, Any]] = {}
+                completed = False
+                failed = False
+                try:
+                    async with contextlib.aclosing(_local_live_front_stream(target, self.messages(), self.tools)) as stream:
+                        async for kind, value in stream:
+                            if generation != self.generation:
+                                # A reconnect took over: the new connection
+                                # starts with a conversation that alternates.
+                                if not said_anything and not tool_calls:
+                                    self._drop_unanswered(user_entry)
                                 return
-                        elif kind == "tool_call":
-                            slot = tool_calls.setdefault(value["index"], {"id": "", "name": "", "arguments": ""})
-                            slot["id"] = value.get("id") or slot["id"]
-                            slot["name"] = value.get("name") or slot["name"]
-                            slot["arguments"] += value.get("arguments") or ""
-                completed = True
-                for index, slot in tool_calls.items():
-                    slot["id"] = slot["id"] or f"call_{generation}_{index}"
-            except _LocalLiveFrontUnavailable as exc:
-                if said_anything or ran_a_tool:
-                    failed = True
-                    raise _LocalLiveReplyFailed(str(exc)) from exc
-                self._drop_unanswered(text)
-                raise
-            finally:
-                # What was said stays in the conversation, even when the user
-                # talked over it and the stream was dropped.
-                if spoken or (completed and tool_calls):
-                    content = "".join(spoken)
-                    if failed and content:
-                        # The next answer shouldn't take the fragment for a
-                        # finished reply. A fixed suffix, so the conversation
-                        # before it stays byte for byte for the prompt cache.
-                        content += LOCAL_LIVE_AGENT_CUT_OFF
-                    message: Dict[str, Any] = {"role": "assistant", "content": content}
-                    if completed and tool_calls:
-                        message["tool_calls"] = [
-                            {"id": slot["id"], "type": "function",
-                             "function": {"name": slot["name"], "arguments": slot["arguments"] or "{}"}}
-                            for _, slot in sorted(tool_calls.items()) if slot["name"]]
-                        if not message["tool_calls"]:
-                            del message["tool_calls"]
-                    self._append(message)
-            calls = [slot for _, slot in sorted(tool_calls.items()) if slot["name"]]
-            if not calls:
-                if round_number == 0 and not said_anything:
-                    # An empty answer (a wrong address that answers with a
-                    # web page, say) is a failure too: Hermes takes it.
-                    self._drop_unanswered(text)
-                    raise _LocalLiveFrontUnavailable("The fast model gave no answer")
-                return
-            for slot in calls:
+                            if kind == "text":
+                                # A model that never stops talking is cut off
+                                # like an over-long Hermes reply.
+                                value = value[:budget]
+                                budget -= len(value)
+                                spoken.append(value)
+                                said_anything = True
+                                yield value
+                                if budget <= 0:
+                                    return
+                            elif kind == "tool_call":
+                                slot = tool_calls.setdefault(value["index"], {"id": "", "name": "", "arguments": ""})
+                                slot["id"] = value.get("id") or slot["id"]
+                                slot["name"] = value.get("name") or slot["name"]
+                                slot["arguments"] += value.get("arguments") or ""
+                    completed = True
+                    for index, slot in tool_calls.items():
+                        slot["id"] = slot["id"] or f"call_{generation}_{index}"
+                except _LocalLiveFrontUnavailable as exc:
+                    if said_anything or ran_a_tool:
+                        failed = True
+                        raise _LocalLiveReplyFailed(str(exc)) from exc
+                    self._drop_unanswered(user_entry)
+                    raise
+                finally:
+                    # What was said stays in the conversation, even when the user
+                    # talked over it and the stream was dropped.
+                    if spoken or (completed and tool_calls):
+                        content = "".join(spoken)
+                        if failed and content:
+                            # The next answer shouldn't take the fragment for a
+                            # finished reply. A fixed suffix, so the conversation
+                            # before it stays byte for byte for the prompt cache.
+                            content += LOCAL_LIVE_AGENT_CUT_OFF
+                        message: Dict[str, Any] = {"role": "assistant", "content": content}
+                        if completed and tool_calls:
+                            message["tool_calls"] = [
+                                {"id": slot["id"], "type": "function",
+                                 "function": {"name": slot["name"], "arguments": slot["arguments"] or "{}"}}
+                                for _, slot in sorted(tool_calls.items()) if slot["name"]]
+                            if not message["tool_calls"]:
+                                del message["tool_calls"]
+                        self._append(message)
+                calls = [slot for _, slot in sorted(tool_calls.items()) if slot["name"]]
+                if not calls:
+                    if round_number == 0 and not said_anything:
+                        # An empty answer (a wrong address that answers with a
+                        # web page, say) is a failure too: Hermes takes it.
+                        self._drop_unanswered(user_entry)
+                        raise _LocalLiveFrontUnavailable("The fast model gave no answer")
+                    return
+                all_duplicate = True
+                for slot in calls:
+                    if generation != self.generation:
+                        return
+                    sig = (slot["name"], " ".join((slot["arguments"] or "").split()))
+                    if sig in seen_calls:
+                        output = json.dumps({
+                            "status": "already_sent",
+                            "note": "Already sent to Hermes in this turn. Stop calling tools and wait for Hermes to finish.",
+                        })
+                    else:
+                        all_duplicate = False
+                        seen_calls.add(sig)
+                        ran_a_tool = True
+                        output = await self.run_tool(call, slot["name"], slot["arguments"])
+                    self._append({"role": "tool", "tool_call_id": slot["id"], "content": output})
+                if all_duplicate and said_anything:
+                    return
+                # Normalize raw input_audio/image_url before the tool-result round:
+                # re-sending raw audio tokens on round 1+ causes omni models (MiniCPM-o)
+                # to re-trigger the same tool call in a loop instead of answering the result.
+                if isinstance(user_entry.get("content"), list):
+                    self.replace_user_message_text(user_entry, text, had_visual=video_frame is not None)
                 if generation != self.generation:
                     return
-                ran_a_tool = True
-                output = await self.run_tool(call, slot["name"], slot["arguments"])
-                self._append({"role": "tool", "tool_call_id": slot["id"], "content": output})
-            if generation != self.generation:
-                return
+        finally:
+            if isinstance(user_entry.get("content"), list):
+                self.replace_user_message_text(user_entry, text, had_visual=video_frame is not None)
 
 
 class _LocalLiveFrontUnavailable(Exception):
@@ -572,14 +663,50 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
                 put(("data", data))
         return None
 
+    def _plain_messages(msgs: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+        changed = False
+        out: List[Dict[str, Any]] = []
+        for msg in msgs:
+            content = msg.get("content")
+            if isinstance(content, list):
+                text_parts = [p["text"] for p in content if isinstance(p, dict)
+                              and p.get("type") in ("text", "input_text") and isinstance(p.get("text"), str)
+                              and p["text"].strip()]
+                if not text_parts:
+                    has_audio = any(isinstance(p, dict) and p.get("type") == "input_audio" for p in content)
+                    has_image = any(isinstance(p, dict) and p.get("type") == "image_url" for p in content)
+                    if has_audio:
+                        text_parts = ["[Spoken audio turn with call video frame]" if has_image else "[Spoken audio turn]"]
+                    elif has_image:
+                        text_parts = ["[Call video frame]"]
+                    else:
+                        return None
+                changed = True
+                out.append({**msg, "content": " ".join(text_parts)})
+            else:
+                out.append(msg)
+        return out if changed else None
+
     def run() -> None:
         try:
-            status = ask(body)
+            current = dict(body)
+            status = ask(current)
+            if status == 400 and "reasoning_effort" in current:
+                logger.info("Local Live's fast model refused reasoning_effort; retrying without it")
+                current = {k: v for k, v in current.items() if k != "reasoning_effort"}
+                status = ask(current)
+            if status == 400:
+                plain = _plain_messages(current["messages"])
+                if plain is not None:
+                    logger.info("Local Live's fast model refused multimodal input; retrying with text")
+                    current = {**current, "messages": plain}
+                    status = ask(current)
             if status == 400 and tools:
                 # A server without tool support refuses the request: talk
                 # without them rather than not at all.
                 logger.info("Local Live's fast model refused tools; answering without them")
-                status = ask({k: v for k, v in body.items() if k not in ("tools", "tool_choice")})
+                current = {k: v for k, v in current.items() if k not in ("tools", "tool_choice")}
+                status = ask(current)
             put(("status", status) if status is not None else ("end", None))
         except core.ProxyUnavailableError:
             put(("error", "CONDUIT_PUSH_PROXY could not be applied on this Hermes host"))
