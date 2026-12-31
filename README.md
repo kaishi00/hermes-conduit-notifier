@@ -884,6 +884,13 @@ Close codes follow the Grok Live table above (4401 unknown, expired or used tick
 carries when the request's Host and `X-Forwarded-Proto` are not enough. Unset or `0`
 restores the phone-direct behaviour with a restart and no re-pin.
 
+On a gated gateway (the dashboard's sign-in gate engaged), Hermes' `PluginApiWebSocketGate`
+admits a plugin socket only with a one-use dashboard ticket: with
+`CONDUIT_GEMINI_LIVE_RELAY_DASHBOARD_TICKET=1` the token route also mints one
+(`hermes_cli.dashboard_auth.ws_tickets.mint_ticket`, scoped to `conduit_push`) and appends
+`?ticket=<it>` to `websocket_url`; Conduit keeps the query items the URL already carries.
+The ticket lives 30 s and is single use.
+
 ## Web search for voice lookups
 
 Gemini Live can answer quick questions (weather, news, facts) with a web

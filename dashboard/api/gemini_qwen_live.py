@@ -506,7 +506,7 @@ async def create_gemini_live_token(request: Request, response: Response, profile
         # Google's (gemini_live_relay.py). Off: upstream's answer, unchanged.
         from . import gemini_live_relay
         if gemini_live_relay.relay_enabled():
-            result = gemini_live_relay.ticket_response(result, profile, gemini_live_relay.public_origin(request))
+            result = gemini_live_relay.ticket_response(result, profile, gemini_live_relay.public_origin(request), request=request)
     except core.TokenError as exc:
         logger.warning("Gemini Live token request failed: %s", exc)
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})

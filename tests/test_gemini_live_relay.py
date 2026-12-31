@@ -190,3 +190,60 @@ def test_relay_maps_a_refused_google_upgrade(client, hermes, google):
         closed = _closed(ws)
     assert closed.code == api.gemini_live_relay.RELAY_CLOSE_REFUSED
     assert closed.reason == "Google refused the call (HTTP 401)"
+
+
+def test_relay_token_embeds_a_dashboard_ticket_when_asked(hermes, google, monkeypatch):
+    import sys
+    hermes.env["CONDUIT_GEMINI_LIVE_RELAY"] = "1"
+    hermes.env["CONDUIT_GEMINI_LIVE_RELAY_DASHBOARD_TICKET"] = "1"
+    minted = []
+    ws_tickets = types.ModuleType("hermes_cli.dashboard_auth.ws_tickets")
+
+    def mint_ticket(*, user_id, provider, issuer="", extra=None):
+        minted.append((user_id, provider, issuer, dict(extra or {})))
+        return "gate-ticket-1"
+
+    ws_tickets.mint_ticket = mint_ticket
+    auth = types.ModuleType("hermes_cli.dashboard_auth")
+    auth.ws_tickets = ws_tickets
+    monkeypatch.setitem(sys.modules, "hermes_cli.dashboard_auth", auth)
+    monkeypatch.setitem(sys.modules, "hermes_cli.dashboard_auth.ws_tickets", ws_tickets)
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def stamp_session(request, call_next):
+        if request.url.path.endswith("/gemini-live/token"):
+            request.state.session = types.SimpleNamespace(
+                user_id="owner-1", provider="self-hosted", issuer="https://auth.example")
+        return await call_next(request)
+
+    app.include_router(api.router, prefix=BASE)
+    body = _ticket(TestClient(app), profile="work")
+    assert body["websocket_url"] == (
+        "wss://hermes.example/api/plugins/conduit_push/gemini-live/relay?ticket=gate-ticket-1")
+    assert minted == [("owner-1", "self-hosted", "https://auth.example", {"plugin": "conduit_push"})]
+
+
+def test_relay_token_without_the_switch_carries_no_dashboard_ticket(hermes, google, monkeypatch):
+    import sys
+    hermes.env["CONDUIT_GEMINI_LIVE_RELAY"] = "1"
+    minted = []
+    ws_tickets = types.ModuleType("hermes_cli.dashboard_auth.ws_tickets")
+    ws_tickets.mint_ticket = lambda **kw: minted.append(kw) or "gate-ticket-1"
+    auth = types.ModuleType("hermes_cli.dashboard_auth")
+    auth.ws_tickets = ws_tickets
+    monkeypatch.setitem(sys.modules, "hermes_cli.dashboard_auth", auth)
+    monkeypatch.setitem(sys.modules, "hermes_cli.dashboard_auth.ws_tickets", ws_tickets)
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def stamp_session(request, call_next):
+        request.state.session = types.SimpleNamespace(user_id="owner-1", provider="self-hosted", issuer="")
+        return await call_next(request)
+
+    app.include_router(api.router, prefix=BASE)
+    body = _ticket(TestClient(app), profile="work")
+    assert body["websocket_url"] == "wss://hermes.example/api/plugins/conduit_push/gemini-live/relay"
+    assert minted == []

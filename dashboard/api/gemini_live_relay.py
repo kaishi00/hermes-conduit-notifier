@@ -28,6 +28,11 @@ router = core.router
 
 RELAY_PATH = "/api/plugins/conduit_push/gemini-live/relay"
 RELAY_ENV_VAR = "CONDUIT_GEMINI_LIVE_RELAY"
+# On a gated gateway the relay socket is a plugin WebSocket: Hermes' PluginApiWebSocketGate
+# admits it only with a one-use dashboard ticket. Set to 1 and this host mints one for the
+# identity that asked, scoped to this plugin, and appends ?ticket=<it> to websocket_url.
+DASHBOARD_TICKET_ENV_VAR = "CONDUIT_GEMINI_LIVE_RELAY_DASHBOARD_TICKET"
+PLUGIN_NAME = "conduit_push"
 # wss://<host> as the phone addresses this dashboard, when the request's own
 # scheme and Host header are not enough (a proxy that rewrites Host).
 PUBLIC_ORIGIN_ENV_VAR = "CONDUIT_GEMINI_LIVE_PUBLIC_ORIGIN"
@@ -69,6 +74,52 @@ def relay_enabled() -> bool:
     return value in ("1", "true", "on", "yes")
 
 
+def dashboard_ticket_enabled() -> bool:
+    value = str(gemini_qwen_live._env_value(DASHBOARD_TICKET_ENV_VAR) or "").strip().lower()
+    return value in ("1", "true", "on", "yes")
+
+
+def dashboard_ticket(request: Any, profile: Optional[str]) -> Optional[str]:
+    """A one-use Hermes dashboard ticket for the caller that asked for the token: the
+    identity the dashboard auth middleware stamped on the request, scoped to this plugin
+    (and the profile the request names). ``None`` when the identity or the Hermes API is
+    not there — the socket then meets the gate as it would without this switch."""
+    state = getattr(request, "state", None)
+    session = getattr(state, "session", None)
+    issuer = ""
+    if session is not None:
+        user_id = getattr(session, "user_id", None)
+        provider = getattr(session, "provider", None)
+        issuer = getattr(session, "issuer", "") or ""
+    else:
+        principal = getattr(state, "native_http_principal", None)
+        if not isinstance(principal, dict):
+            return None
+        user_id = principal.get("user_id") or principal.get("subject")
+        provider = principal.get("provider") or "native"
+        issuer = principal.get("issuer") or ""
+    if not user_id or not provider:
+        return None
+    extra: Dict[str, Any] = {"plugin": PLUGIN_NAME}
+    try:
+        # The profile the plugin would answer for, as Hermes' own ws-ticket route resolves it.
+        from hermes_cli.config import get_process_hermes_home
+        from hermes_cli.web_server_profiles import _is_current_profile
+        if profile is not None and not _is_current_profile(profile):
+            from hermes_cli.web_server_cron import _cron_profile_home
+            _name, home = _cron_profile_home(profile)
+            extra["profile_home"] = str(home.resolve())
+        else:
+            extra["profile_home"] = str(get_process_hermes_home().resolve())
+    except Exception:
+        pass  # the extras are advisory; the relay socket carries no ?profile= selector
+    try:
+        from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
+        return mint_ticket(user_id=str(user_id), provider=str(provider), issuer=str(issuer), extra=extra)
+    except Exception:
+        return None
+
+
 def public_origin(request: Request) -> str:
     """wss://<host> as Conduit addressed this dashboard: the configured origin
     when one is set, else the request's scheme and Host — behind a proxy, the
@@ -84,10 +135,13 @@ def public_origin(request: Request) -> str:
 
 
 def ticket_response(minted: Dict[str, Any], profile: Optional[str], origin: str,
-                    now: Optional[float] = None) -> Dict[str, Any]:
+                    now: Optional[float] = None, request: Any = None) -> Dict[str, Any]:
     """The token route's answer with the relay on: a relay ticket in place of
     Google's token, this host's socket in place of Google's. ``minted`` is
-    upstream's mint result; Google's token stays here, behind the ticket."""
+    upstream's mint result; Google's token stays here, behind the ticket.
+    With CONDUIT_GEMINI_LIVE_RELAY_DASHBOARD_TICKET on and ``request`` given,
+    the socket URL also carries a one-use dashboard ticket for the caller's
+    identity (PluginApiWebSocketGate on a gated gateway asks for one)."""
     now = time.monotonic() if now is None else now
     for key in [k for k, v in _tickets.items() if v["expires"] <= now]:
         _tickets.pop(key, None)
@@ -101,12 +155,17 @@ def ticket_response(minted: Dict[str, Any], profile: Optional[str], origin: str,
         "profile": profile,
         "expires": now + RELAY_TICKET_TTL_S,
     }
+    websocket_url = origin + RELAY_PATH
+    if request is not None and dashboard_ticket_enabled():
+        gate_ticket = dashboard_ticket(request, profile)
+        if gate_ticket:
+            websocket_url += "?ticket=" + urllib.parse.quote(gate_ticket, safe="")
     return {
         "token": ticket,
         "expires_at": minted["expires_at"],
         "new_session_expires_at": minted["new_session_expires_at"],
         "model": minted["model"],
-        "websocket_url": origin + RELAY_PATH,
+        "websocket_url": websocket_url,
     }
 
 
