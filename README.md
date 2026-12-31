@@ -1611,6 +1611,24 @@ asked on either kind of call. The status routes report
 `speech_server.own_model`, and Local Live's `answers_alone` stays false while
 it is on.
 
+#### MiniCPM-o 5.5 full-duplex realtime (`map.realtime`)
+
+Pick **MiniCPM-o 5.5 Realtime** from the speech server presets (or set
+`voice.speech_server.protocol: map.realtime` with `own_model: true`) to run
+Live > Local calls against a MiniCPM-o 5.5 full-duplex server such as
+Hyperflare (`minicpmo-flare-realtime`) or OpenBMB `minicpmo-serve`. The relay
+dials with the `map.realtime` WebSocket subprotocol (`mode=omni` when video is
+on, `mode=audio` when `video: false`), initializes `fc_duplex` with the call's
+instructions, tools and a 16 kHz mono reference WAV (`ref_audio_file` when set,
+or a built-in neutral voice reference), converts Conduit's 24 kHz PCM16 stream
+to 1 s 16 kHz Float32 TDM units (keeping a 1 s silence pacer running while the
+assistant speaks or runs a tool so speakerphone echo-gating never stalls speech),
+converts 24 kHz Float32 `response.spoken.delta` audio back to PCM16, strips
+reasoning blocks, pairs live 1 fps camera or screen frames (`conduit.video.frame`,
+or a tiny dark placeholder frame while video is off so video can be toggled
+mid-call without reconnecting), and bridges `response.tool_call.done` to
+Conduit's voice tools.
+
 ### Local Live on a read-back speech server (plugin 0.50+)
 
 Some speech servers only listen and read text aloud, with no model of their
@@ -1699,9 +1717,28 @@ voice:
       model: qwen3-4b-instruct
       api_key: sk-...                        # optional; or api_key_file
       reasoning_effort: none                 # optional: sent as "reasoning_effort"
+      audio_input: true                      # optional: send raw 16 kHz WAV soft tokens
+      vision: true                           # optional: attach live 1 fps video / photos
+      speech_url: http://10.1.10.52:8011/v1  # optional: direct HTTP /audio/speech (no WS server needed)
+      speech_model: minicpm-o-5.5-speech     # optional: model name for speech_url
+      speech_voice: default                  # optional: voice name for speech_url
       headers:                               # optional: extra request headers
         x-opencode-session: conduit-local-live
 ```
+
+With `audio_input: true` (capability `local-live-omni`), the active user
+utterance is sent directly to the fast model as an `input_audio` WAV block
+(preserving tone, pacing and names) and normalized to plain text in the call's
+saved history once the turn finishes so multi-turn prefix caches and
+single-audio-slot servers such as Hyperflare (`flare run`) work across every
+turn and tool call. With `vision: true` (capability `local-live-video`), the
+freshest 1 fps camera or screen frame (`conduit.video.frame`) or one-shot
+photo joins that turn as `image_url`. When `speech_url` is also set (for
+example a second `flare run` process serving `minicpm-o-5.5-speech` on
+`/v1/audio/speech`, including 32-bit IEEE Float WAV output), Local Live runs
+end-to-end over HTTP/SSE (`omni_direct: true` on `GET /local-live/status`)
+with built-in voice activity detection and barge-in — no separate WebSocket
+speech server is needed.
 
 `reasoning_effort` goes in the request body as `reasoning_effort` (for a
 model that thinks before it answers: `none` asks for no thinking). Conduit's

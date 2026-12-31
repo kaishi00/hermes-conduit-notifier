@@ -30,6 +30,18 @@
       "needs_key": true,
       "drive_turns": true,
       "docs_url": "https://help.aliyun.com/en/model-studio/audio-realtime-websocket-access"
+    },
+    {
+      "id": "minicpm-o-realtime",
+      "name": "MiniCPM-o 5.5 Realtime",
+      "url_hint": "ws://192.168.1.20:8000/v1/realtime",
+      "model": "minicpm-o5-5-realtime",
+      "needs_key": false,
+      "drive_turns": false,
+      "own_model": true,
+      "protocol": "map.realtime",
+      "video": true,
+      "docs_url": "https://huggingface.co/malaiwah/MiniCPM-o-5_5-FLARE"
     }
   ]
 }

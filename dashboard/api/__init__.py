@@ -25,6 +25,8 @@ MODULES = (
     "local_live_read_back",
     "local_live_agent",
     "local_live_own_model",
+    "local_live_omni",
+    "local_live_minicpm",
     "voice_calls",
     "chats",
     "history",

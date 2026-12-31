@@ -433,7 +433,8 @@ def _realtime_dial_is_direct(url: str) -> bool:
 
 
 async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, open_timeout: float,
-                            pinned_addresses: Optional[List[str]] = None) -> Any:
+                            pinned_addresses: Optional[List[str]] = None,
+                            subprotocols: Optional[List[str]] = None) -> Any:
     """Opens a realtime WebSocket with the `websockets` package Hermes ships;
     RealtimeUpstreamRefused when the server answers the upgrade with an HTTP error.
 
@@ -442,6 +443,8 @@ async def _connect_realtime(url: str, headers: Dict[str, str], max_size: int, op
     (TLS still checks the name), so the dial never looks the name up again."""
     connect, headers_arg = _realtime_connect()
     kwargs: Dict[str, Any] = {headers_arg: headers}
+    if subprotocols:
+        kwargs["subprotocols"] = subprotocols
     try:
         from websockets.exceptions import InvalidStatus
     except ImportError:

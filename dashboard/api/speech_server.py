@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Response, WebSocket
 
-from . import core, grok_live, local_live_read_back, pairing
+from . import core, grok_live, local_live_minicpm, local_live_read_back, pairing
 
 logger = core.logger
 router = core.router
@@ -341,6 +341,13 @@ def _speech_server_preset(raw: Any) -> Optional[Dict[str, Any]]:
         return None
     preset: Dict[str, Any] = {"id": preset_id, "name": name.strip(), "needs_key": raw.get("needs_key") is True,
                               "drive_turns": raw.get("drive_turns") is True}
+    if raw.get("own_model") is True:
+        preset["own_model"] = True
+    if raw.get("video") is True:
+        preset["video"] = True
+    raw_proto = raw.get("protocol")
+    if isinstance(raw_proto, str) and raw_proto.strip() == local_live_minicpm.MAP_REALTIME_SUBPROTOCOL:
+        preset["protocol"] = local_live_minicpm.MAP_REALTIME_SUBPROTOCOL
     if raw.get("url"):
         try:
             preset["url"] = speech_server_url(raw.get("url"))
@@ -573,6 +580,10 @@ def speech_server_target(settings: Optional[Dict[str, Any]] = None) -> Tuple[str
     if settings is None:
         settings = _speech_server_settings()
     url = _speech_server_with_model(speech_server_url(settings.get("url")), speech_server_model(settings))
+    if local_live_minicpm.is_minicpm_protocol(settings, url):
+        url = local_live_minicpm.dial_url(
+            url, settings, omni=local_live_minicpm.speech_server_supports_video(settings, url)
+        )
     key = _speech_server_key(settings)
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in key):
         raise core.TokenError(503, "The speech server key contains a control character.")
@@ -587,7 +598,7 @@ def speech_server_status() -> Dict[str, Any]:
         return {"configured": False, "available": False, "url": None, "has_key": False, "drive_turns": False,
                 "own_model": False, "model": None, "voice": None, "transcription_model": None, "reason": str(exc)}
     configured = bool(str(settings.get("url") or "").strip())
-    status = {
+    status: Dict[str, Any] = {
         "configured": configured, "available": False, "url": None,
         "has_key": bool(str(settings.get("api_key") or "").strip() or str(settings.get("api_key_file") or "").strip()),
         "drive_turns": speech_server_drives(settings),
@@ -597,6 +608,10 @@ def speech_server_status() -> Dict[str, Any]:
         "transcription_model": speech_server_transcription_model(settings) or None,
         "reason": None,
     }
+    if local_live_minicpm.is_minicpm_protocol(settings):
+        status["protocol"] = local_live_minicpm.MAP_REALTIME_SUBPROTOCOL
+    if local_live_minicpm.speech_server_supports_video(settings):
+        status["video"] = True
     try:
         speech_server_target(settings)
     except core.TokenError as exc:
@@ -617,8 +632,13 @@ async def _connect_speech_server(url: str, headers: Dict[str, str]) -> Any:
     except asyncio.TimeoutError:
         raise core.TokenError(503, SPEECH_SERVER_NAME_TIMED_OUT)
     pinned = _speech_server_pinned(url, addresses, grok_live._realtime_dial_is_direct(url))
-    return await grok_live._connect_realtime(url, headers, SPEECH_SERVER_MAX_SERVER_FRAME_BYTES, SPEECH_SERVER_CONNECT_TIMEOUT_S,
-                                             pinned_addresses=pinned)
+    subprotocols = local_live_minicpm.subprotocols_for({}, url)
+    extra: Dict[str, Any] = {"pinned_addresses": pinned}
+    if subprotocols:
+        extra["subprotocols"] = subprotocols
+    return await grok_live._connect_realtime(
+        url, headers, SPEECH_SERVER_MAX_SERVER_FRAME_BYTES, SPEECH_SERVER_CONNECT_TIMEOUT_S, **extra
+    )
 
 
 def _speech_server_headers(key: str) -> Dict[str, str]:
@@ -728,8 +748,10 @@ async def post_speech_server_test(response: Response, profile: Optional[str] = N
             return failed("The speech server answered with something other than OpenAI Realtime events.")
         if event == "error":
             return failed("The speech server answered with an error event.")
+        minicpm_abilities = local_live_minicpm.abilities_from_first_event(parsed)
+        abilities = minicpm_abilities if minicpm_abilities is not None else speech_server_abilities(parsed)
         return {"ok": True, "connected": True, "url": url, "latency_ms": latency_ms, "event": event,
-                "abilities": speech_server_abilities(parsed), "reason": None}
+                "abilities": abilities, "reason": None}
     finally:
         with contextlib.suppress(Exception):
             await upstream.close()
