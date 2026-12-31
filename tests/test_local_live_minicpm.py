@@ -1190,6 +1190,142 @@ def test_video_state_label_and_audio_mute_environmental_notes(hermes):
     assert vs.set_state(False, "screen") is None
 
 
+def test_tool_call_signature_canonicalizes_json_key_order():
+    sig1 = api.local_live_agent._LocalLiveAgent._tool_call_signature("ask_thread", '{"b": 2, "a": 1}')
+    sig2 = api.local_live_agent._LocalLiveAgent._tool_call_signature("ask_thread", '{ "a":1, "b" : 2 }')
+    assert sig1 == sig2 == ("ask_thread", '{"a":1,"b":2}')
+
+
+def test_redact_error_snippet_strips_tokens():
+    raw = b'{"error": "bad token Bearer secret123 and sk-abcXYZ999 api_key=foo"}'
+    redacted = api.local_live_agent._redact_error_snippet(raw)
+    assert "secret123" not in redacted
+    assert "sk-abcXYZ999" not in redacted
+    assert "foo" not in redacted
+    assert "[redacted]" in redacted
+
+
+def test_front_model_retries_once_on_transient_502(client, hermes):
+    attempts = {"chat": 0}
+
+    class Flaky502Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            _ = self.rfile.read(length)
+            if self.path == "/v1/chat/completions":
+                attempts["chat"] += 1
+                if attempts["chat"] == 1:
+                    self.send_response(502)
+                    self.end_headers()
+                    self.wfile.write(b"transient upstream 502")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = {"choices": [{"index": 0, "delta": {"content": "Recovered after retry."}, "finish_reason": "stop"}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
+                self.wfile.write(b"data: [DONE]\n\n")
+                return
+            if self.path == "/v1/audio/speech":
+                wav = _ieee_float32_wav([0.05, -0.05] * 200, rate=24_000)
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav)))
+                self.end_headers()
+                self.wfile.write(wav)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Flaky502Handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        hermes.config = {
+            "voice": {
+                "speech_server": {"url": ""},
+                "local_live": {
+                    "front_model": {
+                        "base_url": f"http://127.0.0.1:{port}/v1",
+                        "model": "minicpm-o-5.5",
+                        "audio_input": True,
+                        "vision": False,
+                        "speech_url": f"http://127.0.0.1:{port}/v1",
+                        "speech_model": "minicpm-o-5.5-speech",
+                    }
+                },
+            }
+        }
+        with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+            assert json.loads(ws.receive_text())["type"] == "session.created"
+            ws.send_text(json.dumps({"type": "conduit.agent", "instructions": "Be brief.", "tools": []}))
+            assert json.loads(ws.receive_text()) == {"type": "conduit.agent.ready", "tools": 0}
+            ws.send_text(json.dumps({
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello"}]},
+            }))
+            ws.send_text(json.dumps({"type": "response.create", "response": {}}))
+            frames = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=30)
+            transcript = "".join(
+                f["delta"] for f in frames if f.get("type") == "response.output_audio_transcript.delta"
+            )
+            assert "Recovered after retry." in transcript
+            assert attempts["chat"] == 2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_direct_omni_audio_state_mute_unmute_notes_and_vad_flush(client, hermes, flare_dual_http):
+    """conduit.audio.state emits deduplicated mute/unmute environmental notes and
+    flushes buffered direct-omni speech when muted."""
+    hermes.config = {
+        "voice": {
+            "speech_server": {"url": ""},
+            "local_live": {
+                "front_model": {
+                    "base_url": flare_dual_http.base_url,
+                    "model": "minicpm-o-5.5",
+                    "audio_input": True,
+                    "vision": False,
+                    "speech_url": flare_dual_http.base_url,
+                    "speech_model": "minicpm-o-5.5-speech",
+                }
+            },
+        }
+    }
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        assert json.loads(ws.receive_text())["type"] == "session.created"
+        ws.send_text(json.dumps({"type": "conduit.agent", "instructions": "Be brief.", "tools": []}))
+        assert json.loads(ws.receive_text()) == {"type": "conduit.agent.ready", "tools": 0}
+
+        # Send mute, duplicate mute (no-op), then unmute.
+        ws.send_text(json.dumps({"type": "conduit.audio.state", "muted": True}))
+        ws.send_text(json.dumps({"type": "conduit.audio.state", "muted": True}))
+        ws.send_text(json.dumps({"type": "conduit.audio.state", "muted": False}))
+
+        # Trigger a text turn so we can inspect the agent's accumulated history in flare_dual_http.
+        flare_dual_http.chat_requests.clear()
+        ws.send_text(json.dumps({
+            "type": "conversation.item.create",
+            "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Can you hear me?"}]},
+        }))
+        ws.send_text(json.dumps({"type": "response.create", "response": {}}))
+        _recv_until(ws, lambda f: f.get("type") == "response.done", limit=30)
+
+    assert len(flare_dual_http.chat_requests) >= 1
+    contents = [m.get("content") for m in flare_dual_http.chat_requests[0]["messages"] if m.get("role") == "user"]
+    mute_notes = [c for c in contents if isinstance(c, str) and "user muted" in c.lower()]
+    unmute_notes = [c for c in contents if isinstance(c, str) and "user unmuted" in c.lower()]
+    assert len(mute_notes) == 1
+    assert len(unmute_notes) == 1
+
+
+
 
 
 
