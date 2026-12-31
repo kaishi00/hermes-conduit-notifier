@@ -209,4 +209,6 @@ async def get_link_status(response: Response, profile: Optional[str] = None) -> 
         raise
     except Exception as exc:
         raise core._unexpected("read", exc, feature="Conduit status")
+    if os.environ.get("CONDUIT_TEAMS_MEETING_ENABLED") == "1":
+        summary["teams_meeting_available"] = True
     return {"ok": True, **summary}

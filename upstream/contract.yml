@@ -1779,6 +1779,8 @@ routes:
   - POST /location/wipe
   - GET /media-models/{kind}
   - PUT /media-models/{kind}
+  - GET /meeting-participant
+  - POST /meeting-participant/{action}
   - GET /memory/context
   - POST /memory/recall
   - POST /notifications/clear
