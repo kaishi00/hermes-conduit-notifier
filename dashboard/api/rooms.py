@@ -813,6 +813,31 @@ def _guard_room_wakeups() -> None:
 _guard_room_wakeups()
 
 
+# room_reach.py in the plugin's folder tries a stalled connection to a member's
+# machine again and says where a failed one stopped, as the plugin's own load
+# does in the gateway.
+
+_room_reach_module: Any = None
+
+
+def _guard_room_reach() -> None:
+    global _room_reach_module
+    try:
+        path = os.path.join(core._plugin_root(), "room_reach.py")
+        spec = importlib.util.spec_from_file_location("conduit_push_dashboard_room_reach", path)
+        if spec is None or spec.loader is None:
+            raise ImportError("This plugin install is missing room_reach.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.install()
+        _room_reach_module = module
+    except Exception:  # noqa: BLE001 — group rooms only, never the routes
+        logger.warning("Conduit plugin: couldn't guard Hermes' group room connections", exc_info=True)
+
+
+_guard_room_reach()
+
+
 # room_cleanup.py in the plugin's folder deletes the hidden chats of a disbanded
 # room's agents on this host, as the plugin's own load does in the gateway.
 # It reads the room stores through room_rules.py, so it loads as part of the

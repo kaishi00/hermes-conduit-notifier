@@ -59,6 +59,10 @@ watch_paths:
   - session_rules/user_provenance.py
   - hermes_state.py
   - gateway/hosted_room*.py
+  # room_reach.py wraps the steps of reaching a member's saved machine and the two refusals.
+  - tui_gateway/hosted_room_machine_link.py
+  - tui_gateway/hosted_room_saved_routes.py
+  - gateway/session_group_controls.py
   # reactions.py: conduit_react runs Hermes' react_to_message_tool (loaded with importlib), which
   # paints the reaction live through tools.desktop_ui.emit.
   - tools/react_to_message_tool.py
@@ -1086,6 +1090,13 @@ notes:
     a Hermes that serves its dashboard from a module of another name leaves guests unanswered until
     a guest route runs. The CLI's revoke is handed to that loop as a file, never through the routes,
     since the dashboard's session token lives in its own process.
+  group chat member's machine: >-
+    room_reach.py wraps tui_gateway.hosted_room_machine_link's resolve, _socket (connection_id,
+    target, background, timeout; a stalled upgrade raises TimeoutError), _answer and open_direct,
+    SavedRoutes.seat in tui_gateway.hosted_room_saved_routes, and _revoke_routes_first in
+    gateway.session_group_controls (loaded with importlib). Its refusals are remade as
+    AuthorityRefusal(reason, field=, detail=), which reach the client as error.data. A renamed step
+    loses the second try or the words for it (hermes-conduit#5675); upstream/test_room_reach.py holds it.
   sqlite journal: >-
     sqlite_journal.py hands every Conduit store's journal mode to
     apply_wal_with_fallback (sqlite_support since v0.23.6, hermes_state_wal

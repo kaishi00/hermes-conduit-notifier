@@ -22,7 +22,7 @@ from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, 
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
                room_asks, room_chats, room_cleanup, room_cutoff, room_free_busy, room_identity, room_invites,
-               room_memory, room_planner, room_posts, room_pushes, room_rules, room_tool, standing_notes,
+               room_memory, room_planner, room_posts, room_pushes, room_reach, room_rules, room_tool, standing_notes,
                push_place, room_wakeups, screen_lock, session_titles, settings_tool, show_tool, studio_tool, thread_turns, tool_dispatch, turn_surface, voice_archive,
                voice_recall_coord, work_tool)
 from .session_titles import bot_name as _bot_name, title as _session_title, titled as _titled
@@ -152,6 +152,9 @@ def register(ctx: Any) -> None:
     room_cutoff.install()
     room_wakeups.install()
     room_cleanup.install()
+    # A stalled connection to a member's machine is tried again, and a failure
+    # says where it stopped (room_reach).
+    room_reach.install()
     # An open chat's self-improvement updates follow the setting as it is
     # now, not as it was when the chat opened (review_notices).
     review_notices.install()
@@ -1760,6 +1763,7 @@ def _unload() -> None:
     room_cutoff.uninstall()
     room_wakeups.uninstall()
     room_cleanup.uninstall()
+    room_reach.uninstall()
     cron_bot_chat.uninstall()
     compaction_skip.uninstall()
     resume_trace.uninstall()
