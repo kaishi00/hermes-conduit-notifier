@@ -382,3 +382,39 @@ def mailbox_url():
         except subprocess.TimeoutExpired:
             server.kill()
         shutil.rmtree(data, ignore_errors=True)
+
+
+def _sockets_close_quietly():
+    """A test's ``with client.websocket_connect(...)`` ends by cancelling the
+    route. A route that is just then gathering its own cancelled tasks raises
+    their CancelledError, without the note anyio put on its own, so the client
+    fails the test over the cancel it asked for (on a busy machine, now and
+    then). Only that one is dropped: a CancelledError the route raises before
+    the client cancels still fails the test."""
+    import asyncio
+
+    try:
+        from starlette.testclient import WebSocketTestSession
+    except ImportError:
+        return
+    run = WebSocketTestSession._run
+
+    async def quiet_run(self, *, task_status):
+        class Started:
+            scope = None
+
+            def started(self, scope):
+                self.scope = scope
+                task_status.started(scope)
+
+        status = Started()
+        try:
+            await run(self, task_status=status)
+        except asyncio.CancelledError:
+            if status.scope is None or not status.scope.cancel_called or asyncio.current_task().cancelling():
+                raise
+
+    WebSocketTestSession._run = quiet_run
+
+
+_sockets_close_quietly()

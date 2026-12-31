@@ -327,6 +327,7 @@ def test_all_kindless_plugin_submissions_joined_are_hidden(carried):
 @pytest.mark.parametrize("words,sent", [
     ("And the logs?", "conduit-plugin-" + "c" * 32),              # said on a Watch call, or typed on the Work panel
     ("[Ana is writing.]\nIs it up?", "conduit-plugin-guest-7"),  # a guest's message
+    ("Raiden, who coordinates this work, passes on:\nGo.", "conduit-plugin-guest-7"),  # one that quotes a note
 ])
 def test_a_persons_words_the_plugin_sent_are_never_hidden(carried, words, sent):
     rows = {"own": [ROWS["own"]], "p1": [(words, None, {"submission_id": sent})], "p2": [("Thanks.", None, {"submission_id": sent})]}

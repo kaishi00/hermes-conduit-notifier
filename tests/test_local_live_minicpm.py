@@ -1212,6 +1212,8 @@ def test_redact_error_snippet_strips_tokens():
     (rb'{"client_secret": "ab\"LEAK", "code": 7}', '"code": 7'),
     (rb"{'password': 'ab LEAK', 'code': 7}", "'code': 7"),
     (b'{"code": 7, "token": "ab ' + b"LEAK " * 90, '"code": 7'),  # the snippet ends inside the value
+    (b"bad api_key=abc,LEAK'LEAK given", "given"),
+    (b"bad api_key=LEAK,token: LEAK given", "given"),
     (b"task-abc123 not found", "task-abc123 not found"),
 ])
 def test_redact_error_snippet_takes_a_quoted_value_whole(raw, kept):
