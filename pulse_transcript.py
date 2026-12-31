@@ -37,9 +37,10 @@ KEEP_TURNS = 4
 KEEP_BYTES = 24_000
 
 # Hermes' own heading (agent.context_compressor.SUMMARY_PREFIX), for one that can't be read.
-NOTE_MARK = "[CONTEXT COMPACTION \u2014 REFERENCE ONLY]"
-NOTE_HEAD = NOTE_MARK + " Earlier turns were compacted into the summary below."
+NOTE_HEAD = "[CONTEXT COMPACTION \u2014 REFERENCE ONLY] Earlier turns were compacted into the summary below."
 NOTE_REPLY = "Understood."
+# How Hermes' own summaries begin, in this release and before (pulse_hermes._HERMES_SUMMARY_HEADS).
+SUMMARY_MARKS = ("[CONTEXT COMPACTION", "[CONTEXT SUMMARY]:")
 
 
 def set_aside(home: Path, chat_id: str) -> int:
@@ -98,7 +99,7 @@ def _is_ask(row: Any) -> bool:
     text = row["content"]
     return (row["role"] == "user" and row["display_kind"] == "hidden" and isinstance(text, str)
             and room_memory.PULSE_NAME in text and room_memory.PULSE_TAG.search(text) is not None
-            and NOTE_MARK not in text)
+            and not any(mark in text for mark in SUMMARY_MARKS))
 
 
 def _is_note(row: Any) -> bool:

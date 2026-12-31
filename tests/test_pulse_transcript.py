@@ -98,16 +98,17 @@ def test_the_newest_turn_stays_however_long(chat):
     assert transcript.set_aside(chat.home, SID) == 0  # nothing older left, the note included
 
 
-def test_what_the_user_quotes_and_hermes_own_summary_stay(chat):
+@pytest.mark.parametrize("head", [transcript.NOTE_HEAD, "[CONTEXT COMPACTION] Earlier turns:", "[CONTEXT SUMMARY]: Earlier turns:"])
+def test_what_the_user_quotes_and_hermes_own_summary_stay(chat, head):
     for n in range(8):
         pulse_turn(chat, n)
     # The user pastes a whole ask back; Hermes joined its summary with one.
     chat.db.message("user", f"What is this? Pulse report p00000001-1. {BIG}")
     chat.db.message("assistant", "A report.")
-    chat.db.message("user", f"{transcript.NOTE_HEAD} The user moves in May.\n\nPulse report p00000001-1. {BIG}",
+    chat.db.message("user", f"{head} The user moves in May.\n\nPulse report p00000001-1. {BIG}",
                     display_kind="hidden")
     assert transcript.set_aside(chat.home, SID) == 12
-    assert texts(chat)[-3:] == ["What is this? Pulse re", "A report.", transcript.NOTE_HEAD[:22]]
+    assert texts(chat)[-3:] == ["What is this? Pulse re", "A report.", head[:22]]
 
 
 def test_the_note_is_no_news_to_a_memory_provider(chat):
