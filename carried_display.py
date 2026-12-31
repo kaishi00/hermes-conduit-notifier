@@ -228,11 +228,17 @@ def joined(uids: list[str], content: Any, rows: dict[str, list[tuple[str, Any, A
     under a uid that isn't itself joined; ``metadata``: the row's own. None when it doesn't add up, or no part has a kind to
     go by: it stays as it is."""
     found = _parts(uids, _unfolded(content), rows) if isinstance(content, str) and len(uids) > 1 else None
-    if found is None or not any(kind for _, kind, _ in found):
+    if found is None:
+        return None
+    has_kind = any(kind for _, kind, _ in found)
+    # When every part lost its display kind, conduit-plugin- submission_ids still prove none are the user's words.
+    all_own = not has_kind and all(
+        str(given.get("submission_id") or "").startswith(OWN_SUBMISSION) for _, _, given in found)
+    if not has_kind and not all_own:
         return None
     if any(kind and kind != HIDDEN and kind not in NOTES for _, kind, _ in found):
         return None  # a steer's wrapper or a refused message has a drawing of its own
-    own = [(words, given) for words, kind, given in found if not kind]
+    own = [] if all_own else [(words, given) for words, kind, given in found if not kind]
     if any(str(given.get("submission_id") or "").startswith(OWN_SUBMISSION) for _, given in own):
         return None  # a coordinator's note: work_attribution says whose it is
     # What the row kept of a part's metadata says nothing of the whole: a client draws a note by it (``completion_note``).
@@ -241,7 +247,7 @@ def joined(uids: list[str], content: Any, rows: dict[str, list[tuple[str, Any, A
     kept[JOINED] = uids[1:]
     if own:
         return {"display_kind": None, "display_metadata": {**kept, DRAWN: _JOINT.join(words for words, _ in own)}}
-    notes = [part for part in found if part[1] != HIDDEN]
+    notes = [] if all_own else [part for part in found if part[1] != HIDDEN]
     if not notes:
         return {"display_kind": HIDDEN, "display_metadata": kept}
     reports = [part for part in notes if part[1] == REPORT]
