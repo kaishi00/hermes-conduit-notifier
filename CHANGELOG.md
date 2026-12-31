@@ -15,6 +15,14 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.364.5 (2026-12-31)
+
+### Fixes
+
+- Pulse's reports, briefs and reminders keep coming when Hermes can't compact Pulse's chat. The chat used to grow with
+  every report until no turn got through. Pulse now sets its older messages there aside by itself, and a chat that is
+  already too long recovers at its next turn.
+
 ## 0.364.4 (2026-12-30)
 
 ### Fixes
