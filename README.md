@@ -7125,12 +7125,12 @@ the attempt as `unreachable`. The plugin gives up on a stalled first try after
 point, so nothing is done twice.
 
 When it still fails, the error says where it stopped and after how long: the
-saved connection's sign-in or tunnel, its address, the live connection, or the
-call made over it. `groups.peer.seat` gives that sentence as its reason, and
-`groups.disband` keeps the reason `peer_unreachable` with the sentence as
-`data.detail` (and the step, `lookup`, `address`, `socket`, `call` or
-`request`, as `data.field`). Other reasons, such as `sign_in_required`, are
-Hermes' own and unchanged.
+saved connection's sign-in or tunnel, its address, the ticket for the live
+connection, that connection, or the call made over it. `groups.peer.seat` gives
+that sentence as its reason, and `groups.disband` keeps the reason
+`peer_unreachable` with the sentence as `data.detail` (and the step, `lookup`,
+`address`, `ticket`, `socket`, `call` or `request`, as `data.field`). Other
+reasons, such as `sign_in_required`, are Hermes' own and unchanged.
 
 ## Disbanding a room ends its hidden chats (plugin 0.81+)
 

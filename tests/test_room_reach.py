@@ -91,6 +91,7 @@ def hermes(monkeypatch):
 @pytest.fixture
 def reach(hermes):
     module = _load()
+    module.time = types.SimpleNamespace(monotonic=lambda: 100.0)  # a busy machine changes no words
     assert module.install()
     yield module
     module.uninstall()
@@ -202,9 +203,38 @@ def test_a_disband_keeps_its_code_and_says_where_it_stopped(hermes, reach):
     assert refusal.detail.startswith("The saved address didn't answer")
 
 
-def test_a_disband_the_machine_answered_is_left_as_it_is(hermes, reach):
+def test_a_disband_the_machine_answered_gives_its_status(hermes, reach):
     hermes.link.steps["open"] = _raises(urllib.error.HTTPError("u", 500, "no", {}, None))
-    assert _refusal(lambda: hermes.controls._revoke_routes_first(None, "r")).detail is None
+    assert "with HTTP 500" in _refusal(lambda: hermes.controls._revoke_routes_first(None, "r")).detail
+
+
+def test_a_disband_whose_answer_never_finished_says_so(hermes, reach):
+    def revoke(service, room_id):
+        raise AuthorityRefusal("peer_unreachable") from TimeoutError()
+    refusal = _refusal(lambda: reach._refused(revoke, said_as_reason=False)(None, "r"))
+    assert (refusal.reason, refusal.field) == ("peer_unreachable", "request")
+    assert "no usable answer" in refusal.detail
+
+
+def test_a_disband_that_needs_a_sign_in_says_so(hermes, reach):
+    hermes.link.steps["resolve"] = _raises(MachineUnreachable("sign_in_required"))
+    hermes.link.steps["open"] = lambda: hermes.link.resolve("m")
+    refusal = _refusal(lambda: hermes.controls._revoke_routes_first(None, "r"))
+    assert (refusal.field, refusal.detail) == ("lookup", "The saved connection can't be used (sign_in_required).")
+
+
+def test_a_list_of_connections_that_cant_be_read_blames_no_sign_in(hermes, reach):
+    def resolve():
+        raise MachineUnreachable("unreachable") from OSError("locked")
+    hermes.link.steps["resolve"] = resolve
+    assert _refusal(hermes.seat).reason.startswith("The list of saved connections couldn't be read")
+
+
+def test_a_refused_ticket_is_not_the_live_connection(hermes, reach):
+    refused = type("OAuthSignInError", (RuntimeError,), {"__module__": "hermes_cli.gateway_connections_oauth"})
+    hermes.link.steps["socket"] = _raises(refused("503"))
+    refusal = _refusal(hermes.seat)
+    assert refusal.field == "ticket" and "no ticket" in refusal.reason
 
 
 def test_every_sentence_fits_a_refusal(reach):

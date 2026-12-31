@@ -92,12 +92,21 @@ def _resolve(own: Callable[..., Any]) -> Callable[..., Any]:
         try:
             return own(*args, **kwargs)
         except Exception as exc:
-            # Hermes raises its own error over the wait's timeout, which stays as the context.
-            late = isinstance(exc.__context__, TimeoutError)
-            _note(exc, "lookup", "The saved connection's sign-in or SSH tunnel "
-                  + (f"wasn't ready after {_took(started)}." if late else f"failed after {_took(started)}."))
+            _note(exc, "lookup", _lookup_failure(exc, _took(started)))
             raise
     return resolve
+
+
+def _lookup_failure(exc: Exception, took: str) -> str:
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, str) and reason not in VAGUE:  # sign_in_required, asleep: Hermes knows why
+        return f"The saved connection can't be used ({reason[:60]})."
+    # Hermes raises its own error over the wait's timeout, which stays as the context.
+    if isinstance(exc.__context__, TimeoutError):
+        return f"The saved connection's sign-in or SSH tunnel wasn't ready after {took}."
+    if exc.__cause__ is not None:  # the list of saved connections itself, before any sign-in
+        return f"The list of saved connections couldn't be read, after {took}."
+    return f"The saved connection's sign-in or SSH tunnel failed after {took}."
 
 
 def _socket(own: Callable[..., Any]) -> Callable[..., Any]:
@@ -127,6 +136,8 @@ def _socket_failure(exc: Exception, target: Any, took: str, tries: int) -> tuple
         # With a sign-in, that address has just handed out the ticket this socket carried.
         fine = " The saved address and sign-in work." if "Authorization" in getattr(target, "headers", {}) else ""
         return "socket", f"The live connection (/api/ws) didn't open in {took}{again}.{fine}"
+    if type(exc).__module__.split(".")[0] == "hermes_cli":  # Hermes asks for the socket's ticket first
+        return "ticket", f"The machine gave no ticket for the live connection, after {took}{again}."
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status is not None:
         return "socket", f"The live connection (/api/ws) was refused with HTTP {status}, after {took}{again}."
@@ -153,7 +164,9 @@ def _http(own: Callable[..., Any]) -> Callable[..., Any]:
         started = time.monotonic()
         try:
             return own(*args, **kwargs)
-        except urllib.error.HTTPError:  # it answered
+        except urllib.error.HTTPError as exc:
+            _note(exc, "request", f"The saved address answered a group chat request with HTTP {exc.code}, "
+                                  f"after {_took(started)}.")
             raise
         except Exception as exc:
             _note(exc, "request", f"The saved address didn't answer a group chat request, after {_took(started)}.")
@@ -164,12 +177,18 @@ def _http(own: Callable[..., Any]) -> Callable[..., Any]:
 def _refused(own: Callable[..., Any], *, said_as_reason: bool) -> Callable[..., Any]:
     """Hermes' refusal, with where it stopped: as the reason itself, or as the detail beside the code."""
     def told(*args: Any, **kwargs: Any) -> Any:
+        started = time.monotonic()
         try:
             return own(*args, **kwargs)
         except Exception as exc:
-            note = noted(exc) if getattr(exc, "reason", None) in VAGUE else None
-            if note is None:
+            if getattr(exc, "reason", None) not in VAGUE:
                 raise
+            note = noted(exc)
+            if note is None:
+                if said_as_reason:
+                    raise
+                # Answered, but the answer never finished or wasn't one Hermes takes.
+                note = ("request", f"The machine gave no usable answer to a group chat request, after {_took(started)}.")
             step, sentence = note
             try:
                 better = type(exc)(sentence if said_as_reason else exc.reason, field=step, detail=sentence)
