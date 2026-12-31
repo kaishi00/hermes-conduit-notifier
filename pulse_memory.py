@@ -50,7 +50,6 @@ import logging
 import math
 import re
 import secrets
-import unicodedata
 from dataclasses import dataclass, replace
 from datetime import datetime, tzinfo
 from pathlib import Path
@@ -581,19 +580,17 @@ def handoffs_in(home: Path, chat_id: str, rows: Sequence[Any], texts: Sequence[t
 
 # What's already remembered -----------------------------------------------------------
 
-_WORD = re.compile(rf"{word_scripts.LETTER}(?:{word_scripts.LETTER}|['-]){{2,}}")
+_WORD = re.compile(rf"{word_scripts.LETTER}(?:{word_scripts.LETTER}|['-])+")
 
 
 _ENDINGS = ("ing", "ed", "es", "s")
 
 
 def _words(text: Any) -> set[str]:
-    """The words of 4 letters or more (3 with a letter that isn't English:
-    Hindi's and Arabic's are short), each as stem gives it, so a close
-    said in other words meets its item; pairs of characters in a script
-    without spaces (word_scripts)."""
-    pairs, rest = word_scripts.split_pairs(unicodedata.normalize("NFC", _norm(text)))
-    return pairs | {stem(word) for word in _WORD.findall(rest) if len(word) > 3 or not word.isascii()}
+    """The words of 4 letters or more (2 in other scripts, whose words are
+    short: word_scripts.subject_words), each as stem gives it, so a close
+    said in other words meets its item."""
+    return {stem(word) for word in word_scripts.subject_words(_norm(text), _WORD, 4)}
 
 
 def stem(word: str) -> str:

@@ -74,6 +74,23 @@ def test_a_subject_most_messages_are_on_is_still_found():
     assert evidence.closest(rows(lease[0]), "The user will renew the garage lease.", after=0) is not None
 
 
+def test_a_rare_word_elsewhere_doesnt_hide_the_match():
+    # One message about another renewal doesn't raise the bar for the lease's.
+    said = [f"The garage lease, note {n}" for n in range(100)] + ["Renew my passport", "Garage lease signed"]
+    found = evidence.related(rows(*said), "Renew garage lease", after=0)
+    assert found[-1]["content"] == "Garage lease signed"
+
+
+def test_an_ending_two_sentences_share_isnt_a_subject():
+    assert evidence.closest(rows("결제를 취소했습니다"), "배포를 완료했습니다", after=0) is None
+    assert evidence.closest(rows("予約しました"), "掃除しました", after=0) is None
+
+
+def test_short_words_and_optional_vowel_marks_match():
+    assert evidence.closest(rows("تم حل عطل بث"), "حل عطل بث", after=0) is not None
+    assert evidence.closest(rows("تم دفع فاتورةِ الكهرباءِ"), "سأراجع فاتورة الكهرباء", after=0) is not None
+
+
 @pytest.mark.parametrize("language", CHATS)
 def test_memory_sees_the_item_another_chat_finished(language):
     words, joined, promised, done = CHATS[language]
