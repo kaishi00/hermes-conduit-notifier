@@ -102,7 +102,8 @@ def client(monkeypatch):
 
 def test_routes_return_status_and_token(client):
     status = client.get("/api/plugins/conduit_push/gemini-live/status").json()
-    assert status == {"ok": True, "available": True, "model": "gemini-4-live"}
+    # "transport" arrived with the fork's relay (gemini_live_relay.py): direct unless CONDUIT_GEMINI_LIVE_RELAY is on
+    assert status == {"ok": True, "available": True, "model": "gemini-4-live", "transport": "direct"}
 
     token = client.post("/api/plugins/conduit_push/gemini-live/token").json()
     assert token["ok"] is True

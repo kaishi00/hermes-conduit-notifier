@@ -860,6 +860,30 @@ profile. The API key itself is never returned or logged. `?profile=<name>` resol
 default profile if it can't. Restart the dashboard (`hermes gateway restart`)
 after updating the plugin so the routes mount.
 
+## Gemini Live relayed through this host (opt-in)
+
+With `CONDUIT_GEMINI_LIVE_RELAY=1` in the gateway's environment, the token route still
+mints Google's single-use ephemeral token with the host key, but answers with a
+single-use relay ticket (valid 75 s) as `token` and this host's own socket as
+`websocket_url`: `wss://<this host>/api/plugins/conduit_push/gemini-live/relay`. Conduit
+adds the ticket as `access_token` and connects here; the plugin opens Google with the
+token it minted — the same `…BidiGenerateContentConstrained?access_token=` URL the phone
+would use — and forwards frames both ways without reading them. Google's token, like the
+API key, never leaves the host, and the phone needs no route to Google.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/api/plugins/conduit_push/gemini-live/status` | adds `transport`: `relay` or `direct` |
+| POST | `/api/plugins/conduit_push/gemini-live/token` | with the relay on: `websocket_url` is this host's socket |
+| WebSocket | `/api/plugins/conduit_push/gemini-live/relay?access_token=<relay ticket>` | Google's Live socket, relayed |
+
+Caps: client frames 1 MiB (closes 1009), Google frames 16 MiB; 60 s with nothing from
+either side closes 1000 "Idle for too long"; 3 open relays per profile, 8 per host.
+Close codes follow the Grok Live table above (4401 unknown, expired or used ticket).
+`CONDUIT_GEMINI_LIVE_PUBLIC_ORIGIN=https://hermes.example` sets the origin the relay URL
+carries when the request's Host and `X-Forwarded-Proto` are not enough. Unset or `0`
+restores the phone-direct behaviour with a restart and no re-pin.
+
 ## Web search for voice lookups
 
 Gemini Live can answer quick questions (weather, news, facts) with a web

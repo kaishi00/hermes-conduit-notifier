@@ -481,7 +481,11 @@ _search_executor = ThreadPoolExecutor(max_workers=SEARCH_WORKERS, thread_name_pr
 @router.get("/gemini-live/status")
 async def get_gemini_live_status(profile: Optional[str] = None) -> Dict[str, Any]:
     try:
-        return {"ok": True, **(await core._run_scoped(profile, gemini_live_status))}
+        # With CONDUIT_GEMINI_LIVE_RELAY on, the token route answers with this host's
+        # relay socket in place of Google's (gemini_live_relay.py).
+        from . import gemini_live_relay
+        transport = "relay" if gemini_live_relay.relay_enabled() else "direct"
+        return {"ok": True, "transport": transport, **(await core._run_scoped(profile, gemini_live_status))}
     except core.TokenError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
     except HTTPException:
@@ -491,12 +495,18 @@ async def get_gemini_live_status(profile: Optional[str] = None) -> Dict[str, Any
 
 
 @router.post("/gemini-live/token")
-async def create_gemini_live_token(response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+async def create_gemini_live_token(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
     # The body is a usable credential: keep it out of any cache on the way.
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     try:
         result = await core._run_scoped(profile, lambda: mint_gemini_live_token(limiter_key=core._limiter_key(profile)))
+        # With CONDUIT_GEMINI_LIVE_RELAY on, Google's token stays on this host behind a
+        # single-use relay ticket, and Conduit is sent to this host's socket instead of
+        # Google's (gemini_live_relay.py). Off: upstream's answer, unchanged.
+        from . import gemini_live_relay
+        if gemini_live_relay.relay_enabled():
+            result = gemini_live_relay.ticket_response(result, profile, gemini_live_relay.public_origin(request))
     except core.TokenError as exc:
         logger.warning("Gemini Live token request failed: %s", exc)
         raise HTTPException(status_code=exc.status, detail=str(exc), headers={"Cache-Control": "no-store"})
