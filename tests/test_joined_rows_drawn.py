@@ -323,6 +323,15 @@ def test_all_kindless_plugin_submissions_joined_are_hidden(carried):
     assert carried.joined(["own", "m1"], ROWS["own"][0] + "\n\n" + MINE, rows) is None
 
 
+def test_what_the_user_said_on_a_watch_call_is_never_hidden(carried):
+    """The plugin sends a Watch call's words (watch_local_live), so their ids start as its own notes' do."""
+    said = {name: [(words, None, {"submission_id": carried.SAID_SUBMISSION + name * 16})] for name, words in (("s1", "Is it up?"), ("s2", "And the logs?"))}
+    rows = {**said, "own": [ROWS["own"]], "w1": [ROWS["w1"]]}
+    assert carried.joined(["s1", "s2"], "Is it up?\n\nAnd the logs?", rows) is None
+    assert carried.joined(["s1", "own"], "Is it up?\n\n" + ROWS["own"][0], rows) is None
+    assert carried.joined(["w1", "s1"], WAKE + "\n\nIs it up?", rows)["display_metadata"][DRAWN] == "Is it up?"
+
+
 def test_repair_joined_marks_all_kindless_plugin_submission_row(carried, tmp_path):
     """notifier#2167: per-start repair_joined converges stored all-kindless conduit-plugin- joined rows."""
     db = tmp_path / "state.db"

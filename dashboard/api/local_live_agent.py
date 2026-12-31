@@ -603,7 +603,10 @@ class _ThinkFilter:
 
 
 _SENSITIVE_ERROR_RE = re.compile(
-    r'(?i)(?:bearer\s+\S+|sk-[A-Za-z0-9_-]+|[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)["\']?\s*[:=]\s*["\']?[^\s"\',}]+)'
+    r'(?i)(?<![A-Za-z0-9])(?:bearer\s+\S+|sk-[A-Za-z0-9_-]+)'
+    # A quoted value goes whole, up to its closing quote or where the snippet was cut.
+    r'|[A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password)["\']?\s*[:=]\s*'
+    r'(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|\'(?:[^\'\\]|\\.)*(?:\'|\\?$)|[^\s"\',}]+)'
 )
 
 
