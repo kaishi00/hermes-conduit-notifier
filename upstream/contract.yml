@@ -2004,3 +2004,6 @@ routes:
   - POST /workstreams/settings
   - POST /workstreams/test-model
   - POST /workstreams/{ref}/{action}
+  - GET /zoom-rtms
+  - POST /zoom-rtms/control/{action}
+  - POST /zoom-rtms/event

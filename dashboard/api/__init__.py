@@ -52,6 +52,7 @@ MODULES = (
     "watch_audio",
     "watch_local_live",
     "link_status",
+    "zoom_rtms",
     "desktop_views",
     "session_route",
     "bot_toolsets",

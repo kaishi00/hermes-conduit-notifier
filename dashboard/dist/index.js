@@ -127,6 +127,42 @@
     });
   }
 
+  function ZoomTranscriptControl() {
+    var React=SDK.React,path="/api/plugins/conduit_push/zoom-rtms";
+    var openState=useState(false),open=openState[0],setOpen=openState[1];
+    var state=useState(null),receipt=state[0],setReceipt=state[1];
+    var err=useState(""),error=err[0],setError=err[1];
+    var busyState=useState(false),busy=busyState[0],setBusy=busyState[1];
+    var ref=React.useRef(null),alive=React.useRef(true),lock=React.useRef(false);
+    function set(r){ref.current=r;if(alive.current)setReceipt(r);}
+    function act(action,body){
+      if(lock.current)return Promise.resolve();lock.current=true;setBusy(true);
+      var opts=action?{method:"POST",headers:{"Content-Type":"application/json","X-Conduit-Zoom-Intent":"owner"},body:JSON.stringify(body)}:undefined;
+      return Promise.resolve().then(function(){return SDK.fetchJSON(path+(action?"/control/"+action:""),opts);})
+        .then(function(r){if(alive.current){set(r);setError("");}})
+        .catch(function(){if(alive.current){set(null);setError("Cannot verify the Zoom transcript viewer. Local viewing lease will expire.");}})
+        .finally(function(){lock.current=false;if(alive.current)setBusy(false);});
+    }
+    function active(r){return r&&["connecting","waiting","live"].indexOf(r.state)!==-1;}
+    useEffect(function(){alive.current=true;act();return function(){alive.current=false;};},[]);
+    useEffect(function(){if(!open)return;var timer=setInterval(function(){
+      if(active(ref.current))act("pulse",{review:ref.current.review});else act();
+    },3500);return function(){clearInterval(timer);};},[open]);
+    if(!receipt&&!error)return null;
+    if(receipt&&!receipt.enabled)return null;
+    function btn(title,action){return h("button",{type:"button",className:"underline mr-3",disabled:busy,onClick:action},title);}
+    if(!open)return receipt&&receipt.enabled?btn("Zoom live transcript viewer",function(){setOpen(true);act();}):null;
+    var labels={idle:"Waiting for verified host start event.",pending:"Zoom reported an approved host started this stream. Nothing is being received.",connecting:"Connecting to Zoom. No transcript yet.",waiting:"Zoom accepted the transcript-only handshake; waiting for text.",live:"Receiving Zoom-generated transcript text.",stopping:"Disconnect requested; waiting for provider confirmation.",stopped:"Zoom confirmed the stream closed, or the pending local review was canceled.",ended:"Zoom reported this stream ended.",disconnected:"Connection closed or failed. Stop sharing in Zoom if needed.",unknown:"Status uncertain. Local viewing is cleared. Check Zoom's sharing controls.",expired:"Pending review expired."};
+    return h("section",{"aria-label":"Zoom live transcript viewer",className:"grid gap-2 border border-border p-3"},
+      h("strong",null,"Zoom live transcript viewer"),
+      h("p",null,"The host must explicitly start a disclosed Zoom RTMS transcript-only stream. No audio/video/chat or recording, no AI analysis or saved files. The local viewing lease expires if you leave this view."),
+      receipt?h("div",null,h("p",{role:"status"},labels[receipt.state]||labels.unknown),receipt.meeting?h("small",null,"Exact meeting occurrence "+receipt.meeting+" · "+receipt.remaining+"s remaining"):null,
+        receipt.state==="pending"?btn("I have permission; start viewing this stream",function(){act("approve",{review:receipt.review,consent:true});}):null,
+        receipt.state==="pending"||active(receipt)?btn("Stop / discard",function(){act("stop",{review:receipt.review});}):null,
+        receipt.state==="live"?h("div",{"aria-label":"Temporary transcript",className:"max-h-48 overflow-y-auto"},(receipt.lines||[]).map(function(l,i){return h("p",{key:i},h("strong",null,l.speaker+": "),l.text);})):null):h("p",{role:"alert"},error),
+      btn("Close viewer",function(){if(active(ref.current)||ref.current&&ref.current.state==="pending")act("stop",{review:ref.current.review});setOpen(false);setReceipt(null);ref.current=null;}));
+  }
+
   function ConduitCard() {
     var pair = useState(null);
     var status = pair[0];
@@ -164,7 +200,8 @@
         { className: "grid gap-3" },
         h(Row, { key: "app", label: "App", row: appRow(status.app) })
       ].concat(clientRows(status.clients), [
-        h(Row, { key: "push", label: "Push notifications", row: pushRow(status.push) })
+        h(Row, { key: "push", label: "Push notifications", row: pushRow(status.push) }),
+        h(ZoomTranscriptControl,{key:"zoom-rtms"})
       ]))
     );
   }

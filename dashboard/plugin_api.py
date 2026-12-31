@@ -70,6 +70,7 @@ they run:
                           helper's Python, the sessions and the bridge
     watch_local_live      Local Live on the Watch
     link_status           Link status: the dashboard's Conduit card
+    zoom_rtms             Owner-consented transcript-only Zoom RTMS viewer
     desktop_views         Desktop views: the chats Hermes Desktop or the web
                           dashboard has open
     session_route         Session route: a chat's model pick keeps the route
