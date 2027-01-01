@@ -790,7 +790,9 @@ class LocalLiveDirectOmniRelay:
         omni_cfg = await core._run_scoped(
             self.profile, front_model_omni_settings, speech_server._speech_server_executor
         )
-        video_frame = self.call.video.take_for_turn() if omni_cfg.get("vision") else None
+        # Take the still only after response.created: that send may stall
+        # while the user turns video off.
+        video_epoch = self.call.video_epoch
         transcript_task: Optional["asyncio.Task[str]"] = None
         if wav_bytes is not None and not text_override:
             transcript_task = asyncio.create_task(transcribe_utterance(target, wav_bytes))
@@ -824,6 +826,11 @@ class LocalLiveDirectOmniRelay:
             return words
 
         try:
+            video_frame = None
+            if (omni_cfg.get("vision") and video_epoch == self.call.video_epoch
+                    and (self.call.video.active or self.call.video.pinned_b64)
+                    and await self.call.video_permitted()):
+                video_frame = self.call.video.take_for_turn()
             async with contextlib.aclosing(
                 agent.reply(
                     self.call,
@@ -1020,7 +1027,8 @@ class LocalLiveDirectOmniRelay:
                     await self._cancel_reply_async()
                     await self.send_event({"type": "output_audio_buffer.cleared"})
                 elif kind == "input_image_buffer.append":
-                    self.call.video.add_frame(frame.get("image"), "image/jpeg", pinned=True, source="photo")
+                    if await self.call.video_permitted():
+                        self.call.video.add_frame(frame.get("image"), "image/jpeg", pinned=True, source="photo")
                 elif kind == "conversation.item.create":
                     item = frame.get("item") if isinstance(frame.get("item"), dict) else {}
                     words = local_live_read_back._local_live_item_words(item)
