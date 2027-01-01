@@ -33,6 +33,7 @@ from . import pulse_dates
 from . import pulse_evidence as evidence
 from . import pulse_feeds as feeds_section
 from . import pulse_hermes as hermes
+from . import pulse_interests
 from . import pulse_learning as learning
 from . import pulse_ledger as ledger
 from . import pulse_memory
@@ -75,6 +76,7 @@ PER_MESSAGE = 400
 MEMORY_BUDGET = 3_000
 # What Pulse remembers (pulse_memory), shown near the top of the report.
 ITEMS_BUDGET = 3_500
+ITEM_QUOTE = 120
 # What other chats said later about the promises and commitments listed.
 LATER_BUDGET = 2_000
 LATER_PER_ITEM = 220
@@ -271,7 +273,8 @@ def recent_chats(home: Path, *, home_chat_id: str, since: float, zone: tzinfo,
                  others: Sequence[tuple[str, Path]] = (), budget: int = CHATS_BUDGET,
                  read: Optional[dict[tuple[str, str], int]] = None, read_since: float = 0.0,
                  keys: Optional[dict[str, tuple[str, str]]] = None,
-                 handoffs: Sequence[tuple[float, str]] = ()) -> str:
+                 handoffs: Sequence[tuple[float, str]] = (),
+                 interests: Optional[pulse_interests.Evidence] = None) -> str:
     """User and assistant text since ``since``, per chat, most recent chat
     first. Not the home chat, cron runs or hidden rows. Chats from ``others``
     (other profiles) are labelled with the profile's name. Rows after
@@ -280,7 +283,10 @@ def recent_chats(home: Path, *, home_chat_id: str, since: float, zone: tzinfo,
     filled in as key -> (profile, chat id), so a model can say where
     something came from. A reminder from Pulse the user sent on with Do it,
     and Hermes's answer to it, are marked as memory marks them
-    (pulse_memory.handoffs_in over ``handoffs``)."""
+    (pulse_memory.handoffs_in over ``handoffs``). ``interests`` collects
+    (key, text) for the user's own lines shown here, reminders left out.
+    A quote shown under What Pulse remembers counts when its source line
+    still belongs here too, though memory's read mark leaves the line out."""
     chats: dict[tuple[str, str], dict[str, Any]] = {}
     sources = [("", home, home_chat_id)] + [(name, path, their_home_chat(path)) for name, path in others]
     for profile, path, exclude in sources:
@@ -298,6 +304,14 @@ def recent_chats(home: Path, *, home_chat_id: str, since: float, zone: tzinfo,
                 raise
             continue  # another profile's chats are a bonus, not a reason to fail
         for row in rows:
+            if interests is not None and not profile and row["role"] == "user":
+                quotes = interests.quotes.get((row["chat_id"], row["id"]))
+                if quotes and row["id"] not in marks[row["chat_id"]] and row["timestamp"] <= interests.now:
+                    # The source may have been edited since memory read it.
+                    current = _clip(row["content"], 2000)
+                    for key, quote in quotes:
+                        if quote.removesuffix("…") in current:
+                            interests.lines.append((key, quote))
             if read and row["timestamp"] > read_since and row["id"] <= read.get((profile, row["chat_id"]), 0):
                 continue  # memory read it (or gave up on it after failed reads): out of the report
             title = row["title"] or "Untitled chat"
@@ -314,7 +328,9 @@ def recent_chats(home: Path, *, home_chat_id: str, since: float, zone: tzinfo,
             who = "User" if row["role"] == "user" else "Hermes"
             if row["id"] in marked:
                 who += " (Pulse's reminder)" if row["role"] == "user" else " (answering Pulse's reminder)"
-            chat["lines"].append(f"[{_local(row['timestamp'], zone)}] {who}: {text}")
+            line = f"[{_local(row['timestamp'], zone)}] {who}: {text}"
+            own = interests is not None and who == "User" and row["timestamp"] <= interests.now
+            chat["lines"].append((line, text if own else ""))
             chat["last"] = max(chat["last"], row["timestamp"])
     chats = {where: chat for where, chat in chats.items() if chat["lines"]}
     out, used = [], 0
@@ -325,10 +341,12 @@ def recent_chats(home: Path, *, home_chat_id: str, since: float, zone: tzinfo,
         # last chat that gets in keeps its newest lines.
         room = min(PER_CHAT_BUDGET, budget - used - len(title))
         lines, size = [], 0
-        for line in reversed(chat["lines"]):  # the newest that fit
+        for line, words in reversed(chat["lines"]):  # the newest that fit
             if size + len(line) > room:
                 break
             lines.append(line)
+            if interests is not None and words and not where[0]:
+                interests.lines.append((key, words))
             size += len(line) + 1
         if not lines:
             continue  # this chat's newest line doesn't fit; an older chat's may
@@ -950,7 +968,7 @@ def remembered_lines(items: Sequence[dict], zone: tzinfo) -> tuple[str, list[dic
         yearly = pulse_dates.words(item.get("every_year"))
         due += f" (every year on {yearly})" if yearly else ""
         line = (f"#{item['id']} [{item['kind']}] {_clip(item['text'], 200)}{due} "
-                f"({pulse_memory.said_where(item)} {said}{last}{where}): \"{_clip(item['evidence'], 120)}\"")
+                f"({pulse_memory.said_where(item)} {said}{last}{where}): \"{_clip(item['evidence'], ITEM_QUOTE)}\"")
         if used + len(line) > ITEMS_BUDGET:
             break
         lines.append(line)
@@ -1090,7 +1108,8 @@ def build(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now: 
 
 
 def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now: float, room: Optional[int] = None,
-           extra: str = "", keyed: bool = False, ratings: bool = True, next_steps: bool = False) -> Gathered:
+           extra: str = "", keyed: bool = False, ratings: bool = True, next_steps: bool = False,
+           interests: bool = False) -> Gathered:
     """What a report reads, in at most ``room`` characters (by default what
     the report turn's message leaves its context). ``extra`` is one more
     section, after what Pulse remembers; ``keyed`` gives each chat a key
@@ -1098,7 +1117,8 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     earlier reports: the candidate list weighs those in code. With
     ``next_steps``, what got done and the events that ended since the
     report's start (``done_section``, ``ended_section``), which the candidate
-    list's next steps follow."""
+    list's next steps follow. Only the candidate list asks for ``interests``,
+    an optional link to a topic the user named in this profile."""
     room = report_room(note(pulse_store)) if room is None else room
     reminders: Optional[dict[str, dict]] = {} if keyed else None
     events: Optional[dict[str, dict]] = {} if keyed else None
@@ -1113,10 +1133,11 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     zone = zone_for(zone_name)
     # Quiet days are judged on the report's own clock, the phone's zone included.
     since = window_start(pulse_store, now, zone)
-    others = read_homes(pulse_store, home)
+    profiles = pulse_store.get("report_profiles")
+    others = read_homes(pulse_store, home, profiles)
     header = f"## Now\n{datetime.fromtimestamp(now, zone).strftime('%A %d %B %Y, %H:%M')} ({zone_name or 'host time'})"
     start = _local(since, zone)
-    memory_on = bool(pulse_store.get("memory"))
+    memory_on = pulse_store.get("memory")
     listed, shown, resting = "", [], []
     if memory_on:
         items, resting = remembered_items(pulse_store, now)
@@ -1147,11 +1168,23 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     left = room - sum(len(section) + 2 for section in sections) - len(title)
     budget = min(CHATS_BUDGET, max(MIN_CHATS_BUDGET, left))
     keys: Optional[dict[str, tuple[str, str]]] = {} if keyed else None
+    matches = None
+    if (interests and keyed and memory_on is True and profiles == "this" and not others
+            and pulse_store.path.parent == home):
+        # valid_from dates the quote. A later mention can move mentioned_at
+        # without changing either the evidence or its source chat.
+        matches = pulse_interests.Evidence(now)
+        for item in shown:
+            if (item["kind"] == "interest" and not item["profile"] and not item["from_inbox"]
+                    and item["chat_id"] and since <= item["valid_from"] <= now):
+                source = item["chat_id"], item["message_id"]
+                matches.quotes.setdefault(source, []).append((f"#{item['id']}", _clip(item["evidence"], ITEM_QUOTE)))
     try:
         chats = recent_chats(home, home_chat_id=home_chat_id, since=since, zone=zone, others=others, budget=budget,
                              read=read, read_since=read_since, keys=keys,
-                             handoffs=pulse_memory.handoff_texts(pulse_store))
+                             handoffs=pulse_memory.handoff_texts(pulse_store), interests=matches)
     except hermes.HermesUnreadable as error:
+        matches = None
         chats = f"Couldn't read the chats ({type(error).__name__})."
     chats = title + (chats or "No chats since then.")
     # When the other sections leave the chats less than their minimum, the
@@ -1161,6 +1194,11 @@ def gather(home: Path, pulse_store: store.PulseStore, *, home_chat_id: str, now:
     for block in spare:
         if len(rest) + 2 + len(block) <= room:
             rest += "\n\n" + block
+    left = room - len(rest) - 2
+    if matches and matches.lines and left > 0 and pulse_store.get("enabled") is True:
+        cue = pulse_interests.cue(home, matches.lines, datetime.fromtimestamp(now, zone).date(), left)
+        if cue:
+            rest += "\n\n" + cue
     if len(rest) > room:
         rest = rest[:max(0, room - 40)] + "\n(cut here: no room in this report)"
         shown = [item for item in shown if f"\n#{item['id']} [" in rest]  # a cut can take the last of them
