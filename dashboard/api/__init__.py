@@ -94,6 +94,7 @@ MODULES = (
     "dictation",
     "voice_messages",
     "project_pins",
+    "config_profile",
 )
 
 
