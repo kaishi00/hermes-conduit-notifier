@@ -501,6 +501,7 @@ class _LocalLiveCall:
         self.video = local_live_omni.LocalLiveVideoState()
         self.video_epoch = 0
         self.video_lock = asyncio.Lock()
+        self.video_server_url = ""
         self.utterance_audio = local_live_omni.UtteranceAudioBuffer()
         self.mic_muted: Optional[bool] = None
 
@@ -531,46 +532,59 @@ class _LocalLiveCall:
             turn.frames.put_nowait(("done", ""))
             await self.send({"type": "conduit.turn.cancel", "turn_id": turn.turn_id})
 
-    def _video_setting(self) -> bool:
+    def _video_setting(self, native: bool = False) -> bool:
         # The other backend's switch cannot grant this connection access.
-        if isinstance(self.own_model, local_live_minicpm.LocalLiveMiniCPM):
+        if native or self.own_model is not None:
             settings = speech_server._speech_server_settings()
-            return bool(self.own_model.omni_mode and settings.get("url")
-                        and local_live_minicpm.is_minicpm_protocol(settings)
-                        and local_live_minicpm.speech_server_supports_video(settings))
-        if self.own_model is not None:
-            settings = speech_server._speech_server_settings()
-            return bool(settings.get("url") and speech_server.speech_server_own_model(settings)
-                        and local_live_minicpm.speech_server_supports_video(settings))
-        return bool(local_live_agent.local_live_front_model_status().get("available")
-                    and local_live_omni.front_model_omni_settings()["vision"])
+            url, _ = speech_server.speech_server_target(settings)
+            if url != self.video_server_url or not local_live_minicpm.speech_server_supports_video(settings, url):
+                return False
+            if isinstance(self.own_model, local_live_minicpm.LocalLiveMiniCPM):
+                return self.own_model.omni_mode and local_live_minicpm.is_minicpm_protocol(settings, url)
+            return (native and self.own_model is None) or speech_server.speech_server_own_model(settings)
+        settings = local_live_agent._local_live_front_model_settings()
+        if not local_live_omni._as_bool(settings.get("vision")):
+            return False
+        local_live_agent.local_live_front_model_target(settings)
+        return True
 
     def revoke_video(self) -> Optional[str]:
         self.video_epoch += 1
         self.video.pinned_b64 = None
         return self.video.set_state(False)
 
-    async def video_permitted(self) -> bool:
+    async def video_permitted(self, *, native: bool = False) -> bool:
         # Serialized with other checks, not with speech. A stale result cannot
         # reinstate a frame after a revoke on the socket.
         epoch = self.video_epoch
-        async with self.video_lock:
-            if self.closed or self.speaks or epoch != self.video_epoch:
-                return False
-            try:
-                allowed = await asyncio.wait_for(core._run_scoped(
-                    self.profile or None, self._video_setting, speech_server._speech_server_executor
-                ), timeout=2)
-            except Exception:
-                allowed = False
-            if self.closed or epoch != self.video_epoch:
-                return False
-            if allowed:
-                return True
-            note = self.revoke_video()
+        if self.closed or self.speaks:
+            return False
+        try:
+            # Include lock contention and executor queuing in one small
+            # budget: a delayed permission read must not cost an audio tick.
+            async with asyncio.timeout(0.2):
+                async with self.video_lock:
+                    if epoch != self.video_epoch:
+                        return False
+                    allowed = await core._run_scoped(
+                        self.profile or None, lambda: self._video_setting(native), speech_server._speech_server_executor)
+        except Exception:
+            allowed = False
+        if self.closed or epoch != self.video_epoch:
+            return False
+        if allowed:
+            return True
+        note = self.revoke_video()
         if note:
-            await self._video_note(note)
+            _local_live_spawn(self._bounded_video_stop())
         return False
+
+    async def _bounded_video_stop(self) -> None:
+        if not self.closed and not self.video.active:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._video_note(
+                    "[Background only. Access to live video stopped. Don't describe earlier frames as still visible.]"
+                ), timeout=0.2)
 
     async def _video_note(self, note: str) -> None:
         if self.agent is not None:
@@ -591,8 +605,16 @@ class _LocalLiveCall:
             with contextlib.suppress(ValueError, RecursionError, AttributeError):
                 parsed_img = json.loads(text)
                 if isinstance(parsed_img, dict) and parsed_img.get("type") == "input_image_buffer.append":
-                    if await self.video_permitted():
-                        self.video.add_frame(parsed_img.get("image"), "image/jpeg", pinned=True, source="photo")
+                    # Native servers consume this frame themselves. A front
+                    # model or MiniCPM, in contrast, takes it from the buffer.
+                    native = (bool(self.video_server_url)
+                              and not isinstance(self.own_model, local_live_minicpm.LocalLiveMiniCPM)
+                              and (self.own_model is not None or self.agent is None))
+                    if not await self.video_permitted(native=native):
+                        return True
+                    if native:
+                        return False
+                    self.video.add_frame(parsed_img.get("image"), "image/jpeg", pinned=True, source="photo")
                     return True
         if '"conduit.' not in text:
             return False
@@ -1033,6 +1055,7 @@ async def local_live_socket(ws: WebSocket) -> None:
         async def fail(reason: str) -> None:
             await refuse(speech_server.SPEECH_SERVER_CLOSE_REFUSED, reason)
 
+        call.video_server_url = url
         if not _local_live_register(call):
             call.close()
             await fail("A Local Live call is already running on this Hermes profile")

@@ -792,6 +792,8 @@ class LocalLiveDirectOmniRelay:
         )
         # Take the still only after response.created: that send may stall
         # while the user turns video off.
+        if not omni_cfg.get("vision"):
+            self.call.revoke_video()
         video_epoch = self.call.video_epoch
         transcript_task: Optional["asyncio.Task[str]"] = None
         if wav_bytes is not None and not text_override:

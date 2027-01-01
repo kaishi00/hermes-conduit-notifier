@@ -474,7 +474,10 @@ class _LocalLiveAgent:
                     options = {}
                     if video_frame is not None and video_epoch is not None:
                         options["video_grant"] = (call, video_epoch)
-                    async with contextlib.aclosing(_local_live_front_stream(target, self.messages(), self.tools, **options)) as stream:
+                    # Other turns may still be streaming. Their model copies
+                    # belong only to those turns, not this request's history.
+                    messages = [_without_photo(m) if m is not user_entry else m for m in self.messages()]
+                    async with contextlib.aclosing(_local_live_front_stream(target, messages, self.tools, **options)) as stream:
                         async for kind, value in stream:
                             if generation != self.generation:
                                 # A reconnect took over: the new connection
@@ -629,6 +632,14 @@ def _redact_error_snippet(raw: bytes, limit: int = 200) -> str:
     return text[:limit]
 
 
+def _without_photo(message: Dict[str, Any]) -> Dict[str, Any]:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+    kept = [part for part in content if not isinstance(part, dict) or part.get("type") != "image_url"]
+    return {**message, "content": kept or "[Photo unavailable]"}
+
+
 async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], Dict[str, str]],
                                    messages: List[Dict[str, Any]],
                                    tools: List[Dict[str, Any]], *,
@@ -682,20 +693,15 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
             call, epoch = video_grant
             try:
                 with core._profile_scope(call.profile or None):
-                    allowed = local_live_omni.front_model_omni_settings()["vision"]
+                    settings = _local_live_front_model_settings()
+                    allowed = (local_live_omni._as_bool(settings.get("vision"))
+                               and local_live_front_model_target(settings)[:2] == target[:2])
             except Exception:
                 allowed = False
             if image_withdrawn or not allowed or call.closed or call.video_epoch != epoch:
                 # Never mutate the event loop's history from this worker.
                 image_withdrawn = True
-                messages = []
-                for message in payload["messages"]:
-                    content = message.get("content")
-                    if isinstance(content, list):
-                        kept = [part for part in content if part.get("type") != "image_url"]
-                        message = {**message, "content": kept or "[Photo unavailable]"}
-                    messages.append(message)
-                payload = {**payload, "messages": messages}
+                payload = {**payload, "messages": [_without_photo(m) for m in payload["messages"]]}
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers,
                                          method="POST")
         try:

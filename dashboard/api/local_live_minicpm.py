@@ -59,7 +59,7 @@ def speech_server_supports_video(settings: Optional[Dict[str, Any]] = None, url:
         return False
     if local_live_omni._as_bool(explicit):
         return True
-    return is_minicpm_protocol(settings, url)
+    return "video" not in settings and is_minicpm_protocol(settings, url)
 
 
 def subprotocols_for(settings: Optional[Dict[str, Any]] = None, url: str = "") -> Optional[List[str]]:
