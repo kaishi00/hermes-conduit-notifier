@@ -20,7 +20,7 @@ REPLY = f"Here:\n\n```ui\n{MARKUP}\n```\nEnjoy."
 def _answers(monkeypatch, answer, module=data):
     asked = []
 
-    def run(name, args, **ids):
+    def run(name, args, *, call_id, **ids):
         asked.append((name, args, ids))
         given = answer(args) if callable(answer) else answer
         if isinstance(given, Exception):
@@ -141,6 +141,24 @@ def test_an_mcp_tool_its_server_marks_read_only_can_be_asked(monkeypatch):
     assert data.refusal("mcp__weather__now", {}) is None
     for refused in ("mcp__weather__set", "mcp__weather__odd", "mcp__other__now"):
         assert "read-only" in data.refusal(refused, {})
+
+
+def test_calls_side_by_side_are_told_apart(monkeypatch):
+    """Hermes skips a guard still checking a call with the same id, and refuses the tool."""
+    checking, gate, together = set(), threading.Lock(), threading.Barrier(4, timeout=5)
+
+    def dispatch(name, args, **ids):
+        one = ids.get("tool_call_id") or ids.get("turn_id")
+        with gate:
+            busy = one in checking
+            checking.add(one)
+        together.wait()
+        return json.dumps({"error": "timed out or is still running"} if busy else {"ok": args["query"]})
+
+    monkeypatch.setattr(data.tool_dispatch, "dispatcher", lambda: dispatch)
+    for ids in ({"own_rules": False}, {"session_id": "s1", "turn_id": "t1"}):
+        answers = data.run([("web_search", {"query": str(n)}) for n in range(4)], **ids)
+        assert answers == [data.Answer({"ok": str(n)}) for n in range(4)]
 
 
 def _mcp_package(monkeypatch, hints, untrusted=()):

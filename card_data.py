@@ -23,6 +23,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from typing import Any, NamedTuple
 
 from . import pulse_tools, tool_dispatch
@@ -153,7 +154,8 @@ def _run(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any, own_rul
 
 
 def _asked(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any, own_rules: bool) -> Answer:
-    result = tool_dispatch.run(tool, args, session_id=session_id, turn_id=turn_id, own_rules=own_rules)
+    result = tool_dispatch.run(tool, args, session_id=session_id, turn_id=turn_id, call_id=f"card-{uuid.uuid4().hex}",
+                               own_rules=own_rules)
     if isinstance(result, str):
         if len(result) > MAX_ANSWER:
             return Answer(error="its answer is too long for a card")
