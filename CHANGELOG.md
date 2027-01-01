@@ -15,6 +15,12 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.367.0 (2027-01-01)
+
+### New and improved
+
+- Get a phone alert when an automatic update is blocked and choose how many updates your bot can send each workstream per hour. The default stays at eight.
+
 ## 0.366.5 (2027-01-01)
 
 ### Security
