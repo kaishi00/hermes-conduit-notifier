@@ -59,7 +59,7 @@ def speech_server_supports_video(settings: Optional[Dict[str, Any]] = None, url:
         return False
     if local_live_omni._as_bool(explicit):
         return True
-    return is_minicpm_protocol(settings, url)
+    return "video" not in settings and is_minicpm_protocol(settings, url)
 
 
 def subprotocols_for(settings: Optional[Dict[str, Any]] = None, url: str = "") -> Optional[List[str]]:
@@ -252,7 +252,11 @@ class LocalLiveMiniCPM:
             "audio_base64": base64.b64encode(f32_chunk).decode("ascii"),
         }
         if self.omni_mode:
-            frame_b64 = self.call.video.current_for_tdm() or local_live_omni.blank_png_b64()
+            video = self.call.video
+            frame_b64 = None
+            if (video.active or video.pinned_b64) and await self.call.video_permitted():
+                frame_b64 = video.current_for_tdm()
+            frame_b64 = frame_b64 or local_live_omni.blank_png_b64()
             unit_input["video_frames"] = [frame_b64]
         await self._send_upstream({"type": "input.append", "input": unit_input})
 
@@ -333,7 +337,8 @@ class LocalLiveMiniCPM:
                 self.f32_buf.clear()
             return True
         if kind == "input_image_buffer.append":
-            self.call.video.add_frame(frame.get("image"), "image/jpeg", pinned=True, source="photo")
+            if await self.call.video_permitted():
+                self.call.video.add_frame(frame.get("image"), "image/jpeg", pinned=True, source="photo")
             return True
         if kind == "response.cancel":
             await self._finish_spoken_response(cancelled=True)

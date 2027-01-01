@@ -428,6 +428,7 @@ class _LocalLiveAgent:
         words on could do again what a tool already did (notifier 1291)."""
         utterance_buf = getattr(call, "utterance_audio", None)
         video_buf = getattr(call, "video", None)
+        video_epoch = getattr(call, "video_epoch", None)
         if wav_bytes is None and video_frame is None and (utterance_buf is not None or video_buf is not None):
             has_buffered_audio = utterance_buf is not None and len(utterance_buf._pcm16_16k) > 0
             has_buffered_video = video_buf is not None and (video_buf.active or video_buf.pinned_b64 is not None)
@@ -444,8 +445,11 @@ class _LocalLiveAgent:
                     wav_bytes = utterance_buf.take_wav()
                 elif utterance_buf is not None:
                     utterance_buf.reset()
-                if omni_cfg.get("vision") and video_buf is not None:
-                    video_frame = video_buf.take_for_turn()
+                if video_buf is not None and has_buffered_video:
+                    if omni_cfg.get("vision"):
+                        video_frame = video_buf.take_for_turn()
+                    elif video_epoch is not None:
+                        call.revoke_video()
 
         self.generation += 1
         generation = self.generation
@@ -465,7 +469,15 @@ class _LocalLiveAgent:
                 completed = False
                 failed = False
                 try:
-                    async with contextlib.aclosing(_local_live_front_stream(target, self.messages(), self.tools)) as stream:
+                    # Tool rounds and HTTP retries can both outlive the grant
+                    # for a photo. Carry its original epoch through to dispatch.
+                    options = {}
+                    if video_frame is not None and video_epoch is not None:
+                        options["video_grant"] = (call, video_epoch)
+                    # Other turns may still be streaming. Their model copies
+                    # belong only to those turns, not this request's history.
+                    messages = [_without_photo(m) if m is not user_entry else m for m in self.messages()]
+                    async with contextlib.aclosing(_local_live_front_stream(target, messages, self.tools, **options)) as stream:
                         async for kind, value in stream:
                             if generation != self.generation:
                                 # A reconnect took over: the new connection
@@ -620,9 +632,18 @@ def _redact_error_snippet(raw: bytes, limit: int = 200) -> str:
     return text[:limit]
 
 
+def _without_photo(message: Dict[str, Any]) -> Dict[str, Any]:
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+    kept = [part for part in content if not isinstance(part, dict) or part.get("type") != "image_url"]
+    return {**message, "content": kept or "[Photo unavailable]"}
+
+
 async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], Dict[str, str]],
                                    messages: List[Dict[str, Any]],
-                                   tools: List[Dict[str, Any]]) -> Any:
+                                   tools: List[Dict[str, Any]], *,
+                                   video_grant: Optional[Tuple[Any, int]] = None) -> Any:
     """("text", words) and ("tool_call", {index, id, name, arguments}) from
     the front model as they arrive. The request runs on a worker thread
     (urllib), which stops at its next line once this generator closes."""
@@ -641,8 +662,11 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
         if not stop.is_set():
             loop.call_soon_threadsafe(queue.put_nowait, item)
 
+    image_withdrawn = False
+
     def ask(payload: Dict[str, Any]) -> Tuple[Optional[int], str]:
         """Streams one request into the queue; (HTTP status, redacted error snippet) on refusal."""
+        nonlocal image_withdrawn
         addresses = speech_server._speech_server_check_resolved_host(url)
         if url.startswith("http:"):
             # Never through a proxy: dial the addresses just checked.
@@ -665,6 +689,19 @@ async def _local_live_front_stream(target: Tuple[str, str, str, Optional[str], D
                         "User-Agent": f"Hermes-Conduit-Notifier/{capabilities.LOADED_VERSION or 'unknown'}"})
         if key:
             headers["Authorization"] = f"Bearer {key}"
+        if video_grant is not None:
+            call, epoch = video_grant
+            try:
+                with core._profile_scope(call.profile or None):
+                    settings = _local_live_front_model_settings()
+                    allowed = (local_live_omni._as_bool(settings.get("vision"))
+                               and local_live_front_model_target(settings)[:2] == target[:2])
+            except Exception:
+                allowed = False
+            if image_withdrawn or not allowed or call.closed or call.video_epoch != epoch:
+                # Never mutate the event loop's history from this worker.
+                image_withdrawn = True
+                payload = {**payload, "messages": [_without_photo(m) for m in payload["messages"]]}
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers,
                                          method="POST")
         try:
