@@ -281,6 +281,36 @@ def test_dashboard_routes_end_to_end(tmp_path, monkeypatch):
     assert "config-profile" in api.capabilities.ROUTE_CAPABILITIES
 
 
+def test_broken_env_var_fails_closed_without_fallback(tmp_path, monkeypatch):
+    # Even when a valid fallback file exists in home, an explicit broken env var fails closed.
+    (tmp_path / "conduit-config-profile.json").write_text(
+        json.dumps({"id": "fallback", "version": "1", "defaults": {"app.haptics": True}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(store_mod.PROFILE_ENV_VAR, str(tmp_path / "does-not-exist.json"))
+    assert store_mod.load_provider_profile(tmp_path) is None
+
+
+def test_corrupt_reported_at_does_not_crash_status_or_report(tmp_path):
+    (tmp_path / store_mod.CLIENTS_FILE_NAME).write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "clients": {
+                    "bad_client_01": {
+                        "installation_id": "bad_client_01",
+                        "reported_at": "not-a-number",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = store_mod.ConfigProfileStore(tmp_path, clock=lambda: 1_700_000_000.0)
+    snap = store.status_snapshot(None)
+    assert snap["client_count"] == 0
+
+
 class _null_ctx:
     def __enter__(self):
         return None

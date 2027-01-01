@@ -166,24 +166,30 @@ def _load_from_root_config(root: Path) -> Optional[dict[str, Any]]:
     return None
 
 
-def _resolve_setting_value(key: str, raw: Any) -> tuple[bool, Any]:
+def _resolve_setting_value(key: str, raw: Any, *, base_dir: Optional[Path] = None) -> tuple[bool, Any]:
     """Normalize one setting value. Returns ``(accepted, value)``.
 
     Host-authored profiles may supply ``{"value_file": "/path"}`` to load a
     secret or dynamic value from a host file without embedding it in the
     profile document. The file path itself is never returned to clients.
+    Relative paths are resolved against ``base_dir`` (the profile file's
+    directory or the Hermes root).
     """
     if isinstance(raw, dict):
         value_file = raw.get("value_file")
         if isinstance(value_file, str) and value_file.strip():
+            file_path = Path(value_file.strip()).expanduser()
+            if not file_path.is_absolute() and base_dir is not None:
+                file_path = base_dir / file_path
             try:
-                text = Path(value_file.strip()).read_text(encoding="utf-8").strip()
+                text = file_path.read_text(encoding="utf-8").strip()
             except OSError as exc:
                 logger.warning("conduit_push: config profile %s value_file unreadable: %s", key, exc)
                 return False, None
             if len(text) > MAX_STRING_VALUE_CHARS:
                 return False, None
             return True, text
+        logger.warning("conduit_push: config profile key %r has unsupported mapping value; dropped", key)
         return False, None
     if isinstance(raw, bool):
         return True, raw
@@ -209,7 +215,7 @@ def _resolve_setting_value(key: str, raw: Any) -> tuple[bool, Any]:
     return False, None
 
 
-def _normalize_settings_map(raw: Any) -> dict[str, Any]:
+def _normalize_settings_map(raw: Any, *, base_dir: Optional[Path] = None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, Any] = {}
@@ -217,14 +223,15 @@ def _normalize_settings_map(raw: Any) -> dict[str, Any]:
         if len(out) >= MAX_SETTINGS_PER_SECTION:
             break
         if not isinstance(k, str) or not _KEY_RE.match(k):
+            logger.warning("conduit_push: config profile key %r is invalid; dropped", k)
             continue
-        ok, resolved = _resolve_setting_value(k, v)
+        ok, resolved = _resolve_setting_value(k, v, base_dir=base_dir)
         if ok:
             out[k] = resolved
     return out
 
 
-def _normalize_profile(raw: dict[str, Any]) -> dict[str, Any]:
+def _normalize_profile(raw: dict[str, Any], *, base_dir: Optional[Path] = None) -> dict[str, Any]:
     profile_id = raw.get("id")
     if not isinstance(profile_id, str) or not _ID_RE.match(profile_id.strip()):
         profile_id = "default"
@@ -247,8 +254,8 @@ def _normalize_profile(raw: dict[str, Any]) -> dict[str, Any]:
         refresh = DEFAULT_REFRESH_INTERVAL_S
     refresh = max(MIN_REFRESH_INTERVAL_S, min(MAX_REFRESH_INTERVAL_S, refresh))
 
-    defaults = _normalize_settings_map(raw.get("defaults"))
-    enforced = _normalize_settings_map(raw.get("enforced"))
+    defaults = _normalize_settings_map(raw.get("defaults"), base_dir=base_dir)
+    enforced = _normalize_settings_map(raw.get("enforced"), base_dir=base_dir)
     # If a key is in both defaults and enforced, enforced wins.
     for key in enforced:
         defaults.pop(key, None)
@@ -294,9 +301,12 @@ def load_provider_profile(home: Path, *, root_home: Optional[Path] = None) -> Op
     """Load and normalize the active provider Configuration Profile, if any."""
     env_path = os.environ.get(PROFILE_ENV_VAR, "").strip()
     if env_path:
-        raw = _load_yaml_or_json(Path(env_path).expanduser())
-        if raw is not None:
-            return _normalize_profile(raw)
+        resolved_env = Path(env_path).expanduser()
+        raw = _load_yaml_or_json(resolved_env)
+        if raw is None:
+            logger.warning("conduit_push: %s=%r could not be loaded; failing closed", PROFILE_ENV_VAR, env_path)
+            return None
+        return _normalize_profile(raw, base_dir=resolved_env.parent)
 
     profile_dir = Path(home)
     root_dir = Path(root_home) if root_home is not None else _root_home(profile_dir)
@@ -309,11 +319,11 @@ def load_provider_profile(home: Path, *, root_home: Optional[Path] = None) -> Op
         if candidate.is_file():
             raw = _load_yaml_or_json(candidate)
             if raw is not None:
-                return _normalize_profile(raw)
+                return _normalize_profile(raw, base_dir=candidate.parent)
 
     raw_cfg = _load_from_root_config(root_dir)
     if raw_cfg is not None:
-        return _normalize_profile(raw_cfg)
+        return _normalize_profile(raw_cfg, base_dir=root_dir)
 
     return None
 
@@ -392,15 +402,28 @@ class ConfigProfileStore:
         except OSError:
             pass
 
+    @staticmethod
+    def _safe_reported_at(rec: Any) -> float:
+        if not isinstance(rec, dict):
+            return 0.0
+        raw = rec.get("reported_at", 0)
+        if isinstance(raw, bool) or raw is None:
+            return 0.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return 0.0
+        return val if val == val else 0.0
+
     def _prune(self, clients: dict[str, Any], now: float) -> dict[str, Any]:
         cutoff = now - CLIENT_TTL_S
         kept = {
             cid: rec
             for cid, rec in clients.items()
-            if isinstance(rec, dict) and float(rec.get("reported_at", 0) or 0) >= cutoff
+            if isinstance(rec, dict) and self._safe_reported_at(rec) >= cutoff
         }
         if len(kept) > MAX_CLIENTS:
-            ordered = sorted(kept.items(), key=lambda kv: float(kv[1].get("reported_at", 0) or 0), reverse=True)
+            ordered = sorted(kept.items(), key=lambda kv: self._safe_reported_at(kv[1]), reverse=True)
             kept = dict(ordered[:MAX_CLIENTS])
         return kept
 
@@ -516,7 +539,7 @@ class ConfigProfileStore:
         active_ver = active_profile.get("version") if active_profile else None
 
         rows: list[dict[str, Any]] = []
-        for rec in sorted(clients.values(), key=lambda r: float(r.get("reported_at", 0) or 0), reverse=True):
+        for rec in sorted(clients.values(), key=self._safe_reported_at, reverse=True):
             row = dict(rec)
             row["version_match"] = bool(
                 active_profile is not None
