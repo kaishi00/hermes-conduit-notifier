@@ -43,7 +43,7 @@ def notify_send_limit(store, work, claimed_at):
     from . import work_tool
     plugin = sys.modules[__package__]
     chat = work_tool._bot_chat_of(store.home)
-    if (not chat or not work_tool._watched(work) or work.coordinator != chat or not work.session_id
+    if (not chat or not work_tool._watched(work) or not work.session_id
             or work.session_id == chat or any(plugin._guest_sandbox({"session_id": sid}, private_chat=True,
                                                                     home=store.home) is not None
                                                for sid in (chat, work.session_id))):

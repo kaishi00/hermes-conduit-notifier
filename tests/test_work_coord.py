@@ -431,6 +431,10 @@ def test_auto_send_limit_owner_alert(on, hermes, home, monkeypatch, mode):
     with sqlite3.connect(home / "state.db") as db:
         db.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
         db.execute("INSERT INTO sessions(id,title) VALUES (?, 'Bot Chat')", (BOT_CHAT,))
+    # A Bot Chat can compact after the work started. Route to the worker,
+    # checking mute on the current Bot Chat rather than its old session.
+    with sqlite3.connect(on.path) as db:
+        db.execute("UPDATE work SET coordinator = 'old-bot-chat' WHERE ref = 'W1'")
     events = []
 
     def enqueue(event):
