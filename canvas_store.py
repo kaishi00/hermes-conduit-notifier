@@ -894,6 +894,7 @@ class CanvasStore:
         ops: List[Dict[str, Any]],
         *,
         actor: str = "live",
+        session_id: str = "",
         base_rev: Optional[int] = None,
         summary: str = "",
         camera: Optional[Dict[str, Any]] = None,
@@ -988,14 +989,18 @@ class CanvasStore:
             "rebased_from": rebased_from,
             "actor": actor,
             "digest": digest,
-            "session_id": record.get("session_id") or "",
+            # The document keeps its original chat for listing. Live notes
+            # belong only to the chat that actually submitted this edit.
+            "session_id": session_id,
             "auto_enrich": bool(record.get("auto_enrich", False)),
             "canvas": view,
         })
         return {"canvas": view, "rev": new_rev, "rebased_from": rebased_from, "digest": digest}
 
-    def set_viewport(self, canvas_id: str, camera: Dict[str, Any], *, actor: str = "live") -> Dict[str, Any]:
-        return self.commit(canvas_id, [], actor=actor, camera=camera, summary=f"viewport {camera.get('mode', 'fit')}")
+    def set_viewport(self, canvas_id: str, camera: Dict[str, Any], *, actor: str = "live",
+                     session_id: str = "") -> Dict[str, Any]:
+        return self.commit(canvas_id, [], actor=actor, session_id=session_id, camera=camera,
+                           summary=f"viewport {camera.get('mode', 'fit')}")
 
     @staticmethod
     def _trim_history(record):
@@ -1061,7 +1066,7 @@ class CanvasStore:
         return record, digest
 
     def restore_snapshot(self, canvas_id: str, snapshot_name: Optional[str] = None,
-                         *, rev: Optional[int] = None, actor: str = "live") -> Dict[str, Any]:
+                         *, rev: Optional[int] = None, actor: str = "live", session_id: str = "") -> Dict[str, Any]:
         with _lock_for(self._dir(canvas_id)):
             record = self._load(canvas_id)
             target_rev = rev
@@ -1086,7 +1091,7 @@ class CanvasStore:
             view = self._public_view(record)
         _emit({"type": "canvas.commit", "home": str(self.home), "canvas_id": canvas_id,
                "rev": view["rev"], "actor": actor, "digest": digest,
-               "session_id": record.get("session_id") or "", "canvas": view})
+               "session_id": session_id, "canvas": view})
         return {"canvas": view, "rev": view["rev"], "restored_rev": target_rev, "digest": digest}
 
     @staticmethod
@@ -1095,7 +1100,7 @@ class CanvasStore:
         available = set(revisions)
         return [r for r in record.get("undo_revs", revisions[:-1]) if r in available]
 
-    def undo(self, canvas_id: str, steps: int = 1, *, actor: str = "live") -> Dict[str, Any]:
+    def undo(self, canvas_id: str, steps: int = 1, *, actor: str = "live", session_id: str = "") -> Dict[str, Any]:
         n = max(1, min(20, int(steps or 1)))
         with _lock_for(self._dir(canvas_id)):
             record = self._load(canvas_id)
@@ -1112,10 +1117,10 @@ class CanvasStore:
             view = self._public_view(record)
         _emit({"type": "canvas.commit", "home": str(self.home), "canvas_id": canvas_id,
                "rev": view["rev"], "actor": actor, "digest": digest,
-               "session_id": record.get("session_id") or "", "canvas": view})
+               "session_id": session_id, "canvas": view})
         return {"canvas": view, "rev": view["rev"], "digest": digest}
 
-    def redo(self, canvas_id: str, *, actor: str = "live") -> Dict[str, Any]:
+    def redo(self, canvas_id: str, *, actor: str = "live", session_id: str = "") -> Dict[str, Any]:
         with _lock_for(self._dir(canvas_id)):
             record = self._load(canvas_id)
             redo = list(record.get("redo_stack") or [])
@@ -1128,7 +1133,7 @@ class CanvasStore:
             view = self._public_view(record)
         _emit({"type": "canvas.commit", "home": str(self.home), "canvas_id": canvas_id,
                "rev": view["rev"], "actor": actor, "digest": digest,
-               "session_id": record.get("session_id") or "", "canvas": view})
+               "session_id": session_id, "canvas": view})
         return {"canvas": view, "rev": view["rev"], "digest": digest}
 
     def save_raster(self, canvas_id: str, png_bytes: bytes, *, expected_rev: Optional[int] = None) -> Path:

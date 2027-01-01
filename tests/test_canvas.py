@@ -770,3 +770,68 @@ def test_large_diagram_zoom_and_live_page_controls(store):
     page = store.export_live_page_html(cid)
     assert "mode:'step',factor:1.2" in page
     assert "mode:'step',factor:1/1.2" in page
+
+
+def test_call_without_a_chat_never_subscribes_to_canvas_edits(store, monkeypatch):
+    monkeypatch.setattr(api.core, "_calls_home", lambda: store.home)
+    monkeypatch.setattr(api.core, "_plugin_package_module", {"canvas_tool": ct, "canvas_store": cs}.__getitem__)
+
+    async def run():
+        # The real socket has a profile but no chat binding. It still takes
+        # the client's explicit notes for the diagram on screen.
+        call = api.local_live._LocalLiveCall(None, "")
+        model = api.local_live_own_model._LocalLiveOwnModel(call, None, types.SimpleNamespace(close=lambda: None), None)
+        try:
+            model.mine = model.active = True
+            assert not ct.notify_live_of_hermes_commit(store.home, "unrelated", "Other chat")
+            assert not ct.notify_live_of_hermes_commit(store.home, "", "Unknown chat")
+            assert model._unsub_canvas is None and not model.tasks
+        finally:
+            model.close()
+
+    asyncio.run(run())
+
+
+def test_canvas_steering_stays_with_the_editing_chat_across_loaded_copies(store, monkeypatch):
+    cid = store.open_canvas("Shared", session_id="original")["id"]
+    store.save_snapshot(cid, "start")
+    monkeypatch.setattr(api.core, "_calls_home", lambda: store.home)
+    monkeypatch.setattr(api.core, "_plugin_package_module", {"canvas_tool": ct, "canvas_store": cs}.__getitem__)
+
+    async def run():
+        call = types.SimpleNamespace(session_id="later", profile="")
+        model = api.local_live_own_model._LocalLiveOwnModel(call, None, types.SimpleNamespace(close=lambda: None), None)
+        try:
+            model.mine = model.active = True
+            assert not ct.notify_live_of_hermes_commit(store.home, "original", "Other chat")
+            assert not ct.notify_live_of_hermes_commit(store.home / "elsewhere", "later", "Other profile")
+            assert ct.notify_live_of_hermes_commit(store.home, "later", "This chat")
+            await asyncio.sleep(0)
+            assert model.pending_notes == ["This chat"]
+
+            # Use a separate registry to represent the gateway in another process.
+            monkeypatch.setattr(ct, "notify_live_of_hermes_commit", lambda *args: False)
+            store.commit(cid, [], actor="hermes", summary="No known sender")
+            store.commit(cid, [], actor="hermes", session_id="original", summary="Other chat")
+            for action in ("commit", "undo", "redo", "restore"):
+                args = {"action": action, "canvas_id": cid, "snapshot_name": "start",
+                        "ops":[{"op":"upsert_node", "id":"box"}]}
+                assert json.loads(ct.handle_tool(args, session_id="later", home=store.home))["ok"]
+            # Wait for one complete pass over the file, with no sleep-based race.
+            arrived = asyncio.Event()
+            read = cs.read_events_since
+
+            def observed(*args):
+                result = read(*args)
+                arrived.set()
+                return result
+
+            monkeypatch.setattr(cs, "read_events_since", observed)
+            await asyncio.wait_for(arrived.wait(), timeout=3)
+            assert len(model.pending_notes) == 5
+            assert [note.split()[2] for note in model.pending_notes[1:]] == ["rev=4", "rev=5", "rev=6", "rev=7"]
+            assert store.get_canvas(cid)["session_id"] == "original"
+        finally:
+            model.close()
+
+    asyncio.run(run())

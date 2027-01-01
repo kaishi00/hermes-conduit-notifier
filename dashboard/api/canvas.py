@@ -29,6 +29,11 @@ RASTER_MAX_BODY_BYTES = 16 * 1024 * 1024
 _canvas_limiter = core._MintLimiter(600, 60.0, message="Too many canvas requests; try again shortly")
 
 
+def _editing_chat(body: Any) -> str:
+    sid = body.get("session_id") if isinstance(body, dict) else None
+    return sid if isinstance(sid, str) and sid.strip() else ""
+
+
 def _modules() -> tuple:
     return core._plugin_package_module("canvas_store"), core._plugin_package_module("canvas_tool")
 
@@ -154,13 +159,14 @@ async def post_canvas_commit(canvas_id: str, request: Request, response: Respons
 
     def _commit(store: Any, ct: Any) -> Dict[str, Any]:
         actor = str(body.get("actor") or "live")
-        guard = (ct.canvas_context.selection_guard(store, body.get("session_id"), canvas_id, True)
+        sid = _editing_chat(body)
+        guard = (ct.canvas_context.selection_guard(store, sid, canvas_id, True)
                  if body.get("require_selected") is True else nullcontext())
         with guard:
             res = store.commit(
                 canvas_id,
                 body.get("ops") or [],
-                actor=actor,
+                actor=actor, session_id=sid,
                 base_rev=body.get("base_rev"),
                 summary=str(body.get("summary") or ""),
                 camera=body.get("camera"),
@@ -168,7 +174,6 @@ async def post_canvas_commit(canvas_id: str, request: Request, response: Respons
                 theme=body.get("theme"),
                 auto_enrich=body.get("auto_enrich"),
             )
-        sid = str(body.get("session_id") or "") or res["canvas"].get("session_id")
         if actor == "live":
             surface = body.get("surface")
             def enqueue(text):
@@ -195,7 +200,8 @@ async def post_canvas_viewport(canvas_id: str, request: Request, response: Respo
         raise HTTPException(status_code=400, detail="Expected {camera: {...}}", headers=NO_STORE)
     return await _route(
         request, profile,
-        lambda: _run(lambda store, _: store.set_viewport(canvas_id, body["camera"], actor=str(body.get("actor") or "live"))),
+        lambda: _run(lambda store, _: store.set_viewport(
+            canvas_id, body["camera"], actor=str(body.get("actor") or "live"), session_id=_editing_chat(body))),
     )
 
 
@@ -222,6 +228,7 @@ async def post_canvas_restore(canvas_id: str, request: Request, response: Respon
             canvas_id,
             snapshot_name=body.get("name") or body.get("snapshot_name"),
             rev=body.get("rev"),
+            session_id=_editing_chat(body),
             actor=str(body.get("actor") or "live"),
         )),
     )
@@ -237,7 +244,8 @@ async def post_canvas_undo(canvas_id: str, request: Request, response: Response,
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="steps must be an integer", headers=NO_STORE)
     actor = str(body.get("actor") or "user") if isinstance(body, dict) else "user"
-    return await _route(request, profile, lambda: _run(lambda store, _: store.undo(canvas_id, steps=steps, actor=actor)))
+    return await _route(request, profile, lambda: _run(
+        lambda store, _: store.undo(canvas_id, steps=steps, actor=actor, session_id=_editing_chat(body))))
 
 
 @router.post("/canvas/{canvas_id}/redo")
@@ -246,7 +254,8 @@ async def post_canvas_redo(canvas_id: str, request: Request, response: Response,
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, 4 * 1024)
     actor = str(body.get("actor") or "user") if isinstance(body, dict) else "user"
-    return await _route(request, profile, lambda: _run(lambda store, _: store.redo(canvas_id, actor=actor)))
+    return await _route(request, profile, lambda: _run(
+        lambda store, _: store.redo(canvas_id, actor=actor, session_id=_editing_chat(body))))
 
 
 @router.post("/canvas/{canvas_id}/raster")

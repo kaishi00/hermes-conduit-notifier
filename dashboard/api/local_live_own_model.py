@@ -98,12 +98,17 @@ class _LocalLiveOwnModel:
         self._hook_canvas()
 
     def _hook_canvas(self) -> None:
+        # A profile alone never identifies the chat. Unbound sockets get
+        # only the explicit notes that their client sends for this call.
+        sid = getattr(self.call, "session_id", None)
+        if not isinstance(sid, str) or not sid.strip():
+            return
         try:
             ct = core._plugin_package_module("canvas_tool")
             cs = core._plugin_package_module("canvas_store")
             loop = asyncio.get_running_loop()
-            home = core._calls_home()
-            sid = str(getattr(self.call, "session_id", "") or "")
+            with core._profile_scope(getattr(self.call, "profile", None) or None):
+                home = core._calls_home()
 
             def _on_steer(digest: str) -> None:
                 if not self.closed:
@@ -127,8 +132,7 @@ class _LocalLiveOwnModel:
             for ev in events:
                 if ev.get("actor") != "hermes":
                     continue
-                ev_sid = str(ev.get("session_id") or "")
-                if sid and ev_sid and ev_sid != sid:
+                if ev.get("session_id") != sid:
                     continue
                 key = (ev.get("canvas_id"), ev.get("rev"))
                 if key in seen_revs:

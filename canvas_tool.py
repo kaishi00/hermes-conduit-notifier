@@ -57,7 +57,9 @@ def load_tool_schema() -> Dict[str, Any]:
 
 def register_live_steer_hook(home: Path | str, session_id: str, callback: Callable[[str], None]) -> Callable[[], None]:
     """Register a callback invoked whenever Hermes commits to a canvas bound to ``session_id``."""
-    key = (str(Path(home)), str(session_id or ""))
+    if not isinstance(session_id, str) or not session_id.strip():
+        return lambda: None
+    key = (str(Path(home)), session_id)
     with _LIVE_HOOKS_LOCK:
         _LIVE_STEER_HOOKS[key] = callback
 
@@ -71,11 +73,10 @@ def register_live_steer_hook(home: Path | str, session_id: str, callback: Callab
 
 def notify_live_of_hermes_commit(home: Path | str, session_id: str, digest: str) -> bool:
     """Deliver a coalesced Hermes canvas commit digest to an active live voice session."""
-    if not digest:
+    if not digest or not isinstance(session_id, str) or not session_id.strip():
         return False
-    key = (str(Path(home)), str(session_id or ""))
     with _LIVE_HOOKS_LOCK:
-        cb = _LIVE_STEER_HOOKS.get(key) or _LIVE_STEER_HOOKS.get((str(Path(home)), ""))
+        cb = _LIVE_STEER_HOOKS.get((str(Path(home)), session_id))
     if cb is None:
         return False
     try:
@@ -297,7 +298,7 @@ def _execute(args: Dict[str, Any], *, session_id: str = "", actor: str = "hermes
             res = store.commit(
                 cid,
                 args.get("ops") or [],
-                actor=actor,
+                actor=actor, session_id=session_id,
                 base_rev=args.get("base_rev"),
                 summary=str(args.get("summary") or ""),
                 camera=args.get("camera"),
@@ -306,11 +307,11 @@ def _execute(args: Dict[str, Any], *, session_id: str = "", actor: str = "hermes
                 auto_enrich=args.get("auto_enrich"),
             )
             if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, session_id or res["canvas"].get("session_id"), res["digest"])
+                notify_live_of_hermes_commit(store.home, session_id, res["digest"])
             elif actor == "live":
                 steer_hermes_on_live_commit(
                     store.home,
-                    session_id or res["canvas"].get("session_id"),
+                    session_id,
                     cid,
                     res["digest"],
                     auto_enrich=bool(res["canvas"].get("auto_enrich")),
@@ -329,7 +330,7 @@ def _execute(args: Dict[str, Any], *, session_id: str = "", actor: str = "hermes
             cam = args.get("camera")
             if not isinstance(cam, dict):
                 return json.dumps({"ok": False, "error": "camera object is required for viewport"}, ensure_ascii=False)
-            res = store.set_viewport(cid, cam, actor=actor)
+            res = store.set_viewport(cid, cam, actor=actor, session_id=session_id)
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "camera": res["canvas"]["camera"]}, ensure_ascii=False)
 
         if action == "snapshot":
@@ -341,22 +342,22 @@ def _execute(args: Dict[str, Any], *, session_id: str = "", actor: str = "hermes
                 cid,
                 snapshot_name=args.get("snapshot_name"),
                 rev=args.get("base_rev"),
-                actor=actor,
+                actor=actor, session_id=session_id,
             )
             if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, session_id or res["canvas"].get("session_id"), res["digest"])
+                notify_live_of_hermes_commit(store.home, session_id, res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "restored_rev": res["restored_rev"]}, ensure_ascii=False)
 
         if action == "undo":
-            res = store.undo(cid, steps=int(args.get("steps") or 1), actor=actor)
+            res = store.undo(cid, steps=int(args.get("steps") or 1), actor=actor, session_id=session_id)
             if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, session_id or res["canvas"].get("session_id"), res["digest"])
+                notify_live_of_hermes_commit(store.home, session_id, res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "digest": res["digest"]}, ensure_ascii=False)
 
         if action == "redo":
-            res = store.redo(cid, actor=actor)
+            res = store.redo(cid, actor=actor, session_id=session_id)
             if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, session_id or res["canvas"].get("session_id"), res["digest"])
+                notify_live_of_hermes_commit(store.home, session_id, res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "digest": res["digest"]}, ensure_ascii=False)
 
         if action == "export":
