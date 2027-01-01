@@ -195,20 +195,28 @@ def for_turn(home, session_id, history):
     return note(home, session_id, history)
 
 
+def _names_canvas(value):
+    if not isinstance(value, dict):
+        return value == "conduit_canvas"
+    function = value.get("function")
+    return (value.get("name") == "conduit_canvas" or
+            isinstance(function, dict) and function.get("name") == "conduit_canvas")
+
+
 def for_request(*, request, session_id="", **kwargs):
     """Tool registration is profile-wide. Only offer the diagram on Conduit turns."""
     if turn_surface.from_conduit(session_id):
         return add_image(request=request, session_id=session_id, **kwargs)
     tools = request.get("tools")
     if isinstance(tools, list):
-        kept = [tool for tool in tools if not (isinstance(tool, dict) and
-                (tool.get("name") == "conduit_canvas" or
-                 isinstance(tool.get("function"), dict) and tool["function"].get("name") == "conduit_canvas"))]
+        kept = [tool for tool in tools if not _names_canvas(tool)]
         if len(kept) != len(tools):
             filtered = dict(request, tools=kept)
             if not kept:
                 for field in ("tools", "tool_choice", "parallel_tool_calls"):
                     filtered.pop(field, None)
+            elif _names_canvas(filtered.get("tool_choice")):
+                filtered.pop("tool_choice")
             return {"request": filtered, "source": "conduit_canvas"}
     return None
 

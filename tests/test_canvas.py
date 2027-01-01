@@ -435,6 +435,25 @@ def test_outside_conduit_filters_direct_tools_and_refuses_deferred_call(monkeypa
     assert not json.loads(tools["handler"]({"action": "list"}, session_id="terminal"))["ok"]
 
 
+@pytest.mark.parametrize("choice, stale", [
+    ({"type": "function", "function": {"name": "conduit_canvas"}}, True),
+    ({"type": "function", "name": "conduit_canvas"}, True),
+    ({"type": "tool", "name": "conduit_canvas"}, True),
+    ("conduit_canvas", True),
+    ({"type": "function", "function": {"name": "other"}}, False),
+    ({"type": "tool", "name": "other"}, False),
+    ("auto", False), ("required", False), ("none", False),
+])
+def test_outside_conduit_only_clears_a_removed_canvas_choice(monkeypatch, choice, stale):
+    monkeypatch.setattr(ct.turn_surface, "from_conduit", lambda _: False)
+    request = {"tools": [{"name": "conduit_canvas"}, {"name": "other"}],
+               "parallel_tool_calls": True, "tool_choice": choice}
+    filtered = ct.canvas_context.for_request(request=request)["request"]
+    assert filtered == {"tools": [{"name": "other"}], "parallel_tool_calls": True,
+                        **({} if stale else {"tool_choice": choice})}
+    assert request["tool_choice"] == choice and len(request["tools"]) == 2
+
+
 def test_handoff_uses_hermes_replay_without_duplicating_the_png(tmp_path, store, monkeypatch):
     context = ct.canvas_context
     monkeypatch.setattr(context.turn_surface, "from_conduit", lambda _: True)
@@ -676,31 +695,53 @@ def test_canvas_delegate_does_not_speak_empty_handoff_or_send_twice(monkeypatch)
     assert "queue box" in asyncio.run(collect())[0][1]
 
 
-def test_canvas_delegate_rejects_wrong_chat_and_queues_behind_work(store, monkeypatch):
-    canvas = next(r.endpoint for r in api.router.routes if r.path.endswith("/{canvas_id}/delegate"))
-    mod = sys.modules[canvas.__module__]
-    reports = []
-    calls = []
-    module = types.SimpleNamespace(canvas_context=types.SimpleNamespace(
-        selected=lambda _store, sid: dict(session_id="original", id="tree", rev=2) if sid == "chat" else None))
-    broker = types.SimpleNamespace(WAKE_SENT={"queued"}, BrokerError=Exception)
+def test_canvas_delegate_guards_selected_chat_through_admission(store, monkeypatch):
+    ctx = ct.canvas_context
+    cid = store.open_canvas("Shared", session_id="original")["id"]
+    other = store.open_canvas("Other")["id"]
+    ctx.select(store, "chat", cid)
+    lock = cs._PATH_LOCKS[str(ctx._link(store, "chat").resolve())]
+    reports, calls = [], []
+    broker = types.SimpleNamespace(WAKE_SENT={"queued"}, BrokerError=type("BrokerError", (Exception,), {}))
+    switch_on_open = False
 
     def send(sid, text, **kwargs):
-        calls.append((sid,kwargs["compose"]("runtime", True)))
+        # Reopening the chat can take an RPC. Desktop may switch during it.
+        assert not lock.locked()
+        if switch_on_open:
+            ctx.select(store, "chat", other)
+        composed = kwargs["compose"]("runtime", True)
+        assert lock.locked()  # Held until prompt.submit acknowledges admission.
+        calls.append((sid, composed))
         kwargs["receipt"]["status"] = "queued"
         return "queued", sid
 
     broker.Broker = lambda home: types.SimpleNamespace(send=send)
-    monkeypatch.setattr(api.core, "_plugin_package_module", lambda key: broker)
+    monkeypatch.setattr(api.core, "_calls_home", lambda: store.home)
+    monkeypatch.setattr(api.core, "_plugin_package_module", {
+        "canvas_store": cs, "canvas_tool": ct, "work_broker": broker}.__getitem__)
     monkeypatch.setattr(api.chats, "record_turn_surface", reports.append)
-    body = {"session_id":"other", "goal":"add roles", "request_id":"c568ed41-b5fb-467e-a72d-7456f535b179"}
-    with pytest.raises(api.core.TokenError):
-        mod._delegate_canvas(store, module, "tree", body)
-    assert not calls
+    body = {"session_id": "other", "goal": "add roles", "request_id": "c568ed41-b5fb-467e-a72d-7456f535b179"}
+
+    def delegate():
+        return api.canvas._run(lambda store, tool: api.canvas._delegate_canvas(store, tool, cid, body))
+
+    with pytest.raises(api.core.TokenError) as error:
+        delegate()
+    assert error.value.status == 409 and not calls
     body["session_id"] = "chat"
-    result = mod._delegate_canvas(store, module, "tree", body)
+    switch_on_open = True
+    with pytest.raises(api.core.TokenError) as error:
+        delegate()
+    assert error.value.status == 409 and not reports and not calls and not lock.locked()
+
+    # A saved diagram can still be resumed in a different conversation.
+    ctx.select(store, "chat", cid)
+    switch_on_open = False
+    result = delegate()
     assert result["status"] == "queued" and len(calls) == 1 and calls[0][1][1] == "after"
     assert reports[0]["surface"] == "iphone" and reports[0]["input"] == "spoken"
+    assert not lock.locked()
 
 
 def test_canvas_read_retains_spoken_question_for_one_answer_only(monkeypatch):
