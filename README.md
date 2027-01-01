@@ -2567,9 +2567,13 @@ and every bot's own setting too:
   tapped one does (plugin 0.191.0+). A
   workstream you keep her out of (Keep her out of this, on its card in
   Conduit) gets nothing from her and isn't stopped by her in a turn you
-  didn't start. Past eight
-  messages to one workstream in an hour from such turns, the next is refused
-  and she tells you. None of this changes what Hermes lets a workstream's
+  didn't start. In Edit Bot → Work → Coordination, set how many automatic
+  updates she can send each workstream per rolling hour (4, 8 by default,
+  16 or 32). Higher limits can use more tokens and let loops run longer.
+  Your own messages don't count. At the limit the update is refused, not
+  retried. `work_send` returns `retry_after` in seconds. The plugin tries
+  to alert your phone once per workstream per rolling hour, subject to
+  notification settings. Tap to open the workstream. None of this changes what Hermes lets a workstream's
   tools do: approvals, dangerous-command rules and `/yolo` stay as you set
   them.
 - While workstreams work, a helper model reads what they report (plugin

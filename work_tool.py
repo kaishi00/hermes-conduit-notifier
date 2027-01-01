@@ -1466,10 +1466,9 @@ def _handle(name: str, args: dict, session_id: Any) -> dict:
                             "note": work_coord.ASK_FIRST_STOP.format(ref=work.ref)}
                 return _stop(store, broker, work)
             if own:
-                count = work_coord.too_many_own_sends(store, work.ref)
-                if count:
-                    return {"ok": False, "ref": work.ref, "error": "too_many",
-                            "note": work_coord.TOO_MANY.format(ref=work.ref, count=count)}
+                refusal = store.check_auto_send(work.ref)
+                if isinstance(refusal, work_store.SendRefusal):
+                    return _auto_send_refused(store, work, refusal)
             # Its next report goes where it was last sent from: this room, or the Bot
             # Chat. Set before the send, so a turn that ends first, or a restart's
             # lost-send notice, reaches whoever sent it; put back if nothing was sent.
@@ -4776,6 +4775,20 @@ def _with_unsent_brief(store: work_store.Store, work: work_store.Work, words: st
     return f"{briefs[-1]['text']}\n\n{words}"
 
 
+def _auto_send_refused(store, work, refusal: work_store.SendRefusal) -> dict:
+    if not refusal.retry_after:
+        return {"ok": False, "ref": work.ref, "error": "send_pending",
+                "note": "Another automatic update is still being sent. This one wasn't sent."}
+    if refusal.alert_at:
+        try:
+            from . import work_routes
+            work_routes.notify_send_limit(store, work, refusal.alert_at)
+        except Exception:  # A missing phone or failed enqueue cannot change or repeat the refusal.
+            logger.warning("conduit_push: could not notify about automatic update limit")
+    return {"ok": False, "ref": work.ref, "error": "too_many", "retry_after": refusal.retry_after,
+            "note": work_coord.TOO_MANY.format(ref=work.ref, count=refusal.count)}
+
+
 def _deliver(store: work_store.Store, broker: work_broker.Broker, work: work_store.Work, words: str, how: str,
              kind: str = "send", answer: str = "", since: Optional[float] = None, own: bool = False,
              said: str = "", decision: Optional[dict] = None, topic: Optional[tuple[str, str]] = None,
@@ -4793,10 +4806,15 @@ def _deliver(store: work_store.Store, broker: work_broker.Broker, work: work_sto
         return {"ok": True, "ref": work.ref, "title": work.title, "outcome": "answered",
                 "note": f"{work.ref} was waiting on the user's answer to its question: this answered it, "
                         "and it carries on."}
+    if own:
+        item = store.check_auto_send(work.ref, target=work.session_id, text=words)
+        if isinstance(item, work_store.SendRefusal):
+            return _auto_send_refused(store, work, item)
+    else:
+        item = store.outbox_add(work.ref, kind, work.session_id, words)
     store.set_meta(_STOPPED_START + work.ref, "")  # sent words start it again
     with _wake_lock:
         _stopped_agents.pop((str(home), work.ref), None)
-    item = store.outbox_add(work.ref, kind, work.session_id, words, own=own)
 
     # Marked running first: a turn that ends before the send returns then
     # settles the row, and nothing after the send puts it back. Idle work
@@ -8933,7 +8951,7 @@ def app_settings(home: Path) -> dict:
     offers only what this plugin takes), ``quick_steps`` (how many steps a
     lookups turn does in the Bot Chat; ``quick_steps_choices`` lists what
     this plugin takes), ``coordination`` (off, ask or auto;
-    ``coordinations``), ``watch_budget`` (hourly reads and wakeups), ``max_running`` (with ``max_running_limit``),
+    ``coordinations``), ``auto_send_limit``, ``watch_budget`` (hourly reads and wakeups), ``max_running`` (with ``max_running_limit``),
     ``after_restart`` (continue or ask), ``workstream_approvals`` (chats,
     ask or off), the bot's own approval mode in Hermes (``chat_approvals``),
     ``workstream_model``, the model new workstreams start on and new work
@@ -8948,6 +8966,7 @@ def app_settings(home: Path) -> dict:
             "workstream_approvals": workstream_approvals(home), "chat_approvals": approval_mode(home),
             "workstream_model": store.workstream_model() or None,
             "coordination": store.coordination(), "coordinations": list(work_store.COORDINATION),
+            "auto_send_limit": store.auto_send_limit(),
             "watch_budget": store.watch_budget(),
             "managed_work": "on" if work_passive.enabled(home) else "off",
             "managed_work_picked": work_passive.picked(home) is not None,
@@ -8959,14 +8978,14 @@ def app_settings(home: Path) -> dict:
 
 def app_set_settings(home: Path, body: Optional[dict]) -> dict:
     """The user's change from Edit Bot > Work: any of ``policy``,
-    ``quick_steps``, ``coordination``, ``watch_budget``, ``max_running``, ``after_restart``,
+    ``quick_steps``, ``coordination``, ``auto_send_limit``, ``watch_budget``, ``max_running``, ``after_restart``,
     ``workstream_approvals`` and ``workstream_model`` (null for the bot's own), each
     checked before any is kept. Turning workstreams off stops nothing that
     is running. The answer is the settings as they are now."""
     home = Path(home)
     body = body if isinstance(body, dict) else {}
     known = ("policy", "max_running", "after_restart", "workstream_approvals", "workstream_model", "coordination",
-             "quick_steps", "watch_budget", "managed_work", "managed_work_host")
+             "quick_steps", "auto_send_limit", "watch_budget", "managed_work", "managed_work_host")
     if work_runtime.enabled(home) or body.get('managed_work')=='on':known+=('impact_route',)  # turned on in this change, too
     if 'impact_route' in body and ('impact_route' not in known or body['impact_route'] not in ('off','on')):
         return {'ok':False,'error':'impact_route'}
@@ -8979,6 +8998,9 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
     for key, allowed in choices.items():
         if key in body and body[key] not in allowed:
             return {"ok": False, "error": "invalid", "note": f"{key} is one of {', '.join(allowed)}."}
+    if "auto_send_limit" in body and (type(body["auto_send_limit"]) is not int
+                                      or body["auto_send_limit"] not in work_store.AUTO_SEND_LIMITS):
+        return {"ok": False, "error": "invalid", "note": "auto_send_limit must be 4, 8, 16 or 32."}
     if "watch_budget" in body and not work_store.valid_watch_budget(body["watch_budget"]):
         return {"ok": False, "error": "invalid",
                 "note": "watch_budget requires whole numbers: reads 1–240 and wakeups 1–120 per hour."}
@@ -9025,6 +9047,8 @@ def app_set_settings(home: Path, body: Optional[dict]) -> dict:
         work_passive.pick(home, body["managed_work"])
     if "managed_work" in body or "managed_work_host" in body:
         follow_switch()
+    if "auto_send_limit" in body:
+        store.set_meta("auto_send_limit", str(body["auto_send_limit"]))
     if "watch_budget" in body:
         store.set_watch_budget(body["watch_budget"])
     if "quick_steps" in body:

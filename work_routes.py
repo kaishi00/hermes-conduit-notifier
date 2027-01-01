@@ -37,6 +37,22 @@ def notify_owner(store,chat,item,ref):
     return _alert(store,w.session_id,item,'Work complete','Finished. The report is in this chat.',named=w.title,also=(chat,))
 
 
+def notify_send_limit(store, work, claimed_at):
+    """Open the owner's workstream, without its title, the refused text or any report."""
+    import sys
+    from . import work_tool
+    plugin = sys.modules[__package__]
+    chat = work_tool._bot_chat_of(store.home)
+    if (not chat or not work_tool._watched(work) or work.coordinator != chat or not work.session_id
+            or work.session_id == chat or any(plugin._guest_sandbox({"session_id": sid}, private_chat=True,
+                                                                    home=store.home) is not None
+                                               for sid in (chat, work.session_id))):
+        return 'not-current'
+    return _alert(store, work.session_id, f'auto-limit:{work.ref}:{claimed_at}', 'Automatic update blocked',
+                  'An automatic update hit the hourly limit and wasn’t sent. Open the workstream to review.',
+                  named='Workstream', also=(chat,))
+
+
 def notify_reply(store,w,began,asked=False):
     """The user talked with this workstream and left before it answered, or it asked them something: straight to its chat,
     not through the coordinator."""
