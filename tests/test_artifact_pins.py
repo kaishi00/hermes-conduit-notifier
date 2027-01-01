@@ -723,14 +723,17 @@ def test_a_mapping_that_fails_saves_without_a_copy(client, tmp_path, monkeypatch
     assert answer.status_code == 200 and answer.json()["pin"]["not_kept"] == "unreadable"
 
 
-def test_a_source_gone_before_its_copy_leaves_no_descriptor(tmp_path):
+def test_a_source_gone_before_its_copy_leaves_no_descriptor(tmp_path, monkeypatch):
+    source = str(tmp_path / "gone.txt")
     target = tmp_path / "copy.tmp"
-    before = len(os.listdir("/proc/self/fd")) if os.path.isdir("/proc/self/fd") else None
-    with pytest.raises(OSError):
-        pins._copy_at_most(str(tmp_path / "gone.txt"), target, 10)
+    # Other threads can open or close descriptors in the same test worker.
+    local_os = types.SimpleNamespace(**vars(os))
+    local_os.open = lambda *args, **kwargs: pytest.fail("Opened the copy before its source")
+    monkeypatch.setattr(pins, "os", local_os)
+    with pytest.raises(FileNotFoundError) as error:
+        pins._copy_at_most(source, target, 10)
+    assert error.value.filename == source
     assert not target.exists()
-    if before is not None:
-        assert len(os.listdir("/proc/self/fd")) == before
 
 
 def test_a_row_whose_private_mode_fails_leaves_the_store_and_takes_its_copy(tmp_path, monkeypatch):
