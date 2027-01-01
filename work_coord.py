@@ -56,7 +56,7 @@ REPORT_ITEMS = 4
 # Messages to one workstream in an hour from turns the Bot Chat started
 # itself: past it, two models answering each other are stopped and the user
 # is told.
-OWN_SENDS_PER_HOUR = 8
+OWN_SENDS_PER_HOUR = work_store.DEFAULT_AUTO_SEND_LIMIT
 # How long a send is looked for in the workstream's saved messages.
 DELIVERY_WATCH_S = 6 * 3600.0
 # The outbox rows whose words are the plugin's or the Bot Chat's, never the
@@ -123,8 +123,8 @@ ASK_FIRST_STOP = ("The user asked to be asked first (Edit Bot > Work > Coordinat
                   "and stop it once they say yes.")
 LEFT_ALONE = ("The user kept you out of {ref}, and they didn't start this turn, so nothing was done to it. "
               "Tell them what you noticed and what you'd do; they decide.")
-TOO_MANY = ("You've sent {ref} {count} messages in the last hour from turns the user didn't start, the most this "
-            "allows, so this one wasn't sent. Tell the user what's going back and forth and let them decide.")
+TOO_MANY = ("You've sent {ref} {count} messages in the last hour from turns the user didn't start. "
+            "The limit blocked this one. Don't retry automatically. Tell the user what's going back and forth and let them decide.")
 ADDED_NOT_REDIRECTED = (" It went in without interrupting anything: under Coordination: Ask, redirecting running "
                         "work in a turn the user didn't start waits for their yes (work_propose).")
 
@@ -744,13 +744,6 @@ def check_deliveries(home: Path, store: work_store.Store, work: work_store.Work,
         sessions = {row["target"], work.session_id} - {""}
         if any(in_transcript(home, session, row["text"]) for session in sessions):
             store.outbox_delivered(row["id"])
-
-
-def too_many_own_sends(store: work_store.Store, ref: str) -> int:
-    """How many messages turns the Bot Chat started itself sent this
-    workstream in the last hour, when that's the limit; else 0."""
-    count = store.own_sends_since(ref, time.time() - 3600.0)
-    return count if count >= OWN_SENDS_PER_HOUR else 0
 
 
 # The board

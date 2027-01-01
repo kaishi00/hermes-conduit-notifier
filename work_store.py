@@ -27,6 +27,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -92,6 +93,22 @@ DEFAULT_MAX_RUNNING = 4
 # rest goes to a workstream (Eric 2026-11-10: "can that number be
 # configurable?"). The first is the default.
 QUICK_STEPS = (5, 10, 20)
+AUTO_SEND_LIMITS = (4, 8, 16, 32)
+DEFAULT_AUTO_SEND_LIMIT = 8
+
+
+def _auto_send_limit(raw: Optional[str]) -> int:
+    if raw is None:
+        return DEFAULT_AUTO_SEND_LIMIT
+    return next((limit for limit in AUTO_SEND_LIMITS if str(limit) == raw), min(AUTO_SEND_LIMITS))
+
+
+@dataclass(frozen=True)
+class SendRefusal:
+    count: int
+    retry_after: int  # zero when another send is still in flight
+    alert_at: float = 0.0
+
 # What a restart does with a workstream it stopped that had nothing
 # uncertain in flight (C.7): continue it once, or only tell the coordinator.
 AFTER_RESTART = ("continue", "ask")
@@ -923,6 +940,9 @@ class Store:
             raise ValueError(f"workstream_approvals must be one of {', '.join(WORKSTREAM_APPROVALS)}")
         self.set_meta("workstream_approvals", value)
 
+    def auto_send_limit(self) -> int:
+        return _auto_send_limit(self.get_meta("auto_send_limit", None))
+
     def watch_budget(self) -> dict:
         return _watch_budget(self.get_meta("watch_budget", None))
 
@@ -1601,10 +1621,49 @@ class Store:
                           (kind, target, since))
         return int(rows[0]["n"]) if rows else 0
 
-    def own_sends_since(self, ref: str, since: float) -> int:
-        rows = self._read("SELECT COUNT(*) AS n FROM outbox WHERE ref = ? AND kind = 'send' AND own = 1 AND "
-                          "accepted_at > 0 AND created_at >= ?", (ref, since))
-        return int(rows[0]["n"]) if rows else 0
+    def check_auto_send(self, ref: str, *, target: Optional[str] = None, text: str = "",
+                        replay: Optional[dict] = None) -> SendRefusal | str:
+        """Check and reserve together before changing the plan or dispatching. Only accepted
+        sends count; an outstanding reservation can block a racing send but never trigger an alert.
+        Claim the alert before leaving the transaction, not after notification I/O.
+        """
+        with self._db() as con:
+            now = time.time()
+            row = con.execute("SELECT value FROM meta WHERE key='auto_send_limit'").fetchone()
+            limit = _auto_send_limit(row[0] if row else None)
+            # Recovery: retire just this still-pending snapshot before counting. Renew its
+            # slot at today's send time only on admission. Another recovering process
+            # holding the same snapshot cannot claim the delivery again.
+            if replay and not con.execute(
+                    "UPDATE outbox SET outcome='refused' WHERE id=? AND ref=? AND own=1 AND kind='send' "
+                    "AND created_at=? AND host=? AND accepted_at=0 AND outcome=''",
+                    (replay["id"], ref, replay["created_at"], replay["host"])).rowcount:
+                return ""
+            rows = con.execute("SELECT created_at, accepted_at FROM outbox WHERE ref=? AND kind='send' "
+                               "AND own=1 AND created_at>? AND (accepted_at>0 OR outcome='') "
+                               "ORDER BY created_at DESC", (ref, now - 3600)).fetchall()
+            accepted = [r[0] for r in rows if r[1] > 0]
+            if len(accepted) >= limit:
+                # After lowering the cap several sends may need to expire, not just the oldest.
+                retry = max(1, math.ceil(accepted[limit - 1] + 3600 - now))
+                key = "auto_send_alert:" + ref
+                last = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+                if last and float(last[0]) > now - 3600:
+                    return SendRefusal(len(accepted), retry)
+                con.execute("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", (key, str(now)))
+                return SendRefusal(len(accepted), retry, now)
+            if len(rows) >= limit:
+                return SendRefusal(len(accepted), 0)
+            if replay:
+                con.execute("UPDATE outbox SET outcome='', created_at=?, host=? WHERE id=?",
+                            (now, host_stamp(), replay["id"]))
+                return replay["id"]
+            if target is None:
+                return ""
+            item = f"out-{uuid.uuid4().hex[:16]}"
+            con.execute("INSERT INTO outbox (id, ref, kind, target, text, created_at, own, host) "
+                        "VALUES (?, ?, 'send', ?, ?, ?, 1, ?)", (item, ref, target, text, now, host_stamp()))
+            return item
 
     def _read(self, query: str, args: tuple = ()) -> list[dict]:
         """A read that finds nothing in a registry written before its table

@@ -6427,7 +6427,7 @@ def test_the_settings_read_as_edit_bot_shows_them(home, hermes):
                         "workstream_model": None, "coordination": "ask",
                         "coordinations": ["off", "ask", "auto"], "quick_steps": 5,
                         "quick_steps_choices": [5, 10, 20], "unavailable": "",
-                        "watch_budget": {"reads": 30, "wakeups": 12},
+                        "auto_send_limit": 8, "watch_budget": {"reads": 30, "wakeups": 12},
                         "managed_work": "off", "managed_work_picked": False, "managed_work_host": None}
     assert not store_mod.exists(home)
     _hermes_approvals(home, "smart")
@@ -6855,7 +6855,7 @@ def test_a_settings_change_lands_in_the_named_bots_own_registry(on, hermes, monk
     client.app.include_router(api.router, prefix="/api/plugins/conduit_push")
     changed = client.post("/api/plugins/conduit_push/workstreams/settings?conduit_profile=nahida",
                           json={"workstream_approvals": "ask", "max_running": 3,
-                                "watch_budget": {"reads": 120, "wakeups": 48}})
+                                "auto_send_limit": 16, "watch_budget": {"reads": 120, "wakeups": 48}})
     assert changed.status_code == 200 and changed.json()["workstream_approvals"] == "ask"
     assert scoped == ["nahida"]
     assert store_mod.Store(second).workstream_approvals() == "ask" and store_mod.Store(second).max_running() == 3
@@ -6864,6 +6864,13 @@ def test_a_settings_change_lands_in_the_named_bots_own_registry(on, hermes, monk
     assert shown.json()["max_running"] == 3
     assert shown.json()["watch_budget"] == changed.json()["watch_budget"] == {"reads": 120, "wakeups": 48}
     assert on.watch_budget() == {"reads": 30, "wakeups": 12}
+    assert shown.json()["auto_send_limit"] == changed.json()["auto_send_limit"] == 16
+    assert on.auto_send_limit() == 8
+    for bad in (None, False, 4.0, "8", -1, 12, 33):
+        invalid = client.post("/api/plugins/conduit_push/workstreams/settings?conduit_profile=nahida",
+                              json={"max_running": 1, "auto_send_limit": bad})
+        assert invalid.status_code == 400 and store_mod.Store(second).max_running() == 3
+        assert store_mod.Store(second).auto_send_limit() == 16
     refused = client.post("/api/plugins/conduit_push/workstreams/settings?conduit_profile=nahida",
                           json={"max_running": 1, "watch_budget": {"reads": True, "wakeups": 2}})
     assert refused.status_code == 400 and store_mod.Store(second).max_running() == 3
