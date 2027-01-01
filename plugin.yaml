@@ -40,6 +40,7 @@ provides_tools:
   - conduit_page_list
   - conduit_page_read
   - conduit_page_data
+  - conduit_canvas
   - conduit_pulse_add
   - conduit_react
   - conduit_health

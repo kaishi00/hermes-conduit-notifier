@@ -367,15 +367,21 @@ def register(ctx: Any) -> None:
     if not hasattr(ctx, "register_tool"):
         return
     schema = load_tool_schema()
-    ctx.register_tool(
-        name=TOOL_NAME,
-        toolset=TOOLSET,
-        schema=schema,
-        handler=lambda args, task_id=None, session_id=None, **_: handle_tool(
+    tool = {
+        "name": TOOL_NAME,
+        "toolset": TOOLSET,
+        "schema": schema,
+        "handler": lambda args, task_id=None, session_id=None, **_: handle_tool(
             args if isinstance(args, dict) else {},
             session_id=str(session_id or ""),
             actor="hermes",
         ),
-        check_fn=available,
-        emoji="🎨",
-    )
+        "check_fn": available,
+    }
+    try:
+        try:
+            ctx.register_tool(**tool, description=schema["description"], emoji="🎨")
+        except TypeError:
+            ctx.register_tool(**tool)
+    except Exception:  # noqa: BLE001
+        logger.warning("conduit_push: could not register %s", TOOL_NAME, exc_info=True)

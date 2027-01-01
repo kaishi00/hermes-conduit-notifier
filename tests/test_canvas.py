@@ -137,8 +137,17 @@ def test_snapshots_undo_and_redo(store):
     assert len(restored["canvas"]["nodes"]) == 1
 
 
-def test_tool_export_live_page_and_raster_inspect(tmp_path):
-    os.environ["HERMES_HOME"] = str(tmp_path)
+def test_open_canvas_by_existing_id_is_idempotent(store):
+    first = store.open_canvas("Farm Network", canvas_id="farm-fixed", actor="live")
+    store.commit("farm-fixed", [{"op": "upsert_node", "id": "gw", "label": "Edge"}], actor="live")
+    again = store.open_canvas("Overwrite Attempt", canvas_id="farm-fixed", actor="live")
+    assert again["rev"] == 2
+    assert len(again["nodes"]) == 1
+    assert again["nodes"][0]["id"] == "gw"
+
+
+def test_tool_export_live_page_and_raster_inspect(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     opened = json.loads(ct.handle_tool({"action": "open", "title": "Export Test"}, session_id="s9", home=tmp_path))
     cid = opened["canvas_id"]
     ct.handle_tool(

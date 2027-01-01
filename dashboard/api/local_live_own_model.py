@@ -100,6 +100,7 @@ class _LocalLiveOwnModel:
     def _hook_canvas(self) -> None:
         try:
             ct = core._plugin_package_module("canvas_tool")
+            cs = core._plugin_package_module("canvas_store")
             loop = asyncio.get_running_loop()
             home = core._calls_home()
             sid = str(getattr(self.call, "session_id", "") or "")
@@ -109,8 +110,33 @@ class _LocalLiveOwnModel:
                     loop.call_soon_threadsafe(self.queue_steer, digest)
 
             self._unsub_canvas = ct.register_live_steer_hook(home, sid, _on_steer)
+            self._spawn(self._tail_canvas_events(cs, home, sid))
         except Exception:
             self._unsub_canvas = None
+
+    async def _tail_canvas_events(self, cs: Any, home: Any, sid: str) -> None:
+        """Tail file-backed canvas events so Hermes commits from a separate plugin
+        load or plugin host process still steer this live voice session cleanly."""
+        _, offset = cs.read_events_since(home, 10**12)
+        seen_revs: Set[tuple] = set()
+        while not self.closed:
+            await asyncio.sleep(0.25)
+            if not self.mine or self.closed:
+                continue
+            events, offset = cs.read_events_since(home, offset)
+            for ev in events:
+                if ev.get("actor") != "hermes":
+                    continue
+                ev_sid = str(ev.get("session_id") or "")
+                if sid and ev_sid and ev_sid != sid:
+                    continue
+                key = (ev.get("canvas_id"), ev.get("rev"))
+                if key in seen_revs:
+                    continue
+                seen_revs.add(key)
+                digest = ev.get("digest")
+                if isinstance(digest, str) and digest:
+                    self.queue_steer(digest)
 
     def queue_steer(self, text: Any) -> None:
         """Queue a silent steering note (e.g. a Hermes canvas commit) so it never

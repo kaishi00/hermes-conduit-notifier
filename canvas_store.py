@@ -74,7 +74,52 @@ def subscribe(listener: Callable[[Dict[str, Any]], None]) -> Callable[[], None]:
     return _unsub
 
 
+def _events_log_path(home: Path | str) -> Path:
+    return Path(home) / "conduit-canvases" / "_events.jsonl"
+
+
+def read_events_since(home: Path | str, offset: int) -> Tuple[List[Dict[str, Any]], int]:
+    """Read cross-process/cross-module canvas events appended after byte ``offset``."""
+    path = _events_log_path(home)
+    if not path.is_file():
+        return [], 0
+    try:
+        size = path.stat().st_size
+        start = 0 if offset > size or offset < 0 else offset
+        with path.open("rb") as fh:
+            fh.seek(start)
+            raw = fh.read()
+            new_offset = fh.tell()
+    except OSError:
+        return [], offset
+    events: List[Dict[str, Any]] = []
+    for line in raw.decode("utf-8", errors="ignore").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                events.append(obj)
+        except ValueError:
+            continue
+    return events, new_offset
+
+
 def _emit(event: Dict[str, Any]) -> None:
+    home = event.get("home")
+    if home:
+        try:
+            log_path = _events_log_path(home)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with _lock_for(log_path):
+                if log_path.is_file() and log_path.stat().st_size > 512 * 1024:
+                    log_path.write_text("", encoding="utf-8")
+                slim = {k: v for k, v in event.items() if k != "canvas"}
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(slim, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
     with _SUBS_LOCK:
         listeners = list(_SUBSCRIBERS)
     for fn in listeners:
@@ -194,8 +239,11 @@ def _sanitize_camera(raw: Any) -> Optional[Dict[str, Any]]:
     if mode == "focus" and isinstance(raw.get("targets"), list):
         cam["targets"] = [str(t).strip() for t in raw["targets"][:24] if isinstance(t, str) and t.strip()]
     if mode == "pan":
-        cam["dx"] = float(raw.get("dx") or 0)
-        cam["dy"] = float(raw.get("dy") or 0)
+        try:
+            cam["dx"] = float(raw.get("dx") or 0)
+            cam["dy"] = float(raw.get("dy") or 0)
+        except (TypeError, ValueError) as exc:
+            raise CanvasError("invalid_camera", "camera.dx and camera.dy must be numbers") from exc
     if mode == "zoom" and isinstance(raw.get("zoom"), (int, float)):
         cam["zoom"] = max(0.2, min(3.0, float(raw["zoom"])))
     if mode == "resize":
@@ -389,7 +437,12 @@ class CanvasStore:
         if not CANVAS_ID_RE.fullmatch(cid):
             raise CanvasError("invalid_id", "canvas_id is not valid")
 
-        if len(self.list_canvases()) >= MAX_CANVASES and not (self._dir(cid) / "canvas.json").is_file():
+        # Idempotent open-or-get: never wipe an existing canvas if re-opened by id
+        with _lock_for(self._dir(cid)):
+            if (self._dir(cid) / "canvas.json").is_file():
+                return self._public_view(self._load(cid))
+
+        if len(self.list_canvases()) >= MAX_CANVASES:
             raise CanvasError("too_many", f"Profile already has {MAX_CANVASES} canvases")
 
         now = float(self.clock())

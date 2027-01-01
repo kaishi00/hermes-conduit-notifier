@@ -178,7 +178,10 @@ async def post_canvas_undo(canvas_id: str, request: Request, response: Response,
                            profile: Optional[str] = None) -> Dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     body = await core._read_json_body(request, 4 * 1024)
-    steps = int(body.get("steps") or 1) if isinstance(body, dict) else 1
+    try:
+        steps = int(body.get("steps") or 1) if isinstance(body, dict) else 1
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="steps must be an integer", headers=NO_STORE)
     actor = str(body.get("actor") or "user") if isinstance(body, dict) else "user"
     return await _route(request, profile, lambda: _run(lambda store, _: store.undo(canvas_id, steps=steps, actor=actor)))
 
@@ -219,38 +222,41 @@ async def get_canvas_svg(canvas_id: str, request: Request, light: Optional[bool]
 @router.get("/canvas/{canvas_id}/stream")
 async def stream_canvas(canvas_id: str, request: Request, profile: Optional[str] = None) -> StreamingResponse:
     """Server-Sent Events stream pushing live canvas commits to iOS & Desktop clients."""
-    resolved_profile = await core._conduit_route_profile_no_store(request, profile)
-    initial = await core._run_scoped(
-        resolved_profile,
-        core._limited(_canvas_limiter, resolved_profile, lambda: _run(lambda store, _: store.get_canvas(canvas_id))),
+    initial, home = await _scoped(
+        request,
+        profile,
+        lambda: _run(lambda store, _: (store.get_canvas(canvas_id), store.home)),
     )
     cs, _ = _modules()
-    loop = asyncio.get_running_loop()
-    queue: asyncio.Queue = asyncio.Queue(maxsize=64)
-
-    def _on_event(ev: Dict[str, Any]) -> None:
-        if ev.get("canvas_id") != canvas_id:
-            return
-        try:
-            loop.call_soon_threadsafe(queue.put_nowait, ev)
-        except Exception:
-            pass
-
-    unsub = cs.subscribe(_on_event)
+    _, start_offset = cs.read_events_since(home, 10**12)
 
     async def _gen():
-        try:
-            yield f"data: {json.dumps({'type': 'canvas.init', 'canvas': initial}, ensure_ascii=False)}\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
+        offset = start_offset
+        yield f"data: {json.dumps({'type': 'canvas.init', 'canvas': initial}, ensure_ascii=False)}\n\n"
+        idle_ticks = 0
+        while True:
+            if await request.is_disconnected():
+                break
+            events, offset = cs.read_events_since(home, offset)
+            sent = False
+            for ev in events:
+                if ev.get("canvas_id") != canvas_id:
+                    continue
                 try:
-                    ev = await asyncio.wait_for(queue.get(), timeout=20.0)
-                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-                except asyncio.TimeoutError:
+                    latest = cs.CanvasStore(home).get_canvas(canvas_id)
+                except Exception:
+                    latest = None
+                payload = {**ev, **({"canvas": latest} if latest is not None else {})}
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                sent = True
+            if sent:
+                idle_ticks = 0
+            else:
+                idle_ticks += 1
+                if idle_ticks >= 80:  # ~20s keepalive
                     yield ": keepalive\n\n"
-        finally:
-            unsub()
+                    idle_ticks = 0
+            await asyncio.sleep(0.25)
 
     return StreamingResponse(_gen(), media_type="text/event-stream", headers={**NO_STORE, "X-Accel-Buffering": "no"})
 
