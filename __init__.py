@@ -3314,7 +3314,7 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         ("turn_surface", None if child else (lambda: _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id, told))),
         # turn_surface consumes the report for this turn before Canvas checks it.
         ("canvas", None if child or forks.inside() or not session_id else (
-            lambda: canvas_context.for_turn(get_hermes_home(), session_id, kwargs.get("conversation_history")))),
+            lambda: canvas_context.for_turn(_turn_home(), session_id, kwargs.get("conversation_history")))),
         ("voice", lambda: _voice_persona_note(kwargs.get("conversation_history"))),
         # Subagents can't use the shared data (each tool refuses them).
         ("conduit_first", None if child else (lambda: standing_notes.unless_told(conduit_first.note(), told))),

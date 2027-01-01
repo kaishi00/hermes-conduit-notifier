@@ -190,7 +190,7 @@ def note(home, session_id, history):
 
 
 def for_turn(home, session_id, history):
-    if not turn_surface.from_conduit(session_id):
+    if home is None or not turn_surface.from_conduit(session_id):
         return None
     return note(home, session_id, history)
 
