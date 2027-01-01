@@ -761,3 +761,12 @@ def test_canvas_retry_keeps_the_original_video_grant(monkeypatch):
 
     asyncio.run(run())
     assert grants == [grant, grant]
+
+
+def test_large_diagram_zoom_and_live_page_controls(store):
+    cid = store.open_canvas("Wide", session_id="wide")["id"]
+    assert cs._sanitize_camera({"mode": "zoom", "zoom": 0.055})["zoom"] == 0.055
+    assert cs._sanitize_camera({"mode": "zoom", "zoom": 0})["zoom"] == 0.01
+    page = store.export_live_page_html(cid)
+    assert "mode:'step',factor:1.2" in page
+    assert "mode:'step',factor:1/1.2" in page

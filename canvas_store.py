@@ -288,7 +288,7 @@ def _sanitize_camera(raw: Any) -> Optional[Dict[str, Any]]:
         except (TypeError, ValueError) as exc:
             raise CanvasError("invalid_camera", "camera.dx and camera.dy must be numbers") from exc
     if mode == "zoom" and isinstance(raw.get("zoom"), (int, float)):
-        cam["zoom"] = max(0.2, min(3.0, float(raw["zoom"])))
+        cam["zoom"] = max(0.01, min(3.0, float(raw["zoom"])))
     if mode == "resize":
         if isinstance(raw.get("width"), (int, float)):
             cam["width"] = max(320, min(16000, int(raw["width"])))
@@ -1275,8 +1275,8 @@ class CanvasStore:
             f"<script>{runtime_js}</script>"
             f"<script>const DOC={doc_json};const ctrl=ConduitCanvasRuntime.mount(document.getElementById('stage'));ctrl.update(DOC);"
             "document.getElementById('fit').onclick=()=>ctrl.applyCamera({mode:'fit'});"
-            "let z=1;document.getElementById('zin').onclick=()=>{z=Math.min(3,z*1.2);ctrl.applyCamera({mode:'zoom',zoom:z});};"
-            "document.getElementById('zout').onclick=()=>{z=Math.max(.2,z/1.2);ctrl.applyCamera({mode:'zoom',zoom:z});};</script>"
+            "document.getElementById('zin').onclick=()=>ctrl.applyCamera({mode:'step',factor:1.2});"
+            "document.getElementById('zout').onclick=()=>ctrl.applyCamera({mode:'step',factor:1/1.2});</script>"
             "</body></html>"
         )
 

@@ -180,3 +180,35 @@ test("family portraits, dates and role badges coexist, with parents grouped by c
   doc._assets.pic = "https://example.org";
   assert.ok(!runtime.renderSvg(doc).includes("example.org"));
 });
+
+test("translucent fills use contrast against the active background", () => {
+  for (const fill of ["#fff1", "#ffffff22", "rgba(255,255,255,.15)"]) {
+    assert.equal(runtime.nodeColors({style:{fill}}, false).text, "#FFFFFF");
+  }
+  for (const fill of ["#0001", "#00000022", "rgba(0,0,0,0.15)"]) {
+    assert.equal(runtime.nodeColors({style:{fill}}, true).text, "#000000");
+  }
+});
+
+test("pinning portraits preserves the full family row dimensions", () => {
+  for (const single of [true, false]) {
+    const person = {id:"p-a", shape:"image", label:"A"};
+    const doc = {layout:"TB", nodes:[person], edges:[]};
+    if (!single) {
+      doc.nodes.push({id:"p-b", shape:"card", label:"B", info:{note:"A longer date and role note that wraps."}});
+      doc.edges.push({from:"p-a", to:"p-b", label:"partner"});
+    }
+    const before = runtime.computeLayout(doc).nodes[person.id];
+    person.pin = {x:67, y:-125};
+    assert.deepEqual(runtime.computeLayout(doc).nodes[person.id], {...before, ...person.pin});
+  }
+});
+
+test("icon and circle widths are finite numbers within the editor range", () => {
+  for (const shape of ["icon", "circle"]) {
+    for (const [strokeWidth, expected] of [[NaN,1.7], [Infinity,1.7], ["wide",1.7], [99,8], [-1,0.5]]) {
+      const svg = runtime.renderSvg({nodes:[{id:"n", shape, icon:"user", style:{strokeWidth}}]});
+      assert.ok(svg.includes('stroke-width="' + expected + '"'));
+    }
+  }
+});
