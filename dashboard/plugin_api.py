@@ -162,6 +162,9 @@ they run:
                           by Hermes' speech to text, then sent into their chat
     project_pins          The project pinboard: notes, files and links pinned
                           to a project's folder, for every chat working in it
+    config_profile        Provider Configuration Profile: host-supplied
+                          defaults and enforced settings for Conduit, plus
+                          client profile version reporting for observability
 
 A module takes what it uses from another by module (``core.TokenError``), never
 by name, so a test that replaces ``plugin_api.core._calls_home`` replaces it

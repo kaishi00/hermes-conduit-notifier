@@ -282,6 +282,7 @@ def test_every_capability_names_a_served_route_family():
         "plugin-catalog": "/plugin-catalog",
         "feeds": "/feeds",
         "event-routes": "/event-routes",
+        "config-profile": "/config-profile",
     }
     assert set(prefixes) == set(api.capabilities.ROUTE_CAPABILITIES)
     for capability, prefix in prefixes.items():

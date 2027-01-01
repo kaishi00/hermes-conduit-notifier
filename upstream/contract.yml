@@ -1692,6 +1692,9 @@ routes:
   - GET /conduit-prefs/export
   - POST /conduit-prefs/import
   - PUT /conduit-settings
+  - GET /config-profile
+  - POST /config-profile/report
+  - GET /config-profile/status
   - POST /config/unset
   - GET /context/baseline
   - GET /cron/notifications

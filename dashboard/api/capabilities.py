@@ -143,6 +143,10 @@ ROUTE_CAPABILITIES = (
     "approval-push-answers",
     "conduit-settings",
     "conduit-prefs",
+    # GET /config-profile, POST /config-profile/report, GET /config-profile/status:
+    # provider-supplied Conduit defaults and enforced settings, plus client
+    # profile version observability.
+    "config-profile",
     # GET/PUT /dictation/vocabulary, POST /dictation/corrections: the user's
     # dictation words and corrections, which Hermes' speech to text reads too
     # (pre_transcription, hermes-conduit issue 4858). POST
