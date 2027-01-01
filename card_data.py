@@ -23,6 +23,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from typing import Any, NamedTuple
 
 from . import pulse_tools, tool_dispatch
@@ -84,18 +85,40 @@ def _reads_only(tool: str) -> bool:
     """Whether an MCP tool's own server says it changes nothing, as Hermes
     heard it when it found the tool (its trust gate reads the same)."""
     try:
+        server, key, name_of, hints, reads = _mcp_registry(tool)
+        if not server:
+            return False
+        named = [name for name in list(hints.get(key(server), {})) if name_of(server, name) == tool]
+        return bool(named) and all(reads(server, name) is True for name in named)
+    except Exception:  # noqa: BLE001 — a Hermes that doesn't say: not a tool a card can ask
+        return False
+
+
+def _mcp_registry(tool: str) -> tuple:
+    """``tool``'s server, and how this Hermes keeps what each server said:
+    ``tools.mcp`` since 1.1, where a server the user doesn't trust isn't
+    believed, and ``tools.mcp_tool`` before."""
+    try:
+        from tools.mcp.models import _resolve_server_key, get_runtime_store
+        from tools.mcp.policy import _tool_is_read_only
+        from tools.mcp.schema import mcp_prefixed_tool_name
+    except ImportError:
+        return _mcp_registry_before_1_1(tool)
+    store = get_runtime_store()
+    return (store.tool_server_names.get(tool), _resolve_server_key, mcp_prefixed_tool_name, store.tool_read_only_hints,
+            _tool_is_read_only)
+
+
+def _mcp_registry_before_1_1(tool: str) -> tuple:
+    try:
         from tools import mcp_tool
         from tools.mcp_tool_schema import mcp_prefixed_tool_name
         from tools.mcp_tool_scope import _resolve_server_key
-
-        server = mcp_tool._mcp_tool_server_names.get(tool)
-        if not server:
-            return False
-        hints = mcp_tool._tool_read_only_hints.get(_resolve_server_key(server), {})
-        named = [hint for name, hint in list(hints.items()) if mcp_prefixed_tool_name(server, name) == tool]
-        return bool(named) and all(hint is True for hint in named)
-    except Exception:  # noqa: BLE001 — a Hermes that doesn't say: not a tool a card can ask
-        return False
+    except ImportError:
+        return None, None, None, {}, None
+    hints = mcp_tool._tool_read_only_hints
+    return (mcp_tool._mcp_tool_server_names.get(tool), _resolve_server_key, mcp_prefixed_tool_name, hints,
+            lambda server, name: hints[_resolve_server_key(server)].get(name))
 
 
 def run(calls: list[tuple[str, dict[str, Any]]], session_id: Any = None, turn_id: Any = None,
@@ -131,7 +154,8 @@ def _run(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any, own_rul
 
 
 def _asked(tool: str, args: dict[str, Any], session_id: Any, turn_id: Any, own_rules: bool) -> Answer:
-    result = tool_dispatch.run(tool, args, session_id=session_id, turn_id=turn_id, own_rules=own_rules)
+    result = tool_dispatch.run(tool, args, session_id=session_id, turn_id=turn_id, call_id=f"card-{uuid.uuid4().hex}",
+                               own_rules=own_rules)
     if isinstance(result, str):
         if len(result) > MAX_ANSWER:
             return Answer(error="its answer is too long for a card")

@@ -125,10 +125,12 @@ def _turn_of(session_id: Any, task_id: Any) -> Optional[str]:
 
 
 def run(name: str, args: dict[str, Any], *, session_id: Any = None, task_id: Any = None, turn_id: Any = None,
-        own_rules: bool = True) -> Any:
+        call_id: Any = None, own_rules: bool = True) -> Any:
     """``name`` with ``args`` through Hermes' dispatch: its result as Hermes
     returns it (a JSON string, or a ``_multimodal`` dict), a guard's refusal
-    included. Raises ``LookupError`` on a Hermes without the dispatcher.
+    included. Calls made side by side each need a ``call_id``: without one
+    Hermes takes a guard checking the first as stuck, and refuses the second.
+    Raises ``LookupError`` on a Hermes without the dispatcher.
 
     A call made inside one of the plugin's own tool calls (``own_rules``
     False) belongs to that call's turn: a guard may refuse one in no turn
@@ -139,7 +141,7 @@ def run(name: str, args: dict[str, Any], *, session_id: Any = None, task_id: Any
     if turn_id is None and not own_rules:
         turn_id = _turn_of(session_id, task_id)
     ids = {key: str(value) for key, value in (("session_id", session_id), ("task_id", task_id),
-                                              ("turn_id", turn_id)) if value}
+                                              ("turn_id", turn_id), ("tool_call_id", call_id)) if value}
     with _as_inner(not own_rules):
         return call(name, dict(args), **ids)
 

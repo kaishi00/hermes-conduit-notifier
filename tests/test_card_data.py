@@ -20,7 +20,7 @@ REPLY = f"Here:\n\n```ui\n{MARKUP}\n```\nEnjoy."
 def _answers(monkeypatch, answer, module=data):
     asked = []
 
-    def run(name, args, **ids):
+    def run(name, args, *, call_id, **ids):
         asked.append((name, args, ids))
         given = answer(args) if callable(answer) else answer
         if isinstance(given, Exception):
@@ -141,6 +141,70 @@ def test_an_mcp_tool_its_server_marks_read_only_can_be_asked(monkeypatch):
     assert data.refusal("mcp__weather__now", {}) is None
     for refused in ("mcp__weather__set", "mcp__weather__odd", "mcp__other__now"):
         assert "read-only" in data.refusal(refused, {})
+
+
+def test_calls_side_by_side_are_told_apart(monkeypatch):
+    """Hermes skips a guard still checking a call with the same id, and refuses the tool."""
+    checking, gate, together = set(), threading.Lock(), threading.Barrier(4, timeout=5)
+
+    def dispatch(name, args, **ids):
+        one = ids.get("tool_call_id") or ids.get("turn_id")
+        with gate:
+            busy = one in checking
+            checking.add(one)
+        together.wait()
+        return json.dumps({"error": "timed out or is still running"} if busy else {"ok": args["query"]})
+
+    monkeypatch.setattr(data.tool_dispatch, "dispatcher", lambda: dispatch)
+    for ids in ({"own_rules": False}, {"session_id": "s1", "turn_id": "t1"}):
+        answers = data.run([("web_search", {"query": str(n)}) for n in range(4)], **ids)
+        assert answers == [data.Answer({"ok": str(n)}) for n in range(4)]
+
+
+def _mcp_package(monkeypatch, hints, untrusted=()):
+    """Hermes 1.1's ``tools.mcp``, as far as a card's check reads it."""
+    modules = {name: types.ModuleType(name) for name in ("tools", "tools.mcp", "tools.mcp.models", "tools.mcp.policy",
+                                                         "tools.mcp.schema")}
+    for name in ("tools", "tools.mcp"):
+        modules[name].__path__ = []
+    store = types.SimpleNamespace(
+        tool_server_names={f"mcp__{server}__{name}": server for server, tools in hints.items() for name in tools},
+        tool_read_only_hints={f"{server}-key": tools for server, tools in hints.items()})
+    modules["tools.mcp.models"].get_runtime_store = lambda: store
+    modules["tools.mcp.models"]._resolve_server_key = lambda server: f"{server}-key"
+    modules["tools.mcp.schema"].mcp_prefixed_tool_name = lambda server, name: f"mcp__{server}__{name.replace('.', '_')}"
+    modules["tools.mcp.policy"]._tool_is_read_only = lambda server, name: (
+        server not in untrusted and store.tool_read_only_hints[f"{server}-key"].get(name) is True)
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    return store
+
+
+def test_hermes_1_1_keeps_the_hints_in_tools_mcp(monkeypatch):
+    _mcp_package(monkeypatch, {"arr": {"get_library": True, "delete_media": False, "odd": "yes", "unsaid": None}})
+    assert data.refusal("mcp__arr__get_library", {}) is None
+    for refused in ("delete_media", "odd", "unsaid", "unknown"):
+        assert "read-only" in data.refusal(f"mcp__arr__{refused}", {})
+    assert "read-only" in data.refusal("get_library", {})
+
+
+def test_a_server_the_user_does_not_trust_is_not_believed(monkeypatch):
+    _mcp_package(monkeypatch, {"odd": {"read": True}, "arr": {"read": True}}, untrusted={"odd"})
+    assert "read-only" in data.refusal("mcp__odd__read", {})
+    assert data.refusal("mcp__arr__read", {}) is None
+
+
+def test_two_tools_under_one_name_both_have_to_read_only(monkeypatch):
+    store = _mcp_package(monkeypatch, {"arr": {"a_b": True}})
+    assert data.refusal("mcp__arr__a_b", {}) is None
+    store.tool_read_only_hints["arr-key"]["a.b"] = False
+    assert "read-only" in data.refusal("mcp__arr__a_b", {})
+
+
+def test_a_hermes_that_keeps_them_elsewhere_lets_no_tool_through(monkeypatch):
+    _mcp_package(monkeypatch, {"arr": {"get_library": True}})
+    monkeypatch.delattr(sys.modules["tools.mcp.models"], "get_runtime_store")
+    assert "read-only" in data.refusal("mcp__arr__get_library", {})
 
 
 def test_args_are_written_out():

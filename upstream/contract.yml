@@ -371,9 +371,11 @@ notes:
   card data: >-
     card_data.py fills a card's values from a tool's answer through tool_dispatch, and __init__'s
     transform_llm_output writes them into the reply, which Hermes then stores and sends as the final text. An MCP tool runs only when
-    its own server marks it read-only, read from tools.mcp_tool's _mcp_tool_server_names and
-    _tool_read_only_hints (what Hermes' trust gate reads). Where those are gone, no MCP tool runs and the
-    card keeps the values it starts with. A card kept as a page asks again with no chat running
+    its own server marks it read-only, read from tools.mcp's runtime store (get_runtime_store's
+    tool_server_names and tool_read_only_hints) and its trust gate (_tool_is_read_only, which doesn't believe a
+    server the user marked untrusted) since 1.1, and from tools.mcp_tool's _mcp_tool_server_names and
+    _tool_read_only_hints before. Where those are gone, no MCP tool runs and the card keeps the values it
+    starts with. A card kept as a page asks again with no chat running
     (page_card.refresh, POST /pages/{id}/refresh), so its MCP servers are found first through
     hermes_cli.mcp_startup's ensure_mcp_discovery_before_agent_build; without it they keep their last values.
   hermes tools the plugin runs: >-
@@ -1485,6 +1487,12 @@ imports:
     optional: ["interrupt_subagent"]
   tools.interrupt:
     optional: ["is_interrupted"]
+  tools.mcp.models:
+    optional: ["_resolve_server_key", "get_runtime_store"]
+  tools.mcp.policy:
+    optional: ["_tool_is_read_only"]
+  tools.mcp.schema:
+    optional: ["mcp_prefixed_tool_name"]
   tools.mcp_tool_schema:
     optional: ["mcp_prefixed_tool_name"]
   tools.mcp_tool_scope:
@@ -1628,6 +1636,9 @@ module_paths:
   - tools/cronjob_tools
   - tools/delegate_tool_registry
   - tools/interrupt
+  - tools/mcp/models
+  - tools/mcp/policy
+  - tools/mcp/schema
   - tools/mcp_tool_schema
   - tools/mcp_tool_scope
   - tools/memory_tool
