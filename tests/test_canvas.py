@@ -742,3 +742,22 @@ def test_auto_enrich_only_while_still_selected_and_enabled(store, monkeypatch):
     store.commit(cid, [{"op": "upsert_node", "id": "x"}], auto_enrich=False)
     callbacks.pop()()
     assert len(sent) == 1
+
+
+def test_canvas_retry_keeps_the_original_video_grant(monkeypatch):
+    module = api.local_live_agent
+    grant = (object(), 42)
+    grants = []
+
+    async def stream(target, messages, tools, **options):
+        grants.append(options.get("video_grant"))
+        yield "text", "I am sending that to Hermes."
+
+    monkeypatch.setattr(module, "_local_live_front_stream", stream)
+
+    async def run():
+        questions = [{"role": "user", "content": "Verify this diagram"}]
+        return [item async for item in module._canvas_first_response(None, questions, [], video_grant=grant)]
+
+    asyncio.run(run())
+    assert grants == [grant, grant]

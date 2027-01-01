@@ -15,6 +15,18 @@ fixed, because Conduit reads it:
 - One line per change, starting with `- `. Fixes say what goes wrong without
   the update. Plain words: these show on a phone.
 
+## 0.367.0 (2027-01-01)
+
+### New and improved
+
+- Get a phone alert when an automatic update is blocked and choose how many updates your bot can send each workstream per hour. The default stays at eight.
+
+## 0.366.5 (2027-01-01)
+
+### Security
+
+- Local Live now checks the call’s video setting before passing camera frames and photos to the model, even when the setting changes during a call. Update Conduit too so the camera stops on your device.
+
 ## 0.366.4 (2026-12-31)
 
 ### Security

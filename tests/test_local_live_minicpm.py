@@ -1172,6 +1172,121 @@ def test_large_multimodal_turn_exceeding_history_char_budget_is_not_evicted():
     assert {"input_audio", "image_url"} <= part_types
 
 
+def test_running_call_rechecks_video_at_ingress_and_before_tdm(hermes):
+    async def run():
+        call = api.local_live._LocalLiveCall(None, "work")
+        settings = dict(hermes.config["voice"]["speech_server"])
+        hermes.configs["work"] = {"voice": {"speech_server": settings}}
+        sent = []
+
+        async def record(text):
+            sent.append(json.loads(text))
+
+        relay = api.local_live_minicpm.LocalLiveMiniCPM(call, record, record, settings.copy(), omni_mode=True)
+        call.video_server_url = api.speech_server.speech_server_target(settings)[0]
+        relay.to_server = record
+        relay.created = True
+        sample = b"test-audio"
+        blank = api.local_live_omni.blank_png_b64()
+        camera = json.dumps({"type": "conduit.video.frame", "data": "QUJD", "source": "camera"})
+        photo = json.dumps({"type": "conduit.video.frame", "data": "REVG", "pinned": True})
+        await call.intercept(camera)
+        await relay._emit_unit(sample)
+        await call.intercept(photo)
+        settings["video"] = False
+        await relay._emit_unit(sample)
+        await call.intercept(json.dumps({"type": "conduit.video.state", "active": True}))
+        assert not call.video.active and not any("live video enabled" in x.get("content", "") for x in sent)
+        await call.intercept(camera)
+        await call.intercept(photo)
+        assert await call.intercept(json.dumps({"type": "input_image_buffer.append", "image": "R0hJ"}))
+        assert not call.video.active and not call.video.pinned_b64
+        settings["video"] = True
+        await relay._emit_unit(sample)
+        await call.intercept(photo)
+        await relay._emit_unit(sample)
+        units = [x["input"] for x in sent if x["type"] == "input.append"]
+        assert [u["video_frames"] for u in units] == [["QUJD"], [blank], [blank], ["REVG"]]
+        assert all(base64.b64decode(u["audio_base64"]) == sample for u in units)
+        assert any("Access to live video stopped" in x.get("content", "") for x in sent)
+        relay.close()
+        call.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["url_only", "replacement", "zero", "native", "plain", "slow", "audio_mode"])
+def test_video_grant_belongs_to_dialled_transport(hermes, case):
+    async def run():
+        settings = hermes.config["voice"]["speech_server"]
+        if case == "url_only":
+            settings.pop("protocol")
+            settings.pop("model")
+            settings["url"] += "?model=minicpm-o"
+        if case in ("native", "plain"):
+            settings["own_model"] = case == "native"
+            settings.pop("protocol")
+            settings.pop("model")
+        call = api.local_live._LocalLiveCall(None, "")
+        call.video_server_url = api.speech_server.speech_server_target(settings)[0]
+        if case in ("native", "plain"):
+            if case == "native":
+                call.own_model = types.SimpleNamespace(note=lambda _: asyncio.sleep(0))
+            image = json.dumps({"type": "input_image_buffer.append", "image": "QUJD"})
+            assert not await call.intercept(image)
+            settings["video"] = False
+            assert await call.intercept(image)
+            return
+        relay = api.local_live_minicpm.LocalLiveMiniCPM(call, None, None, settings.copy(), omni_mode=case != "audio_mode")
+        if case == "replacement":
+            settings["url"] = "ws://127.0.0.1:9000/v1/realtime"
+        elif case == "zero":
+            settings["video"] = 0
+        elif case == "slow":
+            call.video.add_frame("QUJD")
+            async with call.video_lock:
+                assert not await asyncio.wait_for(call.video_permitted(), 0.8)
+            assert not call.video.active
+            return
+        assert await call.video_permitted() is (case == "url_only")
+        relay.close()
+    asyncio.run(run())
+
+
+def test_plain_relay_does_not_borrow_an_unused_front_models_permission(hermes):
+    async def run():
+        settings = {"url": "ws://127.0.0.1:8000/realtime", "video": True}
+        front = {"base_url": "http://127.0.0.1:8002/v1", "model": "vision", "vision": True}
+        hermes.config["voice"] = {"speech_server": settings, "local_live": {"front_model": front}}
+        call = api.local_live._LocalLiveCall(None, "")
+        call.video_server_url = api.speech_server.speech_server_target(settings)[0]
+        assert await call.video_permitted()
+        settings["video"] = False
+        await call.intercept(json.dumps({"type": "conduit.video.state", "active": True}))
+        await call.intercept(json.dumps({"type": "conduit.video.frame", "data": "QUJD"}))
+        assert (await call.video_permitted(), call.video.active, call.video.latest_b64) == (False, False, None)
+        call.agent = api.local_live_agent._LocalLiveAgent("", [])
+        assert await call.video_permitted()
+        front["vision"] = False
+        settings["video"] = True
+        assert not await call.video_permitted()
+    asyncio.run(run())
+
+
+def test_active_video_read_is_scoped_and_never_returns_setup_keys(client, hermes, map_server):
+    path = f"{BASE}/local-live/status?video_only=true"
+    assert client.get(path).json() == {"ok": True, "video": False}
+    with client.websocket_connect(f"{BASE}/local-live/socket") as ws:
+        ws.send_json({"type": "conduit.agent", "instructions": "Test", "tools": AGENT_TOOLS})
+        assert ws.receive_json()["type"] == "conduit.agent.ready"
+        assert client.get(path).json() == {"ok": True, "video": True}
+        assert client.get(path + "&profile=work").json()["video"] is False
+        hermes.config["voice"]["speech_server"]["video"] = False
+        assert client.get(path).json() == {"ok": True, "video": False}
+        hermes.config["voice"]["speech_server"]["video"] = True
+        assert client.get(path).json() == {"ok": True, "video": True}
+
+
 def test_video_state_label_and_audio_mute_environmental_notes(hermes):
     """Video enable/source-switch/stop and mic mute/unmute emit deduplicated quiet notes."""
     vs = api.local_live_omni.LocalLiveVideoState()
@@ -1221,7 +1336,9 @@ def test_redact_error_snippet_takes_a_quoted_value_whole(raw, kept):
     assert "LEAK" not in redacted and kept in redacted
 
 
-def test_front_model_retries_once_on_transient_502(client, hermes):
+@pytest.mark.parametrize("with_photo", [False, True, "replaced"])
+def test_front_model_retries_once_on_transient_502(client, hermes, with_photo):
+    requests = []
     attempts = {"chat": 0}
 
     class Flaky502Handler(http.server.BaseHTTPRequestHandler):
@@ -1230,8 +1347,14 @@ def test_front_model_retries_once_on_transient_502(client, hermes):
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or "0")
-            _ = self.rfile.read(length)
+            body = self.rfile.read(length)
             if self.path == "/v1/chat/completions":
+                requests.append(body)
+                front = hermes.config["voice"]["local_live"]["front_model"]
+                if with_photo == "replaced":
+                    front["base_url"] = "http://127.0.0.1:9001/v1"
+                else:
+                    front["vision"] = False
                 attempts["chat"] += 1
                 if attempts["chat"] == 1:
                     self.send_response(502)
@@ -1269,7 +1392,7 @@ def test_front_model_retries_once_on_transient_502(client, hermes):
                         "base_url": f"http://127.0.0.1:{port}/v1",
                         "model": "minicpm-o-5.5",
                         "audio_input": True,
-                        "vision": False,
+                        "vision": bool(with_photo),
                         "speech_url": f"http://127.0.0.1:{port}/v1",
                         "speech_model": "minicpm-o-5.5-speech",
                     }
@@ -1280,6 +1403,8 @@ def test_front_model_retries_once_on_transient_502(client, hermes):
             assert json.loads(ws.receive_text())["type"] == "session.created"
             ws.send_text(json.dumps({"type": "conduit.agent", "instructions": "Be brief.", "tools": []}))
             assert json.loads(ws.receive_text()) == {"type": "conduit.agent.ready", "tools": 0}
+            if with_photo:
+                ws.send_json({"type": "conduit.video.frame", "data": "QUJD", "pinned": True})
             ws.send_text(json.dumps({
                 "type": "conversation.item.create",
                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello"}]},
@@ -1291,6 +1416,8 @@ def test_front_model_retries_once_on_transient_502(client, hermes):
             )
             assert "Recovered after retry." in transcript
             assert attempts["chat"] == 2
+            assert (b"image_url" in requests[0]) is bool(with_photo)
+            assert b"image_url" not in requests[1] and b"Hello" in requests[1]
     finally:
         httpd.shutdown()
         httpd.server_close()

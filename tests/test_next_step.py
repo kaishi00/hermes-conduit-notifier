@@ -97,6 +97,37 @@ def test_a_step_is_set_or_taken_back_without_sending_anything(runtime,on,hermes,
     assert call('work_send',{'ref':'W1'})['error']=='missing'
 
 
+def test_auto_send_limit_race_keeps_a_queued_step(runtime, on, hermes, wakes, monkeypatch):
+    review(hermes, then=STEP)
+    monkeypatch.setattr(work, 'WAKE_BUSY_RETRY_S', 60)
+    monkeypatch.setattr(work, '_coordinator_busy', lambda *a: True)
+    end(runtime, 'Two fixes needed.', 'completed')
+    due, = rt.steps_due(on)
+    for _ in range(4):
+        on.outbox_done(on.outbox_add('W1', 'send', WORKER, 'previous', own=True), 'accepted')
+    monkeypatch.setattr(work.work_coord, 'self_started', lambda *a: True)
+    original = work.work_intent.newer_here
+
+    def lower(*args):
+        on.set_meta('auto_send_limit', '4')  # another client while the message is being prepared
+        return original(*args)
+
+    monkeypatch.setattr(work.work_intent, 'newer_here', lower)
+    out = call('work_send', {'ref': 'W1', 'text': 'One more review', 'then': ''})
+    assert out['error'] == 'too_many', out
+    assert rt.steps_due(on) == [due] and not wakes
+
+
+def test_auto_send_limit_excludes_plan_only_and_invalid_calls(runtime, on, hermes, wakes, monkeypatch):
+    review(hermes)
+    for _ in range(8):
+        on.outbox_done(on.outbox_add('W1', 'send', WORKER, 'previous', own=True), 'accepted')
+    monkeypatch.setattr(work.work_coord, 'self_started', lambda *a: True)
+    assert call('work_send', {'ref': 'W1', 'then': STEP})['ok']
+    assert call('work_send', {'ref': 'W1'})['error'] == 'missing'
+    assert rt.planned(on, 'W1') == STEP and not on.get_meta('auto_send_alert:W1')
+
+
 def test_a_refused_send_leaves_the_step_as_it_was(runtime,on,hermes,wakes,monkeypatch):
     review(hermes,then=STEP)
     def refuse(*a,**k):raise work.work_broker.BrokerError('no')
