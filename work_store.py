@@ -996,7 +996,8 @@ class Store:
     def add(self, kind: str, *, title: str, goal: str = "", coordinator: str = "", requested_by: Optional[dict] = None,
             executor: Optional[dict] = None, reply_to: Optional[dict] = None, ask_id: str = "", cwd: str = "",
             repo: str = "", status: str = "starting", running_limit: Optional[int] = None,
-            session_id: str = "", ask_guard: Optional[tuple] = None, looked_upto: Optional[int] = None) -> Optional[Work]:
+            session_id: str = "", ask_guard: Optional[tuple] = None, looked_upto: Optional[int] = None,
+            pulse_key: str = "") -> Optional[Work]:
         """A new row under the next ref of its kind, with a fresh idempotency
         key for the session it will start (Hermes answers a repeated create
         under it with the same session; a new start is a new row and key).
@@ -1041,6 +1042,8 @@ class Store:
                                    (session_id,)).fetchone()
                 if kept is not None:
                     return _work(kept)
+            if pulse_key and con.execute("SELECT 1 FROM meta WHERE key=?", (pulse_key,)).fetchone():
+                return None
             counter = f"next_{letter}"
             row = con.execute("SELECT value FROM meta WHERE key = ?", (counter,)).fetchone()
             number = int(row["value"]) if row else 1
@@ -1064,6 +1067,8 @@ class Store:
                 (work.ref, work.kind, work.session_id, work.coordinator, json.dumps(work.requested_by),
                  json.dumps(work.executor), json.dumps(work.reply_to), work.ask_id, work.idempotency_key, work.title,
                  work.goal, work.status, "", "", work.cwd, work.repo, now, now, now, 0.0))
+            if pulse_key:
+                con.execute("INSERT INTO meta(key,value) VALUES(?,?)", (pulse_key, work.ref))
         return work
 
     def get(self, ref: Any) -> Optional[Work]:

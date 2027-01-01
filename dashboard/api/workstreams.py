@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import core
+from . import core, pulse
 
 router = core.router
 
@@ -188,6 +188,34 @@ async def post_workstreams_test_model(request: Request, response: Response, prof
     response.headers["Cache-Control"] = "no-store"
     profile = await core._conduit_route_profile_no_store(request, profile)
     return await _workstreams_route("workstreams test model", profile, workstreams_test_decision_model,
+                                    _workstream_actions_limiter)
+
+
+@router.post("/pulse/background")
+@core.follows_chats
+async def post_pulse_background(request: Request, response: Response) -> Any:
+    """Preview a current card. Only a second request naming the exact review
+    starts a separate task. A replay returns its Work ref, never another start."""
+    response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, None)
+    body = await core._read_json_body(request, WORKSTREAMS_MAX_BODY_BYTES)
+    if (not profile or "profile" in request.query_params or not isinstance(body, dict)
+            or type(body.get("card")) is not int or not isinstance(body.get("revision"), str)
+            or set(body) - {"card", "revision", "confirm"}):
+        raise HTTPException(status_code=400, detail="Expected a Pulse card and its profile")
+
+    def read(control, store, home):
+        # Pulse is on the dashboard, never on the selected chat's scoped connection.
+        feed = control.feed(store, home, proposals=True, looks=True)
+        card = next((row for row in feed["cards"] if row["id"] == body["card"]), None)
+        if not card or not card.get("background"):
+            raise control.Refused("changed")
+        return {"task": control.pulse_background.prepare(feed["profile"], card, profile, body)}
+
+    task = (await pulse._pulse_route("background", read, reads_only=True))["task"]
+    module = core._plugin_package_module("pulse_background")
+    return await _workstreams_route("pulse background", profile,
+                                    lambda: module.run(core._calls_home(), _work_tool(), task, body.get("confirm")),
                                     _workstream_actions_limiter)
 
 

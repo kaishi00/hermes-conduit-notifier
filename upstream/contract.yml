@@ -1834,6 +1834,7 @@ routes:
   - POST /pulse/acted
   - POST /pulse/asks
   - POST /pulse/backfill
+  - POST /pulse/background
   - POST /pulse/brief_line
   - POST /pulse/dismiss
   - POST /pulse/done

@@ -15,7 +15,7 @@ from . import pulse_ahead, pulse_claims, pulse_hours, pulse_places, pulse_propos
 from . import pulse_host as host
 from . import pulse_access, pulse_prefs
 from . import pulse_report
-from . import pulse_due, pulse_picks
+from . import pulse_due, pulse_picks, pulse_background
 
 RECENT = 5
 ITEMS = 200
@@ -618,6 +618,8 @@ def feed(pulse_store: Any, home: Optional[Path] = None, limit: int = pulse_learn
                 shown = {**shown, "facts": {**shown["facts"], "line_marks": line_states[card["id"]]}}
             entry.update(look=shown, card_ref=pulse_picks.card_id_text(card["id"]),
                          subject=card.get("subject") or "", updated_at=card.get("updated_at"))
+            if on and (spec := pulse_background.offer(entry, pulse_proposals.profile_name(Path(home)))):
+                entry["background"] = spec
         entries.append(entry)
     return {"cards": entries,
             "unseen": pulse_store.unseen_cards(without=without),
