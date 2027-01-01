@@ -1253,6 +1253,26 @@ def test_video_grant_belongs_to_dialled_transport(hermes, case):
     asyncio.run(run())
 
 
+def test_plain_relay_does_not_borrow_an_unused_front_models_permission(hermes):
+    async def run():
+        settings = {"url": "ws://127.0.0.1:8000/realtime", "video": True}
+        front = {"base_url": "http://127.0.0.1:8002/v1", "model": "vision", "vision": True}
+        hermes.config["voice"] = {"speech_server": settings, "local_live": {"front_model": front}}
+        call = api.local_live._LocalLiveCall(None, "")
+        call.video_server_url = api.speech_server.speech_server_target(settings)[0]
+        assert await call.video_permitted()
+        settings["video"] = False
+        await call.intercept(json.dumps({"type": "conduit.video.state", "active": True}))
+        await call.intercept(json.dumps({"type": "conduit.video.frame", "data": "QUJD"}))
+        assert (await call.video_permitted(), call.video.active, call.video.latest_b64) == (False, False, None)
+        call.agent = api.local_live_agent._LocalLiveAgent("", [])
+        assert await call.video_permitted()
+        front["vision"] = False
+        settings["video"] = True
+        assert not await call.video_permitted()
+    asyncio.run(run())
+
+
 def test_active_video_read_is_scoped_and_never_returns_setup_keys(client, hermes, map_server):
     path = f"{BASE}/local-live/status?video_only=true"
     assert client.get(path).json() == {"ok": True, "video": False}

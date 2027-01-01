@@ -532,7 +532,14 @@ class _LocalLiveCall:
             turn.frames.put_nowait(("done", ""))
             await self.send({"type": "conduit.turn.cancel", "turn_id": turn.turn_id})
 
-    def _video_setting(self, native: bool = False) -> bool:
+    def _native_video(self) -> bool:
+        # A plain relay uses the dialled server. Only a front-model agent
+        # with no native model uses its own vision setting on that socket.
+        return (bool(self.video_server_url)
+                and not isinstance(self.own_model, local_live_minicpm.LocalLiveMiniCPM)
+                and (self.own_model is not None or self.agent is None))
+
+    def _video_setting(self, native: bool) -> bool:
         # The other backend's switch cannot grant this connection access.
         if native or self.own_model is not None:
             settings = speech_server._speech_server_settings()
@@ -553,10 +560,11 @@ class _LocalLiveCall:
         self.video.pinned_b64 = None
         return self.video.set_state(False)
 
-    async def video_permitted(self, *, native: bool = False) -> bool:
+    async def video_permitted(self) -> bool:
         # Serialized with other checks, not with speech. A stale result cannot
         # reinstate a frame after a revoke on the socket.
         epoch = self.video_epoch
+        native = self._native_video()
         if self.closed or self.speaks:
             return False
         try:
@@ -572,7 +580,7 @@ class _LocalLiveCall:
             allowed = False
         if self.closed or epoch != self.video_epoch:
             return False
-        if allowed:
+        if allowed and native == self._native_video():
             return True
         note = self.revoke_video()
         if note:
@@ -607,12 +615,9 @@ class _LocalLiveCall:
                 if isinstance(parsed_img, dict) and parsed_img.get("type") == "input_image_buffer.append":
                     # Native servers consume this frame themselves. A front
                     # model or MiniCPM, in contrast, takes it from the buffer.
-                    native = (bool(self.video_server_url)
-                              and not isinstance(self.own_model, local_live_minicpm.LocalLiveMiniCPM)
-                              and (self.own_model is not None or self.agent is None))
-                    if not await self.video_permitted(native=native):
+                    if not await self.video_permitted():
                         return True
-                    if native:
+                    if self._native_video():
                         return False
                     self.video.add_frame(parsed_img.get("image"), "image/jpeg", pinned=True, source="photo")
                     return True
