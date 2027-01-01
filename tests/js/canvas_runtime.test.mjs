@@ -212,3 +212,64 @@ test("icon and circle widths are finite numbers within the editor range", () => 
     }
   }
 });
+
+test("keyboard nudges use the current revision and respect the active gesture and tool", (t) => {
+  // Exercise the mounted handlers without a browser or an SVG parser.
+  const node = { getAttribute: () => "zumab0", setAttribute() {}, querySelector() {}, appendChild() {} };
+  const element = () => Object.assign(new EventTarget(), {
+    style: {}, firstChild: { style: {} }, clientWidth: 800, clientHeight: 500,
+    hasAttribute: () => false, setAttribute() {}, focus() {}, appendChild() {}, remove() {},
+    closest: selector => selector === ".cc-node" ? node : null,
+    querySelectorAll: selector => selector === ".cc-node" ? [node] : []
+  });
+  globalThis.document = { createElement: element, createElementNS: element };
+  globalThis.window = new EventTarget();
+  let controller;
+  t.after(() => {
+    controller?.destroy();
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+  const host = element();
+  const pins = [], targets = [], selections = [];
+  controller = runtime.mount(host, {
+    onPin: (...args) => pins.push(args), onLaser: target => targets.push(target),
+    onSelect: id => selections.push(id)
+  });
+  const key = (key, extra = {}) => host.dispatchEvent(Object.assign(new Event("keydown"), { key, ...extra }));
+  const nudge = (repeat = false) => key("ArrowRight", { shiftKey: true, repeat });
+  const down = pointerId => host.dispatchEvent(Object.assign(new Event("pointerdown"),
+    { button: 0, pointerId, clientX: pointerId * 20, clientY: 10 }));
+  const up = pointerId => window.dispatchEvent(Object.assign(new Event("pointerup"), { pointerId }));
+
+  controller.update(SAMPLE_DOC);
+  key("]");
+  controller.update({ ...SAMPLE_DOC, rev: 5 });
+  nudge();
+  nudge(true);
+  const box = runtime.computeLayout(SAMPLE_DOC).nodes.zumab0;
+  assert.deepEqual(pins, [["zumab0", Math.round(box.x + 10), Math.round(box.y), 5]]);
+  down(1);
+  nudge(); // drag
+  down(2);
+  nudge(); // pinch
+  up(1);
+  up(2);
+  controller.setMultiple(true);
+  host.closest = () => ({ getAttribute: () => "hermes-edge" });
+  down(3);
+  up(3);
+  assert.equal(selections.at(-1), "hermes-edge");
+  nudge(); // multiple nodes
+  controller.clearTarget();
+  key("[");
+  assert.equal(selections.at(-1), "e2");
+  nudge(); // edge
+  controller.setTool("laser");
+  key("]");
+  key("[");
+  nudge();
+  assert.deepEqual(targets, [{ kind: "node", id: "zumab0" }, { kind: "edge", id: "e2" }]);
+  assert.equal(selections.at(-1), null);
+  assert.equal(pins.length, 1);
+});
