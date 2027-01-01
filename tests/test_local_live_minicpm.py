@@ -571,6 +571,9 @@ def flare_dual_http():
                     last_role == "user" and not any(m.get("role") == "tool" for m in payload["messages"])
                     and sum(1 for m in payload["messages"] if m.get("role") == "user") == 1
                 ):
+                    # The front model speaks before a tool without trailing whitespace.
+                    preface = {"choices": [{"index": 0, "delta": {"content": "On it."}}]}
+                    self.wfile.write(f"data: {json.dumps(preface)}\n\n".encode("utf-8"))
                     # Round 0 of Turn 1: call start_job!
                     tc_chunk = {
                         "choices": [{
@@ -690,7 +693,9 @@ def test_direct_omni_dual_http_mode_without_websocket_speech_server(client, herm
         done_t1 = _recv_until(ws, lambda f: f.get("type") == "response.done", limit=40)
         assert any(f.get("type") == "response.output_audio.delta" for f in done_t1)
         transcript_done = next(f for f in done_t1 if f.get("type") == "response.output_audio_transcript.done")
-        assert transcript_done["transcript"] == "I see your screen and started the thermal check."
+        assert transcript_done["transcript"] == "On it. I see your screen and started the thermal check."
+        assert "".join(f["delta"] for f in frames_t1 + done_t1
+                       if f.get("type") == "response.output_audio_transcript.delta") == transcript_done["transcript"]
 
         # Speak Turn 2 to prove Turn 1's user history was normalized to plain text (<= 1 input_audio total!).
         ws.send_text(json.dumps({"type": "input_audio_buffer.append", "audio": voice_b64}))

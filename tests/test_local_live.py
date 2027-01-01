@@ -2044,12 +2044,13 @@ def test_unreadable_platform_proxy_settings_count_as_proxied(monkeypatch):
     assert api.speech_server._speech_server_https_proxied("https://front.example/v1") is True
 
 
-def test_a_tool_call_runs_on_the_phone_and_the_model_goes_on(client, hermes, front):
+@pytest.mark.parametrize("before,after", [("On it. ", "Hermes"), ("On it.", " Hermes"), ("On it.", "Hermes")])
+def test_a_tool_call_runs_on_the_phone_and_the_model_goes_on(client, hermes, front, before, after):
     front.answers = [
-        [{"content": "On it. "},
+        [{"content": before},
          {"tool_calls": [{"index": 0, "id": "call_a", "function": {"name": "start_job", "arguments": '{"instr'}}]},
          {"tool_calls": [{"index": 0, "function": {"arguments": 'uctions": "check mail"}'}}]}],
-        [{"content": "Hermes is checking your mail."}],
+        [{"content": after}, {"content": " is check"}, {"content": "ing your mail."}],
         [{"content": "You said thanks."}],
     ]
     headers = {"Authorization": f"Bearer {_key(hermes)}"}
@@ -2068,14 +2069,14 @@ def test_a_tool_call_runs_on_the_phone_and_the_model_goes_on(client, hermes, fro
     second = front.requests[1]["body"]["messages"][1:]
     assert second == [
         {"role": "user", "content": "Check my mail"},
-        {"role": "assistant", "content": "On it. ", "tool_calls": [
+        {"role": "assistant", "content": before, "tool_calls": [
             {"id": "call_a", "type": "function",
              "function": {"name": "start_job", "arguments": '{"instructions": "check mail"}'}}]},
         {"role": "tool", "tool_call_id": "call_a", "content": '{"status":"started","job":"1"}'},
     ]
     # The next utterance carries the whole exchange.
     assert front.requests[2]["body"]["messages"][-2:] == [
-        {"role": "assistant", "content": "Hermes is checking your mail."}, {"role": "user", "content": "Thanks"}]
+        {"role": "assistant", "content": after + " is checking your mail."}, {"role": "user", "content": "Thanks"}]
 
 
 def test_without_a_fast_model_hermes_answers_each_turn(client, hermes):

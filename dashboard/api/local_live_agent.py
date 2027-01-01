@@ -459,6 +459,7 @@ class _LocalLiveAgent:
             turn_box.append(user_entry)
         self._append(user_entry)
         said_anything = False
+        needs_space = False
         ran_a_tool = False
         seen_calls: set = set()
         budget = local_live.LOCAL_LIVE_MAX_REPLY_CHARS
@@ -488,11 +489,20 @@ class _LocalLiveAgent:
                             if kind == "text":
                                 # A model that never stops talking is cut off
                                 # like an over-long Hermes reply.
-                                value = value[:budget]
-                                budget -= len(value)
+                                if not value:
+                                    continue
+                                # Two model rounds around a tool share one spoken stream.
+                                # Separate them there only. Keep the model's own messages
+                                # byte for byte in its history for prompt cache reuse.
+                                space = " " if not spoken and needs_space and not value[0].isspace() else ""
+                                value = value[:budget - len(space)]
+                                if not value:
+                                    return
+                                budget -= len(space) + len(value)
                                 spoken.append(value)
                                 said_anything = True
-                                yield value
+                                needs_space = not value[-1].isspace()
+                                yield space + value
                                 if budget <= 0:
                                     return
                             elif kind == "tool_call":
