@@ -420,7 +420,7 @@ def test_two_models_answering_each_other_are_stopped(on, hermes, home):
     assert call("work_send", {"ref": "W1", "text": "Stop arguing.", "how": "add"})["ok"]  # the user's turn isn't counted
 
 
-@pytest.mark.parametrize("mode", ["allowed", "muted", "bot_muted", "source_off", "guest", "failed"])
+@pytest.mark.parametrize("mode", ["allowed", "muted", "bot_muted", "source_off", "guest", "failed", "room_route"])
 def test_auto_send_limit_owner_alert(on, hermes, home, monkeypatch, mode):
     from test_work import plugin
     from contextlib import nullcontext
@@ -459,19 +459,74 @@ def test_auto_send_limit_owner_alert(on, hermes, home, monkeypatch, mode):
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now)
     blocked = {"ref": "W1", "text": "Secret instruction", "how": "add"}
+    if mode == "room_route":
+        on.update("W1", reply_to={"to": "room", "room": "secret-room"})
     first = call("work_send", blocked)
     now += 60
     second = call("work_send", blocked)
     assert first["error"] == second["error"] == "too_many"
     assert first["retry_after"] - second["retry_after"] == 60
     assert "Secret instruction" not in str(hermes.calls)
-    if mode in ("allowed", "failed"):
+    if mode == "room_route":
+        assert on.get("W1").reply_to == {"to": "room", "room": "secret-room"}
+        assert "secret-room" not in str(events)
+    if mode in ("allowed", "failed", "room_route"):
         event, = events
         assert event["type"] == "response.ready" and event["session_id"] == WORKER
         assert event["profile"] == "default" and "Secret" not in str(event)
         assert "hourly limit" in event["body"]
     else:
         assert not events
+
+
+def test_auto_send_limit_releases_failed_setup(on, hermes, home, monkeypatch):
+    on.set_coordination("auto")
+    start()
+    woken(home)
+    original = store_mod.Store.set_meta
+
+    def fail(self, key, value):
+        if key == work._STOPPED_START + "W1":
+            raise OSError("setup failed")
+        original(self, key, value)
+
+    monkeypatch.setattr(store_mod.Store, "set_meta", fail)
+    with pytest.raises(OSError):
+        work._handle("work_send", {"ref": "W1", "text": "new"}, BOT_CHAT)
+    assert not [r for r in on.outbox_pending() if r["kind"] == "send"]
+
+
+def test_auto_send_limit_applies_before_restart_redelivery(on, hermes, home, monkeypatch):
+    from test_work import restart
+    start()
+    work.turn_started(WORKER)
+    for _ in range(4):
+        on.outbox_done(on.outbox_add("W1", "send", WORKER, "previous", own=True), "accepted")
+    pending = on.outbox_add("W1", "send", WORKER, "interrupted automatic send", own=True)
+    on.set_meta("auto_send_limit", "4")
+    restart(hermes, monkeypatch)
+    call("work_list")
+    sent, = submitted_to(hermes, WORKER)
+    assert "Hermes restarted" in sent["text"]
+    assert pending not in {row["id"] for row in on.outbox_pending()}
+    assert on.get_meta("auto_send_alert:W1")
+
+
+def test_auto_send_limit_recovery_reclaims_only_its_own_slot(on, hermes, home, monkeypatch):
+    from test_work import restart
+    start()
+    work.turn_started(WORKER)
+    on.set_meta("auto_send_limit", "4")
+    for _ in range(3):
+        on.outbox_done(on.outbox_add("W1", "send", WORKER, "previous", own=True), "accepted")
+    pending = on.outbox_add("W1", "send", WORKER, "interrupted automatic send", own=True)
+    snapshot = next(row for row in on.outbox_pending() if row["id"] == pending)
+    restart(hermes, monkeypatch)
+    call("work_list")
+    continued, resent = submitted_to(hermes, WORKER)
+    assert "Hermes restarted" in continued["text"] and resent["text"] == snapshot["text"]
+    assert on.check_auto_send("W1", replay=snapshot) == ""  # no second recovery
+    assert not on.get_meta("auto_send_alert:W1") and on.check_auto_send("W1").count == 4
 
 
 def test_auto_send_limit_rolling_window(on, home, monkeypatch):

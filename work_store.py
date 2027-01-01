@@ -1621,8 +1621,9 @@ class Store:
                           (kind, target, since))
         return int(rows[0]["n"]) if rows else 0
 
-    def check_auto_send(self, ref: str, *, target: Optional[str] = None, text: str = "") -> SendRefusal | str:
-        """Check before planning, then check and reserve together at delivery. Only accepted
+    def check_auto_send(self, ref: str, *, target: Optional[str] = None, text: str = "",
+                        replay: Optional[dict] = None) -> SendRefusal | str:
+        """Check and reserve together before changing the plan or dispatching. Only accepted
         sends count; an outstanding reservation can block a racing send but never trigger an alert.
         Claim the alert before leaving the transaction, not after notification I/O.
         """
@@ -1630,6 +1631,14 @@ class Store:
             now = time.time()
             row = con.execute("SELECT value FROM meta WHERE key='auto_send_limit'").fetchone()
             limit = _auto_send_limit(row[0] if row else None)
+            # Recovery: retire just this still-pending snapshot before counting. Renew its
+            # slot at today's send time only on admission. Another recovering process
+            # holding the same snapshot cannot claim the delivery again.
+            if replay and not con.execute(
+                    "UPDATE outbox SET outcome='refused' WHERE id=? AND ref=? AND own=1 AND kind='send' "
+                    "AND created_at=? AND host=? AND accepted_at=0 AND outcome=''",
+                    (replay["id"], ref, replay["created_at"], replay["host"])).rowcount:
+                return ""
             rows = con.execute("SELECT created_at, accepted_at FROM outbox WHERE ref=? AND kind='send' "
                                "AND own=1 AND created_at>? AND (accepted_at>0 OR outcome='') "
                                "ORDER BY created_at DESC", (ref, now - 3600)).fetchall()
@@ -1645,6 +1654,10 @@ class Store:
                 return SendRefusal(len(accepted), retry, now)
             if len(rows) >= limit:
                 return SendRefusal(len(accepted), 0)
+            if replay:
+                con.execute("UPDATE outbox SET outcome='', created_at=?, host=? WHERE id=?",
+                            (now, host_stamp(), replay["id"]))
+                return replay["id"]
             if target is None:
                 return ""
             item = f"out-{uuid.uuid4().hex[:16]}"
