@@ -1144,6 +1144,13 @@ sign-in exists; the account's voice entitlement is checked when a call starts.
 A sign-in, quota or connection failure is an error: **it never falls back to
 API billing**. Sessions are capped at 10 per minute per profile.
 
+`CONDUIT_GPT_LIVE=0` (or `false`, `no`, `off`) in the gateway's environment turns
+every GPT-Live path off on this host: the status route answers `available: false`
+with a reason (on the top level, `api` and `nous` alike) and the session route
+refuses with 403, before any credential is read. A GPT-Live call connects the
+phone directly to OpenAI (WebRTC media, end to end; this host only exchanges the
+SDP offer and answer), so a host that offers only relayed lanes sets it.
+
 Optional settings in the profile's `config.yaml`, the same keys upstream uses:
 
 ```yaml

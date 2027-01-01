@@ -1907,3 +1907,22 @@ def test_a_nous_session_that_starts_after_the_caller_gave_up_is_closed(client, n
     assert not closed.is_set()
     answering.set()
     assert closed.wait(10)
+
+
+def test_host_switch_turns_every_gpt_live_path_off(client, hermes, openai, monkeypatch):
+    monkeypatch.setenv("CONDUIT_GPT_LIVE", "0")
+    body = client.get(f"{BASE}/gpt-live/status").json()
+    assert body["available"] is False and body["reason"] == api.gpt_live.GPT_LIVE_OFF
+    assert body["api"]["available"] is False and body["api"]["reason"] == api.gpt_live.GPT_LIVE_OFF
+    assert body["nous"]["available"] is False and body["nous"]["reason"] == api.gpt_live.GPT_LIVE_OFF
+    for billing in (None, "api", "nous"):
+        payload = {"sdp": OFFER} if billing is None else {"sdp": OFFER, "billing": billing}
+        response = client.post(f"{BASE}/gpt-live/session", json=payload)
+        assert response.status_code == 403 and response.json()["detail"] == api.gpt_live.GPT_LIVE_OFF
+    assert openai.calls == [], "nothing was exchanged with OpenAI on the host"
+    assert hermes.read_only == [], "the switch answers before any credential is read"
+
+
+def test_host_switch_absent_leaves_status_as_before(client, monkeypatch):
+    monkeypatch.delenv("CONDUIT_GPT_LIVE", raising=False)
+    assert client.get(f"{BASE}/gpt-live/status").json()["available"] is True
