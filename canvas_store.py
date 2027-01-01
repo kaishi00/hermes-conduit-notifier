@@ -975,10 +975,16 @@ class CanvasStore:
 
             new_rev = cur_rev + 1
             now = float(self.clock())
-            record["undo_revs"] = self._undo_revisions(record) + [cur_rev]
+            # Navigation still advances the shared revision for rebase, but
+            # only resize changes the world stored in undo snapshots.
+            camera_only = (cam is not None and cam["mode"] != "resize" and not ops
+                           and layout is None and theme is None and auto_enrich is None)
+            record["undo_revs"] = self._undo_revisions(record)
+            if not camera_only:
+                record["undo_revs"].append(cur_rev)
+                record["redo_stack"] = []
             record["rev"] = new_rev
             record["updated_at"] = now
-            record["redo_stack"] = []
             digest = summarize_ops(ops, actor, new_rev, _clean_text(summary, 160))
             record["history"].append({
                 "rev": new_rev,

@@ -183,6 +183,34 @@ def test_snapshots_undo_and_redo(store):
     assert len(restored["canvas"]["nodes"]) == 1
 
 
+def test_camera_only_revisions_rebase_without_consuming_undo_or_redo(store):
+    cid = store.open_canvas("Navigation")["id"]
+    zoomed = store.set_viewport(cid, {"mode": "zoom", "zoom": 1.5})["canvas"]
+    assert zoomed["rev"] == 2 and not zoomed["can_undo"]
+    added = store.commit(cid, [{"op": "upsert_node", "id": "db"}], base_rev=1)
+    assert added["rebased_from"] == 1
+    store.commit(cid, [], camera={"mode": "focus", "targets": ["db"]})
+    store.set_viewport(cid, {"mode": "pan", "dx": 25})
+    undone = store.undo(cid)["canvas"]
+    assert not undone["nodes"] and not undone["can_undo"]
+    fit = store.set_viewport(cid, {"mode": "fit"})["canvas"]
+    assert fit["can_redo"] and not fit["can_undo"]
+    assert store.redo(cid)["canvas"]["nodes"][0]["id"] == "db"
+
+
+def test_resize_and_graph_edits_with_camera_still_take_undo_steps(store):
+    initial = store.open_canvas("Resize")
+    cid = initial["id"]
+    store.set_viewport(cid, {"mode": "resize", "width": 2000})
+    store.commit(cid, [{"op": "upsert_node", "id": "db"}], camera={"mode": "fit"})
+    undone = store.undo(cid)["canvas"]
+    assert not undone["nodes"] and undone["world"]["width"] == 2000
+    assert store.undo(cid)["canvas"]["world"] == initial["world"]
+    store.commit(cid, [], layout="TB", camera={"mode": "fit"})
+    assert not store.get_canvas(cid)["can_redo"]
+    assert store.undo(cid)["canvas"]["layout"] == initial["layout"]
+
+
 def test_open_canvas_by_existing_id_is_idempotent(store):
     first = store.open_canvas("Farm Network", canvas_id="farm-fixed", actor="live")
     store.commit("farm-fixed", [{"op": "upsert_node", "id": "gw", "label": "Edge"}], actor="live")
