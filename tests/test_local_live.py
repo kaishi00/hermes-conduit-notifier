@@ -3017,6 +3017,108 @@ def test_an_agent_call_is_answered_by_the_servers_own_model_with_the_calls_instr
     assert status["answers_alone"] is False and status["speech_server"]["own_model"] is True
 
 
+@pytest.mark.parametrize("bind_at_setup", [True, False])
+def test_own_model_socket_follows_only_its_bound_canvas_chat(client, hermes, server, tmp_path, bind_at_setup):
+    _own_model(hermes)
+    server.upstream = upstream = ReadBackUpstream(refuses=False)
+    cs = api.core._plugin_package_module("canvas_store")
+    store = cs.CanvasStore(tmp_path / "work")
+    other = cs.CanvasStore(tmp_path / "default")
+    foreign = other.open_canvas("Elsewhere", session_id="chat")["id"]
+    shared = store.open_canvas("Shared", session_id="original")["id"]
+    store.commit(shared, [], actor="hermes", session_id="chat", summary="Before the call")
+
+    def notes():
+        return [api.local_live_read_back._local_live_item_words(frame["item"]) for frame in upstream.sent
+                if frame.get("item", {}).get("role") == "user"]
+
+    with client.websocket_connect(f"{BASE}/local-live/socket?profile=work") as ws:
+        _agent(ws)
+        bind = json.dumps({"type": "conduit.canvas.bind", "session_id": "chat"})
+        if bind_at_setup:
+            ws.send_text(bind)
+        ws.send_text(json.dumps(LIVE_UPDATE))
+        _next(ws, "session.updated")
+        if not bind_at_setup:
+            ws.send_text(bind)
+        # Another chat opened in the UI cannot retarget this call. A normal
+        # note after the bind confirms the relay has processed both frames.
+        ws.send_text(json.dumps({"type": "conduit.canvas.bind", "session_id": "original"}))
+        ws.send_text(json.dumps({"type": "conduit.agent.note", "text": "Ready"}))
+        _wait_for(lambda: notes() == ["Ready"])
+        other.commit(foreign, [], actor="hermes", session_id="chat", summary="Wrong profile")
+        store.commit(shared, [], actor="hermes", session_id="original", summary="Other chat")
+        store.commit(shared, [], actor="live", session_id="chat", summary="Own edit")
+        first = store.commit(shared, [], actor="hermes", session_id="chat", summary="First")
+        # Even a repeated event for this revision is delivered just once.
+        events, _ = cs.read_events_since(store.home, 0)
+        cs._emit(events[-1])
+        created = store.open_canvas("Created mid-call", session_id="chat")["id"]
+        second = store.commit(created, [], actor="hermes", session_id="chat", summary="Second")
+        _wait_for(lambda: any(second["digest"] in text for text in notes()))
+        _finish(ws)
+    assert notes() == ["Ready", f"{first['digest']} canvas_id={shared}", f"{second['digest']} canvas_id={created}"]
+    assert not upstream.creates()
+
+
+def test_canvas_note_cannot_split_a_front_model_tool_from_its_result(monkeypatch):
+    async def stream(target, messages, tools):
+        if len(messages) == 2:
+            yield "tool_call", {"index": 0, "id": "tool", "name": "start_job", "arguments": "{}"}
+        else:
+            yield "text", "Started"
+
+    monkeypatch.setattr(api.local_live_agent, "_local_live_front_stream", stream)
+
+    async def run():
+        call = api.local_live._LocalLiveCall(None, "")
+        agent = call.agent = api.local_live_agent._LocalLiveAgent("", [])
+        sent = asyncio.Event()
+
+        async def send(frame):
+            sent.set()
+            return True
+
+        async def reply():
+            return [item async for item in agent.reply(call, "Start it", ("", "", "", None, {}))]
+
+        call.send = send
+        task = asyncio.create_task(reply())
+        await asyncio.wait_for(sent.wait(), 2)
+        assert agent.resolve("ll1", "actual result")
+        # The result has arrived but run_tool hasn't resumed yet.
+        await asyncio.wait_for(call._canvas_agent_note("revision note"), 2)
+        assert await task == ["Started"]
+        assert [m["content"] for m in agent.messages()[-3:]] == ["actual result", "Started", "revision note"]
+        call.close()
+
+    asyncio.run(run())
+
+
+def test_cancelled_tool_send_does_not_block_future_canvas_notes():
+    async def run():
+        call = api.local_live._LocalLiveCall(None, "")
+        agent = call.agent = api.local_live_agent._LocalLiveAgent("", [])
+        sending = asyncio.Event()
+
+        async def send(frame):
+            sending.set()
+            await asyncio.Future()
+
+        call.send = send
+        task = asyncio.create_task(agent.run_tool(call, "start_job", "{}"))
+        await asyncio.wait_for(sending.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not agent.waiters
+        await asyncio.wait_for(call._canvas_agent_note("after cancellation"), 2)
+        assert agent.history[-1]["content"] == "after cancellation"
+        call.close()
+
+    asyncio.run(run())
+
+
 def test_an_own_model_server_that_names_each_reply_frame_twice_is_heard_and_captioned_once(client, hermes, server):
     # Issue 2783: the server sends each frame under OpenAI's beta name and the
     # GA's; the call plays and captions what reaches it, so only one goes on.

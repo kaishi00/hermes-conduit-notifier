@@ -350,7 +350,9 @@ class _LocalLiveAgent:
                 total -= self._history_entry_chars(self.history.pop(0))
 
     def resolve(self, call_id: str, output: str) -> bool:
-        waiter = self.waiters.pop(call_id, None)
+        # Keep a resolved tool pending until run_tool has returned it to
+        # the reply loop. A Canvas note must not split the call and result.
+        waiter = self.waiters.get(call_id)
         if waiter is None or waiter.done():
             return False
         waiter.set_result(output[:LOCAL_LIVE_AGENT_MAX_TOOL_OUTPUT_CHARS])
@@ -368,16 +370,14 @@ class _LocalLiveAgent:
         call_id = call_id or f"ll{next(self.numbers)}"
         waiter: "asyncio.Future[str]" = asyncio.get_running_loop().create_future()
         self.waiters[call_id] = waiter
-        sent = await call.send({"type": "conduit.tool.call", "call_id": call_id, "name": name,
-                                "arguments": arguments or "{}"})
-        if not sent:
-            self.waiters.pop(call_id, None)
-            return json.dumps({"error": "Conduit isn't connected, so the tool couldn't run."})
         try:
+            sent = await call.send({"type": "conduit.tool.call", "call_id": call_id, "name": name,
+                                    "arguments": arguments or "{}"})
+            if not sent:
+                return json.dumps({"error": "Conduit isn't connected, so the tool couldn't run."})
             return await asyncio.wait_for(asyncio.shield(waiter), timeout=LOCAL_LIVE_AGENT_TOOL_TIMEOUT_S)
         except asyncio.TimeoutError:
             # Kept waiting: a late answer still reaches the phone as an update.
-            self.waiters.pop(call_id, None)
             return json.dumps({"status": "still_running",
                                "note": "No answer yet. If it comes, it arrives later as its own message."})
         except asyncio.CancelledError:
@@ -385,8 +385,10 @@ class _LocalLiveAgent:
                 return json.dumps({"error": "The call ended."})
             # The reply was dropped (the user talked over it): a later
             # answer is the phone's to say.
-            self.waiters.pop(call_id, None)
             raise
+        finally:
+            if self.waiters.get(call_id) is waiter:
+                self.waiters.pop(call_id)
 
     def _drop_unanswered(self, user_entry: Dict[str, Any]) -> None:
         if self.history and self.history[-1] is user_entry:

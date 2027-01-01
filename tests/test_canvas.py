@@ -64,6 +64,52 @@ def store(tmp_path):
     return cs.CanvasStore(tmp_path, clock=Clock())
 
 
+@pytest.mark.parametrize("edit_before_read", [False, True])
+def test_canvas_stream_covers_edit_during_init_and_replay(store, monkeypatch, edit_before_read):
+    cid = store.open_canvas("Race")["id"]
+    monkeypatch.setattr(api.core, "_calls_home", lambda: store.home)
+    monkeypatch.setattr(api.core, "_plugin_package_module", {"canvas_store": cs, "canvas_tool": ct}.__getitem__)
+
+    async def scoped(request, profile, run):
+        return run()
+
+    monkeypatch.setattr(api.canvas, "_scoped", scoped)
+    get = cs.CanvasStore.get_canvas
+
+    def race(self, canvas_id):
+        monkeypatch.setattr(cs.CanvasStore, "get_canvas", get)
+        old = get(self, canvas_id)
+        store.commit(cid, [{"op": "upsert_node", "id": "api", "label": "API"}], actor="hermes", base_rev=1)
+        return get(self, canvas_id) if edit_before_read else old
+
+    monkeypatch.setattr(cs.CanvasStore, "get_canvas", race)
+
+    async def collect():
+        polls = iter([False, False, True])
+
+        async def disconnected():
+            return next(polls)
+
+        response = await api.canvas.stream_canvas(cid, types.SimpleNamespace(is_disconnected=disconnected))
+        frames = []
+        async for chunk in response.body_iterator:
+            frame = json.loads(chunk.removeprefix("data: "))
+            frames.append((frame["type"], frame["canvas"]["rev"]))
+            if len(frames) == 1 and edit_before_read:
+                store.save_snapshot(cid, "Keep")
+            elif len(frames) == 2:
+                # Simulate a replay of the last commit, then another real edit.
+                cs._emit({"home": str(store.home), "type": "canvas.commit", "canvas_id": cid, "rev": 2})
+                store.commit(cid, [{"op": "upsert_node", "id": "db", "label": "DB"}], actor="live", base_rev=2)
+        return frames
+
+    assert asyncio.run(collect()) == [
+        ("canvas.init", 2 if edit_before_read else 1),
+        ("canvas.snapshot" if edit_before_read else "canvas.commit", 2),
+        ("canvas.commit", 3),
+    ]
+
+
 def test_open_commit_and_disjoint_auto_rebase(store):
     view = store.open_canvas("Farm Network", layout="LR", session_id="s1", actor="live")
     cid = view["id"]
@@ -174,7 +220,6 @@ def test_own_model_yield_queued_steering_piggybacks_on_tool_output(tmp_path, mon
     monkeypatch.setattr(api.core, "_calls_home", lambda: tmp_path)
 
     class _DummyCall:
-        session_id = "s-live"
         profile = "default"
         own_model = None
         agent = None
@@ -772,22 +817,38 @@ def test_large_diagram_zoom_and_live_page_controls(store):
     assert "mode:'step',factor:1/1.2" in page
 
 
-def test_call_without_a_chat_never_subscribes_to_canvas_edits(store, monkeypatch):
-    monkeypatch.setattr(api.core, "_calls_home", lambda: store.home)
-    monkeypatch.setattr(api.core, "_plugin_package_module", {"canvas_tool": ct, "canvas_store": cs}.__getitem__)
+def test_canvas_events_resume_at_incomplete_utf8_line(store):
+    assert cs.events_offset(store.home) == 0
+    path = cs._events_log_path(store.home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = '{"label":"café"}\n'.encode()
+    path.write_bytes(line + line[:-4])
+    assert cs.read_events_since(store.home, 0) == ([{"label": "café"}], len(line))
+    with path.open("ab") as writer:
+        writer.write(line[-4:])
+    assert cs.read_events_since(store.home, len(line)) == ([{"label": "café"}], 2 * len(line))
 
+
+def test_canvas_binding_requires_an_agent_and_an_explicit_chat():
     async def run():
-        # The real socket has a profile but no chat binding. It still takes
-        # the client's explicit notes for the diagram on screen.
-        call = api.local_live._LocalLiveCall(None, "")
-        model = api.local_live_own_model._LocalLiveOwnModel(call, None, types.SimpleNamespace(close=lambda: None), None)
-        try:
-            model.mine = model.active = True
-            assert not ct.notify_live_of_hermes_commit(store.home, "unrelated", "Other chat")
-            assert not ct.notify_live_of_hermes_commit(store.home, "", "Unknown chat")
-            assert model._unsub_canvas is None and not model.tasks
-        finally:
-            model.close()
+        for speaks in (True, False):
+            call = api.local_live._LocalLiveCall(None, "", speaks=speaks)
+            try:
+                async def bind(sid):
+                    assert await call.intercept(json.dumps({"type": "conduit.canvas.bind", "session_id": sid}))
+
+                await bind("before-agent")
+                call.agent = api.local_live_agent._LocalLiveAgent("", [])
+                for invalid in (None, [], 42, " ", "x" * 513):
+                    await bind(invalid)
+                if speaks:
+                    await bind("speak-only")
+                # Unbound clients can still supply their own explicit notes.
+                await call.intercept(json.dumps({"type": "conduit.agent.note", "text": "Client revision"}))
+                assert call.agent.history[-1]["content"] == "Client revision"
+                assert call._canvas_task is None
+            finally:
+                call.close()
 
     asyncio.run(run())
 
@@ -796,42 +857,36 @@ def test_canvas_steering_stays_with_the_editing_chat_across_loaded_copies(store,
     cid = store.open_canvas("Shared", session_id="original")["id"]
     store.save_snapshot(cid, "start")
     monkeypatch.setattr(api.core, "_calls_home", lambda: store.home)
-    monkeypatch.setattr(api.core, "_plugin_package_module", {"canvas_tool": ct, "canvas_store": cs}.__getitem__)
+    # Read through the dashboard package, write through the gateway's copy.
+    assert api.core._plugin_package_module("canvas_store") is not cs
 
     async def run():
-        call = types.SimpleNamespace(session_id="later", profile="")
-        model = api.local_live_own_model._LocalLiveOwnModel(call, None, types.SimpleNamespace(close=lambda: None), None)
-        try:
-            model.mine = model.active = True
-            assert not ct.notify_live_of_hermes_commit(store.home, "original", "Other chat")
-            assert not ct.notify_live_of_hermes_commit(store.home / "elsewhere", "later", "Other profile")
-            assert ct.notify_live_of_hermes_commit(store.home, "later", "This chat")
-            await asyncio.sleep(0)
-            assert model.pending_notes == ["This chat"]
+        call = api.local_live._LocalLiveCall(None, "")
+        call.agent = api.local_live_agent._LocalLiveAgent("", [])
+        notes = []
+        arrived = asyncio.Event()
 
-            # Use a separate registry to represent the gateway in another process.
-            monkeypatch.setattr(ct, "notify_live_of_hermes_commit", lambda *args: False)
+        def note(text):
+            notes.append(text)
+            if "rev=7 " in text:
+                arrived.set()
+
+        call.agent.note = note
+        try:
+            await call.intercept(json.dumps({"type": "conduit.canvas.bind", "session_id": "later"}))
+            # No event loop yield between the bind and these edits.
             store.commit(cid, [], actor="hermes", summary="No known sender")
             store.commit(cid, [], actor="hermes", session_id="original", summary="Other chat")
             for action in ("commit", "undo", "redo", "restore"):
                 args = {"action": action, "canvas_id": cid, "snapshot_name": "start",
-                        "ops":[{"op":"upsert_node", "id":"box"}]}
+                        "ops": [{"op": "upsert_node", "id": "box"}]}
                 assert json.loads(ct.handle_tool(args, session_id="later", home=store.home))["ok"]
-            # Wait for one complete pass over the file, with no sleep-based race.
-            arrived = asyncio.Event()
-            read = cs.read_events_since
-
-            def observed(*args):
-                result = read(*args)
-                arrived.set()
-                return result
-
-            monkeypatch.setattr(cs, "read_events_since", observed)
             await asyncio.wait_for(arrived.wait(), timeout=3)
-            assert len(model.pending_notes) == 5
-            assert [note.split()[2] for note in model.pending_notes[1:]] == ["rev=4", "rev=5", "rev=6", "rev=7"]
+            assert [note.split()[2] for note in notes] == ["rev=4", "rev=5", "rev=6", "rev=7"]
             assert store.get_canvas(cid)["session_id"] == "original"
         finally:
-            model.close()
+            call.close()
+        await asyncio.sleep(0)
+        assert call._canvas_task.cancelled()
 
     asyncio.run(run())

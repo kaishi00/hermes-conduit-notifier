@@ -92,55 +92,8 @@ class _LocalLiveOwnModel:
         self.seen: "collections.OrderedDict[str, None]" = collections.OrderedDict()
         self.tasks: Set["asyncio.Task[None]"] = set()
         self.pending_notes: List[str] = []
-        self._unsub_canvas: Optional[Callable[[], None]] = None
         self.closed = False
         call.own_model = self
-        self._hook_canvas()
-
-    def _hook_canvas(self) -> None:
-        # A profile alone never identifies the chat. Unbound sockets get
-        # only the explicit notes that their client sends for this call.
-        sid = getattr(self.call, "session_id", None)
-        if not isinstance(sid, str) or not sid.strip():
-            return
-        try:
-            ct = core._plugin_package_module("canvas_tool")
-            cs = core._plugin_package_module("canvas_store")
-            loop = asyncio.get_running_loop()
-            with core._profile_scope(getattr(self.call, "profile", None) or None):
-                home = core._calls_home()
-
-            def _on_steer(digest: str) -> None:
-                if not self.closed:
-                    loop.call_soon_threadsafe(self.queue_steer, digest)
-
-            self._unsub_canvas = ct.register_live_steer_hook(home, sid, _on_steer)
-            self._spawn(self._tail_canvas_events(cs, home, sid))
-        except Exception:
-            self._unsub_canvas = None
-
-    async def _tail_canvas_events(self, cs: Any, home: Any, sid: str) -> None:
-        """Tail file-backed canvas events so Hermes commits from a separate plugin
-        load or plugin host process still steer this live voice session cleanly."""
-        _, offset = cs.read_events_since(home, 10**12)
-        seen_revs: Set[tuple] = set()
-        while not self.closed:
-            await asyncio.sleep(0.25)
-            if not self.mine or self.closed:
-                continue
-            events, offset = cs.read_events_since(home, offset)
-            for ev in events:
-                if ev.get("actor") != "hermes":
-                    continue
-                if ev.get("session_id") != sid:
-                    continue
-                key = (ev.get("canvas_id"), ev.get("rev"))
-                if key in seen_revs:
-                    continue
-                seen_revs.add(key)
-                digest = ev.get("digest")
-                if isinstance(digest, str) and digest:
-                    self.queue_steer(digest)
 
     def queue_steer(self, text: Any) -> None:
         """Queue a silent steering note (e.g. a Hermes canvas commit) so it never
@@ -170,10 +123,6 @@ class _LocalLiveOwnModel:
 
     def close(self) -> None:
         self.closed = True
-        if self._unsub_canvas is not None:
-            with contextlib.suppress(Exception):
-                self._unsub_canvas()
-            self._unsub_canvas = None
         for task in list(self.tasks):
             task.cancel()
         self.read_back.close()

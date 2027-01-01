@@ -11,9 +11,9 @@ Dual-model steering:
 - When ``auto_enrich=True`` and Hermes is idle, a debounced hidden turn
   (``display_kind="hidden"``) invites Hermes to enrich newly sketched nodes in
   the background.
-- When ``actor="hermes"`` commits, registered live voice sessions receive the
-  digest through ``_LocalLiveOwnModel.queue_steer`` (flushed cleanly on tool
-  output or ``response.done``).
+- When ``actor="hermes"`` commits, the call bound to that chat reads the
+  digest from the store event log. Own-model calls queue it until tool
+  output or ``response.done`` when busy.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 
 from hermes_constants import get_hermes_home
 
@@ -40,10 +40,6 @@ INSPECT_QUESTION = (
     "label legibility, overlapping edges, and color contrast. Suggest concise improvements."
 )
 
-# Live-session steering hooks keyed by (profile_home_str, session_id) -> callable(digest: str)
-_LIVE_HOOKS_LOCK = threading.Lock()
-_LIVE_STEER_HOOKS: Dict[tuple[str, str], Callable[[str], None]] = {}
-
 # Debounce timers for optional background auto-enrich when Hermes is idle
 _ENRICH_LOCK = threading.Lock()
 _ENRICH_TIMERS: Dict[str, threading.Timer] = {}
@@ -53,38 +49,6 @@ AUTO_ENRICH_DEBOUNCE_S = 2.5
 def load_tool_schema() -> Dict[str, Any]:
     data = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     return data["tool"]
-
-
-def register_live_steer_hook(home: Path | str, session_id: str, callback: Callable[[str], None]) -> Callable[[], None]:
-    """Register a callback invoked whenever Hermes commits to a canvas bound to ``session_id``."""
-    if not isinstance(session_id, str) or not session_id.strip():
-        return lambda: None
-    key = (str(Path(home)), session_id)
-    with _LIVE_HOOKS_LOCK:
-        _LIVE_STEER_HOOKS[key] = callback
-
-    def _unregister() -> None:
-        with _LIVE_HOOKS_LOCK:
-            if _LIVE_STEER_HOOKS.get(key) is callback:
-                _LIVE_STEER_HOOKS.pop(key, None)
-
-    return _unregister
-
-
-def notify_live_of_hermes_commit(home: Path | str, session_id: str, digest: str) -> bool:
-    """Deliver a coalesced Hermes canvas commit digest to an active live voice session."""
-    if not digest or not isinstance(session_id, str) or not session_id.strip():
-        return False
-    with _LIVE_HOOKS_LOCK:
-        cb = _LIVE_STEER_HOOKS.get((str(Path(home)), session_id))
-    if cb is None:
-        return False
-    try:
-        cb(digest)
-        return True
-    except Exception:
-        logger.debug("conduit_push: live canvas steer callback failed", exc_info=True)
-        return False
 
 
 def steer_hermes_on_live_commit(
@@ -306,9 +270,7 @@ def _execute(args: Dict[str, Any], *, session_id: str = "", actor: str = "hermes
                 theme=args.get("theme"),
                 auto_enrich=args.get("auto_enrich"),
             )
-            if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, session_id, res["digest"])
-            elif actor == "live":
+            if actor == "live":
                 steer_hermes_on_live_commit(
                     store.home,
                     session_id,
@@ -344,20 +306,14 @@ def _execute(args: Dict[str, Any], *, session_id: str = "", actor: str = "hermes
                 rev=args.get("base_rev"),
                 actor=actor, session_id=session_id,
             )
-            if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, session_id, res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "restored_rev": res["restored_rev"]}, ensure_ascii=False)
 
         if action == "undo":
             res = store.undo(cid, steps=int(args.get("steps") or 1), actor=actor, session_id=session_id)
-            if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, session_id, res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "digest": res["digest"]}, ensure_ascii=False)
 
         if action == "redo":
             res = store.redo(cid, actor=actor, session_id=session_id)
-            if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, session_id, res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "digest": res["digest"]}, ensure_ascii=False)
 
         if action == "export":

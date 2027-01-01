@@ -8,8 +8,8 @@ Stores Conduit Vector Graph (CVG) documents under
   edits from Live Voice (``actor="live"``) and Hermes (``actor="hermes"``) on
   disjoint elements or disjoint field domains (e.g. topology vs. ``info``)
   merge cleanly without rejecting either model's tool call.
-- In-process pub/sub event bus so SSE clients and dual-model steering hooks
-  receive every commit within milliseconds.
+- File-backed events shared across gateway and dashboard processes for
+  SSE clients and Local Live voice calls, plus in-process subscribers.
 - Pure-Python deterministic SVG fallback renderer so locked-phone / headless
   exports always produce crisp vector output even without a live WebView.
 """
@@ -86,6 +86,14 @@ def _events_log_path(home: Path | str) -> Path:
     return Path(home) / "conduit-canvases" / "_events.jsonl"
 
 
+def events_offset(home: Path | str) -> int:
+    """End of the current event log, without reading its contents."""
+    try:
+        return _events_log_path(home).stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
 def read_events_since(home: Path | str, offset: int) -> Tuple[List[Dict[str, Any]], int]:
     """Read cross-process/cross-module canvas events appended after byte ``offset``."""
     path = _events_log_path(home)
@@ -97,11 +105,14 @@ def read_events_since(home: Path | str, offset: int) -> Tuple[List[Dict[str, Any
         with path.open("rb") as fh:
             fh.seek(start)
             raw = fh.read()
-            new_offset = fh.tell()
+            # A writer can still be appending its last JSON line. Retry that
+            # line from the same byte next time, even mid-UTF-8 character.
+            raw = raw[:raw.rfind(b"\n") + 1]
+            new_offset = start + len(raw)
     except OSError:
         return [], offset
     events: List[Dict[str, Any]] = []
-    for line in raw.decode("utf-8", errors="ignore").splitlines():
+    for line in raw.decode("utf-8", errors="ignore").split("\n"):
         line = line.strip()
         if not line:
             continue

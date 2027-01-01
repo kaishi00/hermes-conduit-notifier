@@ -184,8 +184,6 @@ async def post_canvas_commit(canvas_id: str, request: Request, response: Respons
                 store.home, sid, canvas_id, res["digest"], auto_enrich=bool(res["canvas"].get("auto_enrich")),
                 enqueue=enqueue if surface in ("iphone", "ipad", "mac", "windows", "linux") else None,
             )
-        elif actor == "hermes":
-            ct.notify_live_of_hermes_commit(store.home, sid, res["digest"])
         return res
 
     return await _route(request, profile, lambda: _run(_commit))
@@ -328,30 +326,46 @@ async def get_canvas_svg(canvas_id: str, request: Request, light: Optional[bool]
 @router.get("/canvas/{canvas_id}/stream")
 async def stream_canvas(canvas_id: str, request: Request, profile: Optional[str] = None) -> StreamingResponse:
     """Server-Sent Events stream pushing live canvas commits to iOS & Desktop clients."""
-    initial, home = await _scoped(
-        request,
-        profile,
-        lambda: _run(lambda store, _: (store.get_canvas(canvas_id), store.home)),
-    )
     cs, _ = _modules()
-    _, start_offset = cs.read_events_since(home, 10**12)
+
+    def _start(store, _):
+        # Start listening before reading the snapshot. An overlapping edit
+        # is then covered by the snapshot, the event log, or both.
+        offset = cs.events_offset(store.home)
+        return store.get_canvas(canvas_id), store, offset
+
+    initial, store, start_offset = await _scoped(request, profile, lambda: _run(_start))
 
     async def _gen():
         offset = start_offset
+        last = initial
+        delivered_rev = initial["rev"]
         yield f"data: {json.dumps({'type': 'canvas.init', 'canvas': initial}, ensure_ascii=False)}\n\n"
         idle_ticks = 0
         while True:
             if await request.is_disconnected():
                 break
-            events, offset = cs.read_events_since(home, offset)
+            events, offset = await asyncio.to_thread(cs.read_events_since, store.home, offset)
             sent = False
             for ev in events:
                 if ev.get("canvas_id") != canvas_id:
                     continue
+                # Open and commit revisions can overlap init or replay on
+                # log rollover. Named saves can change metadata at the same rev.
+                rev = ev.get("rev", 0)
+                if ev.get("type") == "canvas.commit" and rev <= delivered_rev:
+                    continue
                 try:
-                    latest = cs.CanvasStore(home).get_canvas(canvas_id)
-                except Exception:
+                    latest = await asyncio.to_thread(store.get_canvas, canvas_id)
+                except (cs.CanvasError, OSError):
                     latest = None
+                if latest is not None:
+                    if latest["created_at"] != last["created_at"]:
+                        delivered_rev = 0
+                    elif ev.get("type") == "canvas.open" or (ev.get("type") == "canvas.snapshot" and latest == last):
+                        continue
+                    last = latest
+                delivered_rev = max(delivered_rev, rev)
                 payload = {**ev, **({"canvas": latest} if latest is not None else {})}
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 sent = True
