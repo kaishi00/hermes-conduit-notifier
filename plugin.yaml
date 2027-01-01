@@ -78,6 +78,7 @@ provides_tools:
   - conduit_guest_phone
 provides_middleware:
   - tool_execution
+  - llm_request
 config_schema:
   cleanup_disbanded_rooms:
     type: str

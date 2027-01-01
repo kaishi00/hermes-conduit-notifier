@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, Optional
 
 from hermes_constants import get_hermes_home
 
-from . import browser_look, canvas_store, conduit_here, page_store
+from . import browser_look, canvas_context, canvas_store, conduit_here, page_store, turn_surface
 
 logger = logging.getLogger("hermes.plugins.conduit_push")
 
@@ -93,6 +93,7 @@ def steer_hermes_on_live_commit(
     digest: str,
     *,
     auto_enrich: bool = False,
+    enqueue=None,
 ) -> Optional[str]:
     """Steer an active Hermes turn with a live-model canvas commit, or schedule optional
     background auto-enrich when Hermes is idle and ``auto_enrich`` is enabled."""
@@ -110,28 +111,32 @@ def steer_hermes_on_live_commit(
         logger.debug("conduit_push: canvas steer into Hermes skipped", exc_info=True)
         return None
 
-    if auto_enrich:
-        _schedule_auto_enrich(Path(home), session_id, canvas_id, digest)
+    if auto_enrich and enqueue:
+        _schedule_auto_enrich(Path(home), session_id, canvas_id, digest, enqueue)
         return "auto_enrich_scheduled"
     return None
 
 
-def _schedule_auto_enrich(home: Path, session_id: str, canvas_id: str, digest: str) -> None:
+def _schedule_auto_enrich(home: Path, session_id: str, canvas_id: str, digest: str, enqueue) -> None:
     key = f"{home}|{session_id}|{canvas_id}"
 
     def _fire() -> None:
         with _ENRICH_LOCK:
-            _ENRICH_TIMERS.pop(key, None)
+            if _ENRICH_TIMERS.get(key) is not timer:
+                return
+            _ENRICH_TIMERS.pop(key)
         try:
-            from . import work_broker
-            broker = work_broker.Broker(home)
+            store = canvas_store.CanvasStore(home)
+            doc = canvas_context.selected(store, session_id) or {}
+            if doc.get("id") != canvas_id or not doc.get("auto_enrich"):
+                return
             prompt = (
                 f"{digest}\n"
                 f"Auto-enrich is enabled on canvas '{canvas_id}'. In the background, inspect any newly "
                 "sketched nodes that lack structured `info` details, gather relevant facts from the workspace "
                 "or tools if available, and commit a `patch_info` update with `conduit_canvas`."
             )
-            broker.send(session_id, prompt, how="after")
+            enqueue(prompt)
         except Exception:
             logger.debug("conduit_push: canvas auto-enrich dispatch skipped", exc_info=True)
 
@@ -190,7 +195,7 @@ def _export_canvas(store: canvas_store.CanvasStore, canvas_id: str, export_as: s
         }
 
     # png or live_card
-    raster = store.latest_raster(canvas_id)
+    raster = store.raster_at(canvas_id, view["rev"])
     if raster is None:
         # Headless fallback: write SVG so the agent always gets an artifact path
         svg = store.export_svg(canvas_id)
@@ -213,6 +218,7 @@ def _export_canvas(store: canvas_store.CanvasStore, canvas_id: str, export_as: s
         "rev": view["rev"],
         "format": export_as,
         "path": str(raster),
+        "media": f"MEDIA:{raster}",
     }
     if export_as == "live_card":
         result["live_name"] = f"canvas-{canvas_id}"
@@ -230,11 +236,31 @@ def _export_canvas(store: canvas_store.CanvasStore, canvas_id: str, export_as: s
 
 def handle_tool(args: Dict[str, Any], *, session_id: str = "", actor: str = "hermes",
                 home: Optional[Path | str] = None) -> str:
+    result = _execute(args, session_id=session_id, actor=actor, home=home)
+    if actor == "hermes" and session_id and str(args.get("action")).strip().lower() in (
+            "open", "commit", "viewport", "restore", "undo", "redo", "snapshot"):
+        value = json.loads(result)
+        if value.get("ok") and value.get("canvas_id"):
+            try:
+                canvas_context.select(canvas_store.CanvasStore(home or get_hermes_home()),
+                                      session_id, value["canvas_id"], present=True,
+                                      handoff=str(args.get("action")).strip().lower() == "snapshot")
+            except (OSError, canvas_store.CanvasError):
+                logger.warning("Could not present canvas in chat", exc_info=True)
+    return result
+
+
+def _execute(args: Dict[str, Any], *, session_id: str = "", actor: str = "hermes",
+                home: Optional[Path | str] = None) -> str:
     store = canvas_store.CanvasStore(home or get_hermes_home())
     action = str(args.get("action") or "").strip().lower()
     cid = str(args.get("canvas_id") or "").strip()
 
     try:
+        if action == "assets":
+            return json.dumps({"ok": True, "assets": store.assets()})
+        if action == "import_image":
+            return json.dumps({"ok": True, **store.import_image(str(args.get("filename") or ""))})
         if action == "list":
             return json.dumps({"ok": True, "canvases": store.list_canvases()}, ensure_ascii=False)
 
@@ -253,16 +279,19 @@ def handle_tool(args: Dict[str, Any], *, session_id: str = "", actor: str = "her
                 "canvas_id": view["id"],
                 "rev": view["rev"],
                 "directive": canvas_store.directive(view["id"]),
-                "canvas": view,
+                "canvas": canvas_store.model_view(view),
             }, ensure_ascii=False)
 
         if not cid:
-            cid = store.active_for_session(session_id) or ""
+            cid = (canvas_context.selected(store, session_id) or {}).get("id") or store.active_for_session(session_id) or ""
         if not cid:
             return json.dumps({"ok": False, "error": "No canvas_id given and no active canvas in this chat. Call action='open' first."}, ensure_ascii=False)
 
         if action == "read":
-            return json.dumps({"ok": True, "canvas": store.get_canvas(cid)}, ensure_ascii=False)
+            doc = store.get_canvas(cid)
+            view = canvas_context.viewport(store, session_id, cid, doc)
+            return json.dumps({"ok": True, "canvas": canvas_store.model_view(doc),
+                               **({"viewport": view} if view else {})}, ensure_ascii=False)
 
         if action == "commit":
             res = store.commit(
@@ -277,11 +306,11 @@ def handle_tool(args: Dict[str, Any], *, session_id: str = "", actor: str = "her
                 auto_enrich=args.get("auto_enrich"),
             )
             if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, res["canvas"].get("session_id") or session_id, res["digest"])
+                notify_live_of_hermes_commit(store.home, session_id or res["canvas"].get("session_id"), res["digest"])
             elif actor == "live":
                 steer_hermes_on_live_commit(
                     store.home,
-                    res["canvas"].get("session_id") or session_id,
+                    session_id or res["canvas"].get("session_id"),
                     cid,
                     res["digest"],
                     auto_enrich=bool(res["canvas"].get("auto_enrich")),
@@ -315,19 +344,19 @@ def handle_tool(args: Dict[str, Any], *, session_id: str = "", actor: str = "her
                 actor=actor,
             )
             if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, res["canvas"].get("session_id") or session_id, res["digest"])
+                notify_live_of_hermes_commit(store.home, session_id or res["canvas"].get("session_id"), res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "restored_rev": res["restored_rev"]}, ensure_ascii=False)
 
         if action == "undo":
             res = store.undo(cid, steps=int(args.get("steps") or 1), actor=actor)
             if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, res["canvas"].get("session_id") or session_id, res["digest"])
+                notify_live_of_hermes_commit(store.home, session_id or res["canvas"].get("session_id"), res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "digest": res["digest"]}, ensure_ascii=False)
 
         if action == "redo":
             res = store.redo(cid, actor=actor)
             if actor == "hermes":
-                notify_live_of_hermes_commit(store.home, res["canvas"].get("session_id") or session_id, res["digest"])
+                notify_live_of_hermes_commit(store.home, session_id or res["canvas"].get("session_id"), res["digest"])
             return json.dumps({"ok": True, "canvas_id": cid, "rev": res["rev"], "digest": res["digest"]}, ensure_ascii=False)
 
         if action == "export":
@@ -367,15 +396,22 @@ def register(ctx: Any) -> None:
     if not hasattr(ctx, "register_tool"):
         return
     schema = load_tool_schema()
+    schema["description"] += (
+        " Use this for diagrams in ordinary chat too. Open or commit displays the diagram in the user's "
+        "Conduit Canvas pane. Call list to find saved work, open with canvas_id to resume, read before "
+        "editing, and snapshot to save a named version. Set info.link with patch_info to an HTTPS source "
+        "or #123 for a known message in this chat. Use export for a MEDIA: file when requested."
+    )
+    def handler(args, session_id=None, **_):
+        if not turn_surface.from_conduit(session_id):
+            return json.dumps({"ok": False, "error": "Open this chat in Conduit to use Canvas."})
+        return handle_tool(args if isinstance(args, dict) else {}, session_id=session_id)
+
     tool = {
         "name": TOOL_NAME,
         "toolset": TOOLSET,
         "schema": schema,
-        "handler": lambda args, task_id=None, session_id=None, **_: handle_tool(
-            args if isinstance(args, dict) else {},
-            session_id=str(session_id or ""),
-            actor="hermes",
-        ),
+        "handler": handler,
         "check_fn": available,
     }
     try:

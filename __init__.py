@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterator
 
 from hermes_constants import get_hermes_home
 
-from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, canvas_tool, device_asks, call_tool, carried_display, carried_rows, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compacting_shown, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
+from . import (pulse_asks, explicit_progress, bot_chat_adopt, bot_chat_desktop, browser_look, canvas_context, canvas_tool, device_asks, call_tool, carried_display, carried_rows, call_watches, calls, chat_done_tool, chat_mute, chat_on_screen, clarify_loop, client, compacting_shown, compaction_skip, conduit_first, conduit_here, cron_bot_chat, cron_push_outcomes, cron_recovery_scope, cron_runs, goal_continuations,
                desktop_selected, dictation_vocabulary, event_routes, event_routes_tool, feed_manage_tool, feed_tool, forks, guest_admissions, guest_phone_tool, guest_reminders_tool, guest_rules, health_tool, helper_holds, helper_routes, hidden_silence, hook_gap, inbox_tool, leaked_calls, link_ask_tool, link_asks, live_activity, live_steps,
                location_tool, maps_tool, memory_scan, notifications_clear, notify_tool, page_tool, pc_control_tool, pet_say_tool, phone_tool, present_tool, profile_copies, project_pins, pulse, pulse_tag,
                quiet_turns, reactions, reply_sources, reply_speed, resume_trace, review_notices,
@@ -387,6 +387,7 @@ def register(ctx: Any) -> None:
     # middleware support simply keep the original clarify path.
     if hasattr(ctx, "register_middleware"):
         ctx.register_middleware("tool_execution", _tool_execution)
+        ctx.register_middleware("llm_request", canvas_context.for_request)
         clarify_loop.set_profile(_profile)
         global _clarify_loop_active
         _clarify_loop_active = True
@@ -3311,6 +3312,9 @@ def _pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         ("lost_jobs", None if child or forks.inside() else (lambda: work_tool.work_runtime.lost_note(work_tool._home(), session_id))),
         ("outcome", None if child else (lambda: calls.outcome_note(session_id))),
         ("turn_surface", None if child else (lambda: _turn_surface_note(kwargs.get("platform"), kwargs.get("user_message"), session_id, told))),
+        # turn_surface consumes the report for this turn before Canvas checks it.
+        ("canvas", None if child or forks.inside() or not session_id else (
+            lambda: canvas_context.for_turn(get_hermes_home(), session_id, kwargs.get("conversation_history")))),
         ("voice", lambda: _voice_persona_note(kwargs.get("conversation_history"))),
         # Subagents can't use the shared data (each tool refuses them).
         ("conduit_first", None if child else (lambda: standing_notes.unless_told(conduit_first.note(), told))),

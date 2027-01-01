@@ -74,3 +74,109 @@ test("radial mindmap layout positions nodes cleanly without NaN", () => {
     assert.ok(Number.isFinite(box.x) && Number.isFinite(box.y));
   }
 });
+
+test("protocol labels fit between nodes in both horizontal directions", () => {
+  for (const layout of ["LR", "RL"]) {
+    const doc = {
+      layout,
+      nodes: [{ id: "api", label: "API" }, { id: "db", label: "Database" }],
+      edges: [{ from: "api", to: "db", label: "MySQL wire protocol · TCP 3306" }]
+    };
+    const boxes = Object.values(runtime.computeLayout(doc).nodes).sort((a,b) => a.x - b.x);
+    const svg = runtime.renderSvg(doc);
+    const caption = svg.match(/class="cc-edge"[^]*?<rect x="([^"]+)" y="[^"]+" width="([^"]+)"/);
+    assert.ok(caption);
+    assert.ok(Number(caption[1]) > boxes[0].x + boxes[0].w);
+    assert.ok(Number(caption[1]) + Number(caption[2]) < boxes[1].x);
+    assert.ok(svg.includes("MySQL wire protocol") && svg.includes("TCP 3306"));
+  }
+});
+
+test("native icon leads the request path; assets and primitives render without external URLs", () => {
+  const schema = require("../../canvas/canvas-schema.json");
+  const doc = {
+    layout: "LR", nodes: [
+      {id: "web", label: "Browser"}, {id: "actor", shape: "icon", icon: "user", label: "User"},
+      {id: "pic", shape: "image", image_id: "pic"}, {id: "ring", shape: "circle", width: 92},
+      {id: "label", shape: "text", label: "A < B"}, {id: "line", shape: "line", points: [[0,0],[8,8]]},
+      {id: "tag", shape: "annotation", label: "Look"}, {id: "poly", shape: "polygon", points: [[0,0],[0,20],[5,8]]}
+    ], edges: [{from: "actor", to: "web"}], _assets: {pic:"data:image/png;base64,AAAA"}
+  };
+  const layout = runtime.computeLayout(doc);
+  assert.ok(layout.nodes.actor.x + layout.nodes.actor.w < layout.nodes.web.x);
+  assert.equal(layout.nodes.ring.h, 92);
+  const svg = runtime.renderSvg(doc);
+  for (const part of ["<circle ", "<image href=", "A &lt; B", "<polyline ", "<polygon ", "Look", schema.iconPaths.user]) {
+    assert.ok(svg.includes(part), part);
+  }
+  for (const [icon, path] of Object.entries(schema.iconPaths)) {
+    assert.ok(runtime.renderSvg({nodes: [{id: "n", shape: "icon", icon}]}).includes(path));
+  }
+  doc._assets.pic = "https://example.org";
+  assert.ok(!runtime.renderSvg(doc).includes("example.org"));
+});
+
+test("pinned ink and replacements leave automatic layout in place", () => {
+  for (const layout of ["LR","TB","FREE","RADIAL"]) {
+    const doc = {layout, nodes: [{id:"a"}, {id:"b"}], edges:[{from:"a",to:"b"}]};
+    const before = runtime.computeLayout(doc);
+    doc.nodes.push({id:"ink", shape:"path", pin:{x:-63, y:-100}, points:[[0,0],[104,32]]});
+    const after = runtime.computeLayout(doc);
+    assert.deepEqual(after.nodes.a, before.nodes.a);
+    assert.deepEqual(after.nodes.b, before.nodes.b);
+    assert.equal(after.nodes.ink.x, -63);
+  }
+});
+
+test("custom fill keeps labels legible and paints an explicit border", () => {
+  const node = { id:"n", label:"Read me", style: { fill:"#f8fafc", stroke:"#225599" } };
+  const svg = runtime.renderSvg({ nodes:[node] });
+  assert.match(svg, /fill="#f8fafc"/);
+  assert.match(svg, /stroke="#225599"/);
+  assert.notEqual(runtime.nodeColors(node).text, runtime.nodeColors({ style:{fill:"#101012"} }).text);
+});
+
+test("new actors follow authored order instead of random generated IDs", () => {
+  const nodes = ["user", "shape-z", "shape-a", "web"].map(id => ({ id, label:id }));
+  const edges = nodes.slice(0, 3).map(n => ({ from:n.id, to:"web" }));
+  const boxes = runtime.computeLayout({ nodes, edges, layout:"LR" }).nodes;
+  assert.ok(boxes.user.y < boxes["shape-z"].y && boxes["shape-z"].y < boxes["shape-a"].y);
+});
+
+test("an enriched API note wraps inside the node and leaves the connector free", () => {
+  const note = "Node.js backend API: accepts HTTPS (TLS) on TCP 443 from Browser (Chrome) and queries MySQL (Database) over TCP 3306.";
+  const n = { id:"api", label:"API", shape:"rect", info:{ note } };
+  const svg = runtime.renderSvg({ nodes:[n] });
+  const lines = Array.from(svg.matchAll(/font-size="10.5">([^<]+)</g), match => match[1]);
+  assert.ok(lines.length > 1);
+  assert.equal(lines.join(" "), note);
+  assert.ok(runtime.measureNode(n).h >= 40 + lines.length * 15);
+});
+
+test("an enriched compact box can grow without overwriting stored dimensions", () => {
+  const note = "Redis cache reached from API (Node.js) over the Redis protocol on TCP 6379.";
+  const node = { id: "redis", shape: "rect", label: "Redis Cache", width: 120, height: 60 };
+  assert.equal(runtime.measureNode(node).w, 120);
+  node.info = { note };
+  const svg = runtime.renderSvg({ nodes: [node] });
+  assert.equal(Array.from(svg.matchAll(/font-size="10.5">([^<]+)</g), m => m[1]).join(" "), note);
+  assert.ok(runtime.measureNode(node).h > 60);
+  assert.equal(node.width, 120);
+  assert.equal(node.height, 60);
+});
+
+test("family portraits, dates and role badges coexist, with parents grouped by child", () => {
+  const ids = ["p-a","p-b","p-c","p-d","p-e","p-f"];
+  const doc = {layout:"TB",nodes:ids.map(id => ({id,label:id,shape:"card"})),
+    edges:[["p-a","p-b","co-parent"],["p-c","p-a"],["p-d","p-a"],["p-e","p-b"],["p-f","p-b"]]
+      .map(([from,to,label="parent"]) => ({from,to,label}))};
+  Object.assign(doc.nodes[0], {shape:"image",image_id:"pic",info:{badges:[{text:"Mayor"}],note:"12 Jan 1942"}});
+  doc._assets = {pic:"data:image/png;base64,AAAA"};
+  const layout = runtime.computeLayout(doc);
+  assert.ok(layout.family);
+  assert.ok(layout.nodes["p-f"].x < layout.nodes["p-c"].x);
+  const svg = runtime.renderSvg(doc);
+  for (const word of ["clip-path","Mayor","12 Jan 1942","data:image/png;base64,AAAA"]) assert.ok(svg.includes(word));
+  doc._assets.pic = "https://example.org";
+  assert.ok(!runtime.renderSvg(doc).includes("example.org"));
+});

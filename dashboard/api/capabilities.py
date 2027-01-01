@@ -413,6 +413,9 @@ ROUTE_CAPABILITIES = (
     # /canvas: Conduit Canvas live shared vector diagram store, SSE stream,
     # snapshots, undo/redo, PNG rasterization and dual-model steering.
     "canvas-v1",
+    "canvas-handoff-v1",
+    "canvas-drawing-v1",
+    "canvas-ink-scene-v1",
     # GET /artifacts/file: whether a file is in the profile's Artifacts, for a
     # page's window.hermes.openFile (hermes-conduit: Pages).
     "artifact-file",

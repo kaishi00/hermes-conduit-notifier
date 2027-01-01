@@ -18,13 +18,17 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import html as _html
+import io
 import json
 import os
 import re
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -32,7 +36,11 @@ CANVAS_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 SAFE_ELEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 VALID_LAYOUTS = frozenset({"LR", "TB", "RL", "BT", "RADIAL", "MINDMAP", "FREE"})
 VALID_THEMES = frozenset({"technical", "sketch"})
-VALID_SHAPES = frozenset({"card", "rect", "pill", "diamond", "cylinder", "cloud", "hexagon", "note"})
+_SCHEMA = json.loads((Path(__file__).parent / "canvas" / "canvas-schema.json").read_text(encoding="utf-8"))
+VALID_SHAPES = frozenset(_SCHEMA["shapes"])
+ICON_PATHS = _SCHEMA["iconPaths"]
+ASSET_ID = re.compile(r"img_[0-9a-f]{32}")
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
 VALID_TONES = frozenset({"neutral", "accent", "good", "warning", "bad", "purple", "amber", "cyan", "emerald"})
 VALID_EDGE_STYLES = frozenset({"solid", "dashed", "dotted", "animated"})
 VALID_ACTORS = frozenset({"live", "hermes", "user"})
@@ -129,14 +137,18 @@ def _emit(event: Dict[str, Any]) -> None:
             pass
 
 
-def _lock_for(path: Path) -> threading.Lock:
+@contextmanager
+def _lock_for(path: Path):
+    # Dashboard (voice) and gateway (agent) are often different processes.
+    from .client import state_file_lock
     key = str(path.resolve())
     with _LOCKS_GUARD:
         lock = _PATH_LOCKS.get(key)
         if lock is None:
             lock = threading.Lock()
             _PATH_LOCKS[key] = lock
-        return lock
+    with lock, state_file_lock(path):
+        yield
 
 
 class CanvasError(Exception):
@@ -189,10 +201,41 @@ def _sanitize_style(raw: Any) -> Dict[str, Any]:
     return out
 
 
+def _svg_colors(node, fill, stroke, fg):
+    style = node.get("style") or {}
+    def color(key, default):
+        value = style.get(key)
+        return value if isinstance(value, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", value) else default
+    custom = color("fill", None)
+    if custom:
+        channels = [int(custom[i:i+2], 16) / 255 for i in (1, 3, 5)]
+        lum = sum(w * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
+                  for c, w in zip(channels, (.2126, .7152, .0722)))
+        fg = "#000000" if lum > .179 else "#FFFFFF"
+    return custom or fill, color("stroke", stroke), color("color", fg)
+
+
+def _canvas_link(value: Any) -> str:
+    if isinstance(value, str) and len(value) <= 2048:
+        if value == "" or (re.fullmatch(r"#[1-9][0-9]{0,15}", value) and int(value[1:]) <= 9007199254740991):
+            return value
+        if not re.search(r"[\s\\\x00-\x1f\x7f]", value):
+            try:
+                url = urlsplit(value)
+                if (url.scheme == "https" and url.hostname and url.username is None
+                        and url.password is None and url.port != 0):
+                    return value
+            except ValueError:
+                pass
+    raise CanvasError("invalid_link", "Use an HTTPS page or # followed by a message number")
+
+
 def _sanitize_info(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
     out: Dict[str, Any] = {}
+    if "link" in raw:
+        out["link"] = _canvas_link(raw["link"])
     if isinstance(raw.get("badges"), list):
         badges = []
         for item in raw["badges"][:MAX_BADGES]:
@@ -261,6 +304,18 @@ def _atomic_write_json(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
+def model_view(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep editable stroke IDs and dimensions in chat. Samples stay in native storage."""
+    nodes = []
+    for node in doc["nodes"]:
+        if node.get("shape") == "path" and node.get("created_by") == "user" and node.get("points"):
+            node = dict(node)
+            points = node.pop("points")
+            node.update(width=max(p[0] for p in points), height=max(p[1] for p in points), samples=len(points))
+        nodes.append(node)
+    return {**doc, "nodes": nodes}
+
+
 def _op_touches(op: Dict[str, Any]) -> Set[Tuple[str, str, str]]:
     """Return set of (kind, elem_id, domain) tuples touched by one operation."""
     kind = op.get("op")
@@ -277,13 +332,17 @@ def _op_touches(op: Dict[str, Any]) -> Set[Tuple[str, str, str]]:
     if kind == "patch_info":
         return {("node", str(op.get("id") or ""), "info")}
     if kind == "style":
-        return {("node", str(op.get("id") or ""), "style"), ("edge", str(op.get("id") or ""), "style")}
+        tid = str(op.get("id") or "")
+        domains = {("node", tid, "style"), ("edge", tid, "style"), ("group", tid, "all")}
+        if "shape" in op:
+            domains.add(("node", tid, "topology"))
+        return domains
     if kind == "pin":
         return {("node", str(op.get("id") or ""), "pin")}
     if kind == "upsert_group":
         return {("group", str(op.get("id") or ""), "all")}
     if kind == "connect":
-        eid = str(op.get("id") or f"{op.get('from', '')}->{op.get('to', '')}")
+        eid = str(op.get("id") or f"{op.get('from', '')}--{op.get('to', '')}")
         return {("edge", eid, "all")}
     if kind == "remove":
         tid = str(op.get("id") or "")
@@ -344,6 +403,74 @@ class CanvasStore:
             raise CanvasError("invalid_id", "canvas_id is not a valid canvas id")
         return self.root / canvas_id
 
+    def _asset_path(self, image_id: str) -> Path:
+        if not isinstance(image_id, str) or not ASSET_ID.fullmatch(image_id):
+            raise CanvasError("invalid_image", "Use a Canvas image_id from assets")
+        folder = self.root / "_assets"
+        path = folder / (image_id + ".png")
+        if folder.is_symlink() or path.is_symlink():
+            raise CanvasError("invalid_image", "Invalid Canvas asset")
+        return path
+
+    def add_image(self, data: bytes, name: str) -> Dict[str, Any]:
+        # Decode only raster formats, bound decompression, and strip metadata.
+        if len(data) > MAX_IMAGE_BYTES:
+            raise CanvasError("too_large", "Choose an image under 4 MiB")
+        try:
+            from PIL import Image, ImageOps
+        except ImportError as exc:
+            raise CanvasError("invalid_image", "Canvas image import requires Pillow on the host") from exc
+        try:
+            with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as src:
+                if src.width * src.height > 16_000_000 or max(src.size) > 8192:
+                    raise CanvasError("too_large", "Choose an image under 16 megapixels")
+                image = ImageOps.exif_transpose(src).convert("RGBA")
+                image.thumbnail((1600, 1600))
+                image.info.clear()
+                buf = io.BytesIO()
+                image.save(buf, format="PNG")
+                png = buf.getvalue()
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise CanvasError("invalid_image", "Expected a valid PNG, JPEG or WebP image") from exc
+        if len(png) > MAX_IMAGE_BYTES:
+            raise CanvasError("too_large", "Reduce image dimensions and try again")
+        image_id = "img_" + hashlib.sha256(png).hexdigest()[:32]
+        path = self._asset_path(image_id)
+        meta = {"image_id": image_id, "name": _clean_text(name, 96), "width": image.width, "height": image.height}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _lock_for(path.parent):
+            if not path.exists() and sum(1 for _ in path.parent.glob("img_*.png")) >= 256:
+                raise CanvasError("too_many", "Canvas image library is full")
+            tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+            tmp.write_bytes(png)
+            os.replace(tmp, path)
+            _atomic_write_json(path.with_suffix(".json"), meta)
+        return meta
+
+    def import_image(self, filename: str) -> Dict[str, Any]:
+        folder = self.home / "images"
+        if (not filename or Path(filename).name != filename or folder.is_symlink()
+                or Path(filename).suffix.lower() not in (".jpg", ".jpeg", ".webp", ".png")):
+            raise CanvasError("invalid_image", "Expected an image basename in this profile's images folder")
+        source = folder / filename
+        if source.is_symlink() or not source.is_file():
+            raise CanvasError("not_found", "Image not found")
+        with source.open("rb") as stream:
+            return self.add_image(stream.read(MAX_IMAGE_BYTES + 1), filename)
+
+    def assets(self) -> List[Dict[str, Any]]:
+        folder = self.root / "_assets"
+        if folder.is_symlink():
+            return []
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("img_*.json"))
+                if ASSET_ID.fullmatch(p.stem) and not p.is_symlink() and self._asset_path(p.stem).is_file()]
+
+    def image_url(self, image_id: str) -> str:
+        path = self._asset_path(image_id)
+        if not path.is_file():
+            raise CanvasError("not_found", "Unknown Canvas image_id")
+        return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
     def _load(self, canvas_id: str) -> Dict[str, Any]:
         folder = self._dir(canvas_id)
         doc_path = folder / "canvas.json"
@@ -373,7 +500,7 @@ class CanvasStore:
                 [{"name": k, "rev": v} for k, v in (record.get("snapshots") or {}).items()],
                 key=lambda x: x["rev"],
             ),
-            "can_undo": record["rev"] > 1,
+            "can_undo": bool(self._undo_revisions(record)),
             "can_redo": bool(record.get("redo_stack")),
             "created_at": record["created_at"],
             "updated_at": record["updated_at"],
@@ -449,6 +576,7 @@ class CanvasStore:
         clean_title = _clean_text(title, MAX_LABEL) or "Untitled Canvas"
         record = {
             "id": cid,
+            "raster_key": uuid.uuid4().hex,
             "title": clean_title,
             "rev": 1,
             "layout": layout,
@@ -476,6 +604,8 @@ class CanvasStore:
             "state": self._snapshot_state(record),
         })
         with _lock_for(self._dir(cid)):
+            if (self._dir(cid) / "canvas.json").is_file():
+                return self._public_view(self._load(cid))
             self._save(cid, record)
         view = self._public_view(record)
         _emit({"type": "canvas.open", "home": str(self.home), "canvas_id": cid, "rev": 1,
@@ -491,8 +621,17 @@ class CanvasStore:
         with _lock_for(folder):
             if not (folder / "canvas.json").is_file():
                 raise CanvasError("not_found", f"Canvas '{canvas_id}' was not found")
+            views = folder / "views"
+            if views.is_dir() and not views.is_symlink():
+                for item in views.iterdir():
+                    item.unlink(missing_ok=True)
+                views.rmdir()
+            # Keep exported files in images for old MEDIA references. A new
+            # canvas created with this ID gets a different raster namespace.
             for child in folder.iterdir():
-                child.unlink(missing_ok=True)
+                if child.name != "canvas.json":
+                    child.unlink(missing_ok=True)
+            (folder / "canvas.json").unlink()
             folder.rmdir()
 
     def _snapshot_state(self, record: Dict[str, Any]) -> Dict[str, Any]:
@@ -504,6 +643,47 @@ class CanvasStore:
             "edges": copy.deepcopy(record["edges"]),
             "groups": copy.deepcopy(record["groups"]),
         }
+
+    def _geometry(self, node: Dict[str, Any], op: Dict[str, Any]) -> None:
+        if "icon" in op and "image_id" in op:
+            raise CanvasError("invalid_shape", "Choose icon or image_id")
+        shape = "icon" if "icon" in op else "image" if "image_id" in op else op.get("shape", node["shape"])
+        if not isinstance(shape, str) or shape not in VALID_SHAPES:
+            raise CanvasError("invalid_shape", "Unknown Canvas shape")
+        node["shape"] = shape
+        for field in ("width", "height"):
+            if field in op:
+                v = op[field]
+                if type(v) not in (int, float) or not 1 <= v <= 2048:
+                    raise CanvasError("invalid_shape", f"{field} must be between 1 and 2048")
+                node[field] = round(v, 1)
+        if shape == "icon":
+            icon = op.get("icon", node.get("icon"))
+            if not isinstance(icon, str) or icon not in ICON_PATHS:
+                raise CanvasError("invalid_shape", "Use a supported vector icon name")
+            node["icon"] = icon
+        else:
+            node.pop("icon", None)
+        if shape == "image":
+            image_id = op.get("image_id", node.get("image_id"))
+            if not self._asset_path(image_id).is_file():
+                raise CanvasError("not_found", "Unknown image_id. Call assets first.")
+            node["image_id"] = image_id
+        else:
+            node.pop("image_id", None)
+        if shape in ("line", "polygon", "path"):
+            points = op.get("points", node.get("points"))
+            if points is None and shape == "line":
+                points = [[0, 0], [node.get("width", 120), 0]]
+            minimum = 3 if shape == "polygon" else 2
+            if not isinstance(points, list) or not minimum <= len(points) <= 512 or any(
+                not isinstance(pair, list) or len(pair) != 2 or any(
+                    type(n) not in (int, float) or not 0 <= n <= 2048 for n in pair) for pair in points
+            ):
+                raise CanvasError("invalid_shape", f"Expected {minimum}–512 local [x,y] points between 0 and 2048")
+            node["points"] = [[round(x, 1), round(y, 1)] for x, y in points]
+        else:
+            node.pop("points", None)
 
     def _apply_ops(self, record: Dict[str, Any], ops: List[Dict[str, Any]], actor: str) -> Set[Tuple[str, str, str]]:
         nodes_by_id = {n["id"]: n for n in record["nodes"]}
@@ -523,6 +703,7 @@ class CanvasStore:
                     if len(groups_by_id) >= MAX_GROUPS:
                         raise CanvasError("too_many", f"At most {MAX_GROUPS} groups per canvas")
                     existing = {"id": gid, "label": _clean_text(raw_op.get("label") or gid, MAX_LABEL), "tone": "neutral", "style": {}}
+                    existing["created_by"] = actor
                     record["groups"].append(existing)
                     groups_by_id[gid] = existing
                 if "label" in raw_op:
@@ -547,14 +728,16 @@ class CanvasStore:
                         "style": {},
                         "info": {},
                     }
+                    existing["created_by"] = actor
                     record["nodes"].append(existing)
                     nodes_by_id[nid] = existing
                 if "label" in raw_op:
-                    existing["label"] = _clean_text(raw_op["label"], MAX_LABEL) or nid
+                    existing["label"] = _clean_text(raw_op["label"], MAX_LABEL)
                 if "subtitle" in raw_op:
                     existing["subtitle"] = _clean_text(raw_op["subtitle"], MAX_LABEL)
-                if raw_op.get("shape") in VALID_SHAPES:
-                    existing["shape"] = raw_op["shape"]
+                self._geometry(existing, raw_op)
+                if existing["shape"] in ("line", "polygon", "path", "image") and "label" not in raw_op and existing["label"] == nid:
+                    existing["label"] = ""
                 if raw_op.get("tone") in VALID_TONES:
                     existing["tone"] = raw_op["tone"]
                 if "group" in raw_op:
@@ -568,7 +751,7 @@ class CanvasStore:
                 if pin is not None:
                     existing["pin"] = pin
                 recent[nid] = actor
-                touched |= _op_touches(raw_op)
+                touched |= _op_touches({**raw_op, "id": nid})
 
             elif kind == "patch_info":
                 nid = _validate_elem_id(raw_op.get("id"), "node id")
@@ -590,9 +773,15 @@ class CanvasStore:
                 if tid in nodes_by_id:
                     if "tone" in st:
                         nodes_by_id[tid]["tone"] = st["tone"]
-                    nodes_by_id[tid]["style"] = {**(nodes_by_id[tid].get("style") or {}), **st}
-                    if raw_op.get("shape") in VALID_SHAPES:
-                        nodes_by_id[tid]["shape"] = raw_op["shape"]
+                    style = {**(nodes_by_id[tid].get("style") or {}), **st}
+                    if isinstance(raw_op.get("style"), dict):
+                        for key in ("fill", "stroke", "color"):
+                            if key in raw_op["style"] and raw_op["style"][key] is None:
+                                style.pop(key, None)
+                    nodes_by_id[tid]["style"] = style
+                    if "shape" in raw_op:
+                        self._geometry(nodes_by_id[tid], raw_op)
+                        touched.add(("node", tid, "topology"))
                     recent[tid] = actor
                     touched.add(("node", tid, "style"))
                 elif tid in edges_by_id:
@@ -600,7 +789,10 @@ class CanvasStore:
                         edges_by_id[tid]["tone"] = st["tone"]
                     if "edgeStyle" in st:
                         edges_by_id[tid]["edgeStyle"] = st["edgeStyle"]
-                    edges_by_id[tid]["style"] = {**(edges_by_id[tid].get("style") or {}), **st}
+                    style = {**(edges_by_id[tid].get("style") or {}), **st}
+                    if isinstance(raw_op.get("style"), dict) and raw_op["style"].get("stroke", "") is None:
+                        style.pop("stroke", None)
+                    edges_by_id[tid]["style"] = style
                     touched.add(("edge", tid, "style"))
                 elif tid in groups_by_id:
                     if "tone" in st:
@@ -632,6 +824,7 @@ class CanvasStore:
                     if len(edges_by_id) >= MAX_EDGES:
                         raise CanvasError("too_many", f"At most {MAX_EDGES} edges per canvas")
                     existing = {"id": eid, "from": src, "to": dst, "label": "", "tone": "neutral", "edgeStyle": "solid", "style": {}}
+                    existing["created_by"] = actor
                     record["edges"].append(existing)
                     edges_by_id[eid] = existing
                 existing["from"] = src
@@ -651,6 +844,20 @@ class CanvasStore:
 
             elif kind == "remove":
                 tid = _validate_elem_id(raw_op.get("id"), "remove id")
+                matches = sum(tid in table for table in (nodes_by_id, edges_by_id, groups_by_id))
+                if not matches:
+                    raise CanvasError("not_found", f"Cannot remove missing element '{tid}'")
+                if matches > 1:
+                    raise CanvasError("invalid_id", f"Ambiguous element id '{tid}'")
+                if tid in groups_by_id:
+                    for member in nodes_by_id.values():
+                        if member.get("group") == tid:
+                            member.pop("group")
+                            touched.add(("node", member["id"], "topology"))
+                for edge in record["edges"]:
+                    if tid in (edge["from"], edge["to"]):
+                        edges_by_id.pop(edge["id"], None)
+                        touched.add(("edge", edge["id"], "all"))
                 record["nodes"] = [n for n in record["nodes"] if n["id"] != tid]
                 record["edges"] = [e for e in record["edges"] if e["id"] != tid and e["from"] != tid and e["to"] != tid]
                 record["groups"] = [g for g in record["groups"] if g["id"] != tid]
@@ -662,6 +869,22 @@ class CanvasStore:
             else:
                 raise CanvasError("invalid_op", f"Unknown op '{kind}'")
 
+        tables = {"node": nodes_by_id, "edge": edges_by_id, "group": groups_by_id}
+        if len(set(nodes_by_id) | set(edges_by_id) | set(groups_by_id)) != sum(map(len, tables.values())):
+            raise CanvasError("invalid_id", "Use distinct IDs for nodes, edges and groups")
+        for edge in edges_by_id.values():
+            if edge["from"] not in nodes_by_id or edge["to"] not in nodes_by_id:
+                raise CanvasError("not_found", "Both ends of each connection must exist")
+        for node in nodes_by_id.values():
+            if node.get("group") and node["group"] not in groups_by_id:
+                raise CanvasError("not_found", "Unknown node group")
+        if sum(self._asset_path(n["image_id"]).stat().st_size for n in nodes_by_id.values()
+               if n.get("image_id")) > 12 * 1024 * 1024:
+            raise CanvasError("too_large", "Reduce the combined image size to 12 MiB")
+        for kind, eid, _ in touched:
+            item = tables[kind].get(eid)
+            if item is not None:
+                item.update(updated_by=actor, updated_rev=record["rev"] + 1)
         record["recent_actors"] = recent
         return touched
 
@@ -693,11 +916,24 @@ class CanvasStore:
             cur_rev = int(record["rev"])
             rebased_from: Optional[int] = None
 
+            if base_rev is not None and (type(base_rev) is not int or not 1 <= base_rev <= cur_rev):
+                raise CanvasError("conflict", f"Invalid base revision. Read current revision {cur_rev}")
             if base_rev is not None and base_rev < cur_rev:
+                changes = [h for h in record["history"] if h["rev"] > base_rev]
+                if len(changes) != cur_rev - base_rev or any(h.get("reset") for h in changes):
+                    raise CanvasError("conflict", "History changed. Read the current canvas before editing")
                 incoming_touches: Set[Tuple[str, str, str]] = set()
                 for op in ops:
                     if isinstance(op, dict):
-                        incoming_touches |= _op_touches(op)
+                        normalized = {k: v.strip() if isinstance(v, str) else v for k, v in op.items()}
+                        incoming_touches |= _op_touches(normalized)
+                        # A cascade must never discard a concurrent connection or new group member.
+                        if op.get("op") == "remove":
+                            tid = normalized.get("id")
+                            incoming_touches.update(("edge", e["id"], "all") for e in record["edges"]
+                                                    if tid in (e["from"], e["to"]))
+                            incoming_touches.update(("node", n["id"], "topology") for n in record["nodes"]
+                                                    if n.get("group") == tid)
                 for hist in record.get("history") or []:
                     if int(hist.get("rev", 0)) > base_rev:
                         prior_touches = {tuple(t) for t in (hist.get("touched") or [])}
@@ -727,6 +963,7 @@ class CanvasStore:
 
             new_rev = cur_rev + 1
             now = float(self.clock())
+            record["undo_revs"] = self._undo_revisions(record) + [cur_rev]
             record["rev"] = new_rev
             record["updated_at"] = now
             record["redo_stack"] = []
@@ -739,8 +976,7 @@ class CanvasStore:
                 "touched": [list(t) for t in sorted(touched)],
                 "state": self._snapshot_state(record),
             })
-            if len(record["history"]) > MAX_REVS:
-                record["history"] = record["history"][-MAX_REVS:]
+            self._trim_history(record)
             self._save(canvas_id, record)
             view = self._public_view(record)
 
@@ -761,7 +997,19 @@ class CanvasStore:
     def set_viewport(self, canvas_id: str, camera: Dict[str, Any], *, actor: str = "live") -> Dict[str, Any]:
         return self.commit(canvas_id, [], actor=actor, camera=camera, summary=f"viewport {camera.get('mode', 'fit')}")
 
-    def save_snapshot(self, canvas_id: str, name: str, *, actor: str = "live") -> Dict[str, Any]:
+    @staticmethod
+    def _trim_history(record):
+        # Named saves outlive the rolling undo window, without reintroducing
+        # old revisions into the contiguous history used by undo and rebase.
+        pinned = set(record.get("snapshots", {}).values())
+        archive = record.get("saved_states", {})
+        for item in record["history"][:-MAX_REVS]:
+            if item["rev"] in pinned:
+                archive[str(item["rev"])] = item["state"]
+        record["history"] = record["history"][-MAX_REVS:]
+        record["saved_states"] = {k: v for k, v in archive.items() if int(k) in pinned}
+
+    def save_snapshot(self, canvas_id: str, name: str, *, actor: str = "live", title: Optional[str] = None) -> Dict[str, Any]:
         clean = _clean_text(name, 64)
         if not clean:
             raise CanvasError("invalid_snapshot", "snapshot_name must not be empty")
@@ -771,7 +1019,10 @@ class CanvasStore:
             if clean not in snaps and len(snaps) >= MAX_SNAPSHOTS:
                 raise CanvasError("too_many", f"At most {MAX_SNAPSHOTS} snapshots per canvas")
             snaps[clean] = int(record["rev"])
+            if _clean_text(title, MAX_LABEL):
+                record["title"] = _clean_text(title, MAX_LABEL)
             record["snapshots"] = snaps
+            self._trim_history(record)
             record["updated_at"] = float(self.clock())
             self._save(canvas_id, record)
             view = self._public_view(record)
@@ -781,6 +1032,8 @@ class CanvasStore:
 
     def _restore_state_locked(self, record: Dict[str, Any], target_state: Dict[str, Any],
                               actor: str, summary: str, *, push_redo: bool = False) -> Tuple[Dict[str, Any], str]:
+        if not push_redo:
+            record["undo_revs"] = self._undo_revisions(record) + [record["rev"]]
         if push_redo:
             redo = list(record.get("redo_stack") or [])
             redo.append(self._snapshot_state(record))
@@ -791,6 +1044,7 @@ class CanvasStore:
         record["nodes"] = copy.deepcopy(target_state["nodes"])
         record["edges"] = copy.deepcopy(target_state["edges"])
         record["groups"] = copy.deepcopy(target_state["groups"])
+        record["recent_actors"] = {n["id"]: n["updated_by"] for n in record["nodes"] if "updated_by" in n}
         record["rev"] = int(record["rev"]) + 1
         record["updated_at"] = float(self.clock())
         digest = f"[CANVAS SYNC rev={record['rev']} by {actor}: {summary}]"
@@ -800,10 +1054,10 @@ class CanvasStore:
             "at": record["updated_at"],
             "summary": digest,
             "touched": [],
+            "reset": True,
             "state": self._snapshot_state(record),
         })
-        if len(record["history"]) > MAX_REVS:
-            record["history"] = record["history"][-MAX_REVS:]
+        self._trim_history(record)
         return record, digest
 
     def restore_snapshot(self, canvas_id: str, snapshot_name: Optional[str] = None,
@@ -819,6 +1073,10 @@ class CanvasStore:
             if target_rev is None:
                 raise CanvasError("invalid_restore", "Provide snapshot_name or rev")
             match = next((h for h in record.get("history") or [] if int(h.get("rev", 0)) == target_rev), None)
+            if match is None and snapshot_name:
+                saved = record.get("saved_states", {}).get(str(target_rev))
+                if saved is not None:
+                    match = {"state": saved}
             if match is None:
                 raise CanvasError("not_found", f"Revision {target_rev} is no longer in history")
             label = f"restored snapshot '{snapshot_name}' (rev {target_rev})" if snapshot_name else f"restored rev {target_rev}"
@@ -831,15 +1089,22 @@ class CanvasStore:
                "session_id": record.get("session_id") or "", "canvas": view})
         return {"canvas": view, "rev": view["rev"], "restored_rev": target_rev, "digest": digest}
 
+    @staticmethod
+    def _undo_revisions(record):
+        revisions = [h["rev"] for h in record["history"]]
+        available = set(revisions)
+        return [r for r in record.get("undo_revs", revisions[:-1]) if r in available]
+
     def undo(self, canvas_id: str, steps: int = 1, *, actor: str = "live") -> Dict[str, Any]:
         n = max(1, min(20, int(steps or 1)))
         with _lock_for(self._dir(canvas_id)):
             record = self._load(canvas_id)
             hist = record.get("history") or []
-            if len(hist) <= 1:
+            stack = self._undo_revisions(record)
+            if not stack:
                 raise CanvasError("nothing_to_undo", "Canvas is already at its initial revision")
-            idx = max(0, len(hist) - 1 - n)
-            target = hist[idx]
+            target = next(entry for entry in hist if entry["rev"] == stack[-min(n, len(stack))])
+            record["undo_revs"] = stack[:-n]
             record, digest = self._restore_state_locked(
                 record, target["state"], actor, f"undo {n} step(s) to rev {target['rev']}", push_redo=True
             )
@@ -866,7 +1131,7 @@ class CanvasStore:
                "session_id": record.get("session_id") or "", "canvas": view})
         return {"canvas": view, "rev": view["rev"], "digest": digest}
 
-    def save_raster(self, canvas_id: str, png_bytes: bytes) -> Path:
+    def save_raster(self, canvas_id: str, png_bytes: bytes, *, expected_rev: Optional[int] = None) -> Path:
         if not png_bytes or len(png_bytes) > MAX_RASTER_BYTES:
             raise CanvasError("too_large", "PNG raster is empty or exceeds 12 MB limit")
         if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -874,19 +1139,30 @@ class CanvasStore:
         with _lock_for(self._dir(canvas_id)):
             rec = self._load(canvas_id)
             rev = int(rec["rev"])
+            if expected_rev is not None and expected_rev != rev:
+                raise CanvasError("conflict", "Canvas changed during export")
         out_dir = self.home / "images"
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / f"canvas-{canvas_id}-rev{rev}.png"
-        tmp = out_path.with_suffix(".png.tmp")
+        out_path = out_dir / f"canvas-{self._raster_key(canvas_id, rec)}-rev{rev}.png"
+        tmp = out_path.with_suffix(f".{uuid.uuid4().hex}.tmp")
         tmp.write_bytes(png_bytes)
         os.replace(tmp, out_path)
         return out_path
+
+    def _raster_key(self, canvas_id, record=None):
+        key = (record or self._load(canvas_id)).get("raster_key")
+        return f"{canvas_id}-{key}" if key and re.fullmatch("[0-9a-f]{32}", key) else canvas_id
+
+    def raster_at(self, canvas_id: str, rev: int) -> Optional[Path]:
+        self._dir(canvas_id)  # validate before constructing a host path
+        path = self.home / "images" / f"canvas-{self._raster_key(canvas_id)}-rev{int(rev)}.png"
+        return path if path.is_file() and not path.is_symlink() else None
 
     def latest_raster(self, canvas_id: str) -> Optional[Path]:
         out_dir = self.home / "images"
         if not out_dir.is_dir():
             return None
-        matches = sorted(out_dir.glob(f"canvas-{canvas_id}-rev*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
+        matches = sorted(out_dir.glob(f"canvas-{self._raster_key(canvas_id)}-rev*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
         return matches[0] if matches else None
 
     def export_svg(self, canvas_id: str, *, light: bool = False) -> str:
@@ -906,7 +1182,13 @@ class CanvasStore:
             pin = n.get("pin")
             info = n.get("info") or {}
             h = 56 + len(info.get("kv") or []) * 18 + (22 if info.get("badges") else 0)
-            w = 210
+            w = n.get("width", 210)
+            h = n.get("height", 140 if n.get("image_id") else 84 if n.get("icon") else h)
+            if n["shape"] == "circle":
+                w = h = n.get("width", n.get("height", 88))
+            if n.get("points"):
+                w = max(1, max(p[0] for p in n["points"]))
+                h = max(1, max(p[1] for p in n["points"]))
             if isinstance(pin, dict) and isinstance(pin.get("x"), (int, float)):
                 x, y = int(pin["x"]), int(pin["y"])
             else:
@@ -914,11 +1196,13 @@ class CanvasStore:
                 y = 60 + (idx // cols) * 160
             pos[n["id"]] = (x, y, w, h)
 
-        max_x = max((p[0] + p[2] for p in pos.values()), default=720) + 60
-        max_y = max((p[1] + p[3] for p in pos.values()), default=420) + 60
+        min_x = min(0, min((p[0] for p in pos.values()), default=60) - 60)
+        min_y = min(0, min((p[1] for p in pos.values()), default=60) - 60)
+        max_x = max((p[0] + p[2] for p in pos.values()), default=720) + 60 - min_x
+        max_y = max((p[1] + p[3] for p in pos.values()), default=420) + 60 - min_y
         out = [
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {max_x} {max_y}" width="{max_x}" height="{max_y}">',
-            f'<rect width="{max_x}" height="{max_y}" fill="{bg}"/>',
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{min_x} {min_y} {max_x} {max_y}" width="{max_x}" height="{max_y}">',
+            f'<rect x="{min_x}" y="{min_y}" width="{max_x}" height="{max_y}" fill="{bg}"/>',
         ]
         for g in groups:
             members = [pos[n["id"]] for n in nodes if n.get("group") == g["id"] and n["id"] in pos]
@@ -938,11 +1222,35 @@ class CanvasStore:
             out.append(f'<line x1="{sx + sw}" y1="{sy + sh // 2}" x2="{tx}" y2="{ty + th // 2}" stroke="{stroke}" stroke-width="1.8"/>')
         for n in nodes:
             x, y, w, h = pos[n["id"]]
-            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{fill}" stroke="{stroke}" stroke-width="1.6"/>')
-            out.append(f'<text x="{x + 12}" y="{y + 26}" fill="{fg}" font-size="13" font-weight="600" font-family="system-ui">{_html.escape(n.get("label") or n["id"])}</text>')
+            shape = n.get("shape")
+            node_fill, border, text = _svg_colors(n, fill, stroke, fg)
+            if shape in ("icon", "image") and any((n.get("style") or {}).get(k) for k in ("fill", "stroke")):
+                out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{node_fill}" stroke="{border}" stroke-width="1.6"/>')
+            if shape in ("image", "text", "circle", "icon", "line", "polygon", "path"):
+                cx, cy = x + w / 2, y + h / 2 + 5
+                space = max(1, h - (24 if n.get("label") else 0))
+                if shape == "icon":
+                    scale = min(space, w) / 24
+                    cy = y + h - 6
+                    out.append(f'<path transform="translate({cx - 12 * scale} {y}) scale({scale})" d="{ICON_PATHS[n["icon"]]}" fill="none" stroke="{text}" stroke-width="1.6" stroke-linejoin="round"/>')
+                elif shape == "image":
+                    cy = y + h - 6
+                    out.append(f'<image x="{x}" y="{y}" width="{w}" height="{space}" href="{self.image_url(n["image_id"])}"/>')
+                elif shape == "circle":
+                    out.append(f'<circle cx="{cx}" cy="{y+h/2}" r="{w/2}" fill="{node_fill}" stroke="{border}"/>')
+                elif n.get("points"):
+                    tag = "polygon" if shape == "polygon" else "polyline"
+                    points = " ".join(f"{x+px},{y+py}" for px, py in n["points"])
+                    interior = node_fill if shape == "polygon" else "none"
+                    out.append(f'<{tag} points="{points}" fill="{interior}" stroke="{border}" stroke-width="2"/>')
+                if n.get("label"):
+                    out.append(f'<text x="{cx}" y="{cy}" text-anchor="middle" fill="{text}" font-family="system-ui" font-size="14">{_html.escape(n["label"])}</text>')
+                continue
+            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{node_fill}" stroke="{border}" stroke-width="1.6"/>')
+            out.append(f'<text x="{x + 12}" y="{y + 26}" fill="{text}" font-size="13" font-weight="600" font-family="system-ui">{_html.escape(n.get("label", n["id"]))}</text>')
             ky = y + 46
             for row in (n.get("info") or {}).get("kv") or []:
-                out.append(f'<text x="{x + 12}" y="{ky}" fill="{fg}" font-size="11" font-family="system-ui">{_html.escape(row.get("k", ""))}: {_html.escape(row.get("v", ""))}</text>')
+                out.append(f'<text x="{x + 12}" y="{ky}" fill="{text}" font-size="11" font-family="system-ui">{_html.escape(row.get("k", ""))}: {_html.escape(row.get("v", ""))}</text>')
                 ky += 18
         out.append("</svg>")
         return "".join(out)
@@ -952,6 +1260,7 @@ class CanvasStore:
         view = self.get_canvas(canvas_id)
         runtime_path = Path(__file__).resolve().parent / "canvas" / "runtime.js"
         runtime_js = runtime_path.read_text(encoding="utf-8") if runtime_path.is_file() else ""
+        view["_assets"] = {n["image_id"]: self.image_url(n["image_id"]) for n in view["nodes"] if n.get("image_id")}
         doc_json = json.dumps(view, ensure_ascii=False).replace("</", "<\\/")
         title = _html.escape(view["title"])
         return (
