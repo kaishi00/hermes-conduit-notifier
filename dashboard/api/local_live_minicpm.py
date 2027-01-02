@@ -156,6 +156,8 @@ class LocalLiveMiniCPM:
         self.last_unit_at = 0.0
         self.pending_work = 0  # in-flight tool calls or queued events needing TDM ticks
         self.speaking = False
+        self._suppress_cancelled_deltas = False
+        self._pending_visual_rollup: Optional[Tuple[int, str, str]] = None
         self.response_id: Optional[str] = None
         self.item_id: Optional[str] = None
         self.spoken_text_parts: List[str] = []
@@ -251,14 +253,22 @@ class LocalLiveMiniCPM:
             "input_id": f"u{self.unit_counter}",
             "audio_base64": base64.b64encode(f32_chunk).decode("ascii"),
         }
+        annotation_cue = ""
         if self.omni_mode:
             video = self.call.video
             frame_b64 = None
+            was_pinned = False
+            frame_source = ""
+            video_epoch = getattr(self.call, "video_epoch", None)
             if (video.active or video.pinned_b64) and await self.call.video_permitted():
-                frame_b64 = video.current_for_tdm()
+                frame_b64, annotation_cue, was_pinned, frame_source = video.current_for_tdm_with_cue()
+                if was_pinned and video_epoch is not None and video_epoch == getattr(self.call, "video_epoch", None):
+                    self._pending_visual_rollup = (video_epoch, frame_source, annotation_cue)
             frame_b64 = frame_b64 or local_live_omni.blank_png_b64()
             unit_input["video_frames"] = [frame_b64]
         await self._send_upstream({"type": "input.append", "input": unit_input})
+        if annotation_cue and self.created and not self.closed:
+            await self._send_upstream({"type": "input.standalone_event", "content": annotation_cue})
 
     async def _pacer_loop(self) -> None:
         """Keeps 1 s TDM ticks flowing while MiniCPM is actively speaking or
@@ -338,7 +348,14 @@ class LocalLiveMiniCPM:
             return True
         if kind == "input_image_buffer.append":
             if await self.call.video_permitted():
-                self.call.video.add_frame(frame.get("image"), "image/jpeg", pinned=True, source="photo")
+                self.call.video.add_frame(
+                    frame.get("image"),
+                    "image/jpeg",
+                    pinned=True,
+                    source="photo",
+                    annotated=frame.get("annotated") is True,
+                    caption=local_live_omni.sanitize_video_caption(frame.get("caption")),
+                )
             return True
         if kind == "response.cancel":
             await self._finish_spoken_response(cancelled=True)
@@ -363,6 +380,7 @@ class LocalLiveMiniCPM:
             elif self.created and (words or self.pending_text_turn):
                 turn_text = (words or self.pending_text_turn)[:local_live.LOCAL_LIVE_MAX_TURN_CHARS]
                 self.pending_text_turn = ""
+                self._suppress_cancelled_deltas = False
                 await self._send_upstream({"type": "input.standalone_event", "content": turn_text})
                 self.pending_work += 2
             return True
@@ -413,6 +431,8 @@ class LocalLiveMiniCPM:
     async def _finish_spoken_response(self, *, full_text: str = "", cancelled: bool = False) -> None:
         if not self.speaking or self.response_id is None:
             return
+        if cancelled:
+            self._suppress_cancelled_deltas = True
         resp_id = self.response_id
         it_id = self.item_id or f"item_mcpm_{uuid.uuid4().hex[:16]}"
         transcript = full_text.strip() or "".join(self.spoken_text_parts).strip()
@@ -431,6 +451,16 @@ class LocalLiveMiniCPM:
             "type": "response.done",
             "response": {"id": resp_id, "status": "cancelled" if cancelled else "completed"},
         })
+        pending = self._pending_visual_rollup
+        self._pending_visual_rollup = None
+        if pending is not None and not cancelled and transcript and hasattr(self.call, "record_visual_rollup"):
+            epoch, src, cue = pending
+            await self.call.record_visual_rollup(
+                epoch,
+                source=src,
+                annotation_cue=cue,
+                answer_excerpt=transcript,
+            )
 
     async def from_server(self, text: str) -> Optional[str]:
         """Consumes ``map.realtime`` upstream frames and emits OpenAI-Realtime
@@ -463,12 +493,17 @@ class LocalLiveMiniCPM:
                 del self.f32_buf[:TDM_UNIT_F32_BYTES]
                 await self._emit_unit(chunk)
             return None
+        if kind == "response.unit.committed":
+            self._suppress_cancelled_deltas = False
+            return None
         if kind in ("response.think.begin", "response.think.delta", "response.think.end",
-                    "response.non_spoken.end", "response.unit.started", "response.unit.committed",
+                    "response.non_spoken.end", "response.unit.started",
                     "response.tool_call.begin", "response.tool_call.delta"):
             # Reasoning and internal slot framing never reach speech or captions.
             return None
         if kind == "response.spoken.delta":
+            if self._suppress_cancelled_deltas:
+                return None
             audio_b64 = event.get("audio")
             delta_text = event.get("text")
             if isinstance(delta_text, str) and delta_text:
@@ -497,6 +532,13 @@ class LocalLiveMiniCPM:
             return None
         if kind == "response.output.delta":
             out_kind = event.get("kind")
+            if out_kind == "listen":
+                self._suppress_cancelled_deltas = False
+                if self.speaking:
+                    await self._finish_spoken_response()
+                return None
+            if self._suppress_cancelled_deltas:
+                return None
             if out_kind == "text":
                 delta_text = event.get("text")
                 if isinstance(delta_text, str) and delta_text:
@@ -524,10 +566,11 @@ class LocalLiveMiniCPM:
                             "item_id": it_id,
                             "delta": base64.b64encode(pcm16).decode("ascii"),
                         })
-            elif out_kind == "listen" and self.speaking:
-                await self._finish_spoken_response()
             return None
         if kind == "response.spoken.end":
+            if self._suppress_cancelled_deltas:
+                self._suppress_cancelled_deltas = False
+                return None
             reason = str(event.get("reason") or "")
             full_text = event.get("full_text") if isinstance(event.get("full_text"), str) else ""
             if self.speaking and reason in ("turn_eos", "listen", "slot_eos", ""):
@@ -558,6 +601,7 @@ class LocalLiveMiniCPM:
             await self._send_client({"type": "error", "error": {"code": code or "server_error", "message": msg[:240]}})
             return None
         if kind == "session.closed":
+            self._suppress_cancelled_deltas = False
             await self._finish_spoken_response()
             if self.close_server is not None:
                 with contextlib.suppress(Exception):
