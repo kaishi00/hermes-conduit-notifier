@@ -1894,6 +1894,8 @@ routes:
   - POST /rooms/links/preview
   - GET /rooms/looks
   - PUT /rooms/looks
+  - GET /rooms/muted
+  - PUT /rooms/muted
   - GET /rooms/own-bots
   - GET /rooms/own-peers
   - PUT /rooms/own-peers
