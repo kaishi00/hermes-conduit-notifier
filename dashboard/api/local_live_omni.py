@@ -9,10 +9,12 @@ import array
 import asyncio
 import base64
 import binascii
+import collections
 import contextlib
 import io
 import json
 import math
+import re
 import struct
 import threading
 import time
@@ -35,8 +37,15 @@ logger = core.logger
 # 262,144; Conduit's 190 KB JPEG cap encodes to ~253.4k base64 chars).
 MAX_VIDEO_B64_CHARS = 256_000
 VIDEO_FRAME_FRESH_S = 15.0
+VIDEO_CAPTION_MAX_CHARS = 240
+VISUAL_ROLLUP_MAX_ENTRIES = 6
+VISUAL_ROLLUP_MAX_ENTRY_CHARS = 240
 ALLOWED_VIDEO_MIMES = ("image/jpeg", "image/png", "image/webp")
 VIDEO_SOURCES = ("camera", "screen", "photo", "screenshot")
+DEFAULT_ANNOTATED_CUE = (
+    "[Annotated frame: the user marked a region on this image — focus on what they highlighted]"
+)
+_DATA_URL_OR_B64_RE = re.compile(r"data:image/[^\s]+|[A-Za-z0-9+/]{80,}={0,2}")
 
 # Rolling raw audio capture for front_model.audio_input (16 kHz mono PCM16).
 OMNI_INPUT_RATE = 16_000
@@ -69,6 +78,33 @@ _default_ref_wav_cache: Optional[str] = None
 
 def _as_bool(value: Any) -> bool:
     return value is True or (isinstance(value, str) and value.strip().lower() in _TRUE_WORDS)
+
+
+def sanitize_video_caption(raw: Any, limit: int = VIDEO_CAPTION_MAX_CHARS) -> str:
+    """Clamps a frame caption/annotation cue to single-line trimmed text."""
+    if not isinstance(raw, str):
+        return ""
+    return " ".join(raw.split())[:limit]
+
+
+def format_annotation_cue(annotated: bool = False, caption: str = "") -> str:
+    """Formats a concise multimodal prompt cue for an annotated or captioned frame."""
+    clean_caption = sanitize_video_caption(caption)
+    if annotated and clean_caption:
+        return f"[Annotated frame: {clean_caption}]"
+    if annotated:
+        return DEFAULT_ANNOTATED_CUE
+    if clean_caption:
+        return f"[Frame note: {clean_caption}]"
+    return ""
+
+
+def _strip_cue_brackets(cue: str) -> str:
+    clean = sanitize_video_caption(cue, limit=VIDEO_CAPTION_MAX_CHARS + 32)
+    for prefix in ("[Annotated frame:", "[Frame note:", "[Shared annotated frame:"):
+        if clean.startswith(prefix) and clean.endswith("]"):
+            return clean[len(prefix):-1].strip()
+    return clean
 
 
 # --- Audio & image primitives -------------------------------------------------
@@ -318,6 +354,45 @@ class LocalLiveVideoState:
         self.pinned_b64: Optional[str] = None
         self.pinned_mime = "image/jpeg"
         self.pinned_source = "photo"
+        self.pinned_annotated = False
+        self.pinned_caption = ""
+        self.rollups: "collections.deque[str]" = collections.deque(maxlen=VISUAL_ROLLUP_MAX_ENTRIES)
+
+    def revoke(self) -> Optional[str]:
+        """Clears pinned frames, annotation metadata, and visual memory rollups."""
+        self.pinned_b64 = None
+        self.pinned_annotated = False
+        self.pinned_caption = ""
+        self.rollups.clear()
+        return self.set_state(False)
+
+    def record_rollup(
+        self,
+        *,
+        source: str = "photo",
+        annotation_cue: str = "",
+        answer_excerpt: str = "",
+    ) -> Optional[str]:
+        """Records a bounded, single-line, redacted visual memory rollup entry."""
+        clean_src = source if source in VIDEO_SOURCES else "photo"
+        clean_cue = _DATA_URL_OR_B64_RE.sub("[image]", _strip_cue_brackets(annotation_cue))
+        clean_cue = local_live_agent._redact_error_snippet(clean_cue.encode("utf-8"), limit=140)
+        clean_answer = _DATA_URL_OR_B64_RE.sub("[image]", sanitize_video_caption(answer_excerpt, limit=180))
+        clean_answer = local_live_agent._redact_error_snippet(clean_answer.encode("utf-8"), limit=140)
+        parts: List[str] = [clean_src]
+        if clean_cue:
+            parts[0] = f"{clean_src} ({clean_cue})"
+        if clean_answer:
+            parts.append(clean_answer)
+        entry = " — ".join(parts)
+        entry = local_live_agent._redact_error_snippet(
+            _DATA_URL_OR_B64_RE.sub("[image]", " ".join(entry.split())).encode("utf-8"),
+            limit=VISUAL_ROLLUP_MAX_ENTRY_CHARS,
+        )
+        if not entry:
+            return None
+        self.rollups.append(entry)
+        return f"[Visual memory rollup: {entry}]"
 
     def set_state(self, active: Any, source: Any = "", label: Any = "") -> Optional[str]:
         was_active = self.active
@@ -346,7 +421,7 @@ class LocalLiveVideoState:
         return None
 
     def add_frame(self, data_b64: Any, mime_type: Any = "image/jpeg", *, pinned: bool = False,
-                  source: str = "") -> bool:
+                  source: str = "", annotated: bool = False, caption: str = "") -> bool:
         if not isinstance(data_b64, str):
             return False
         cleaned = "".join(data_b64.split())
@@ -361,10 +436,13 @@ class LocalLiveVideoState:
         mime = str(mime_type or "image/jpeg").strip().lower()
         if mime not in ALLOWED_VIDEO_MIMES:
             mime = "image/png" if decoded.startswith(b"\x89PNG") else "image/jpeg"
-        if pinned:
+        clean_caption = sanitize_video_caption(caption)
+        if pinned or annotated:
             self.pinned_b64 = cleaned
             self.pinned_mime = mime
             self.pinned_source = source if source in VIDEO_SOURCES else "photo"
+            self.pinned_annotated = bool(annotated)
+            self.pinned_caption = clean_caption
             return True
         self.active = True
         if source in VIDEO_SOURCES:
@@ -376,26 +454,46 @@ class LocalLiveVideoState:
         self.latest_at = self.clock()
         return True
 
+    def take_for_turn_with_cue(self) -> Tuple[Optional[Tuple[str, str, str]], str, bool]:
+        """Returns ``(frame, annotation_cue, was_pinned)`` for an HTTP omni turn,
+        consuming any one-shot still/annotated photo while keeping live video."""
+        if self.pinned_b64:
+            frame = (self.pinned_b64, self.pinned_mime, self.pinned_source)
+            cue = format_annotation_cue(self.pinned_annotated, self.pinned_caption)
+            self.pinned_b64 = None
+            self.pinned_annotated = False
+            self.pinned_caption = ""
+            return frame, cue, True
+        if self.active and self.latest_b64 and (self.clock() - self.latest_at) <= VIDEO_FRAME_FRESH_S:
+            return (self.latest_b64, self.latest_mime, self.source or "camera"), "", False
+        return None, "", False
+
     def take_for_turn(self) -> Optional[Tuple[str, str, str]]:
         """Returns ``(base64, mime_type, source)`` for an HTTP omni turn, consuming
         any one-shot still photo while keeping an active live video stream."""
+        frame, _, _ = self.take_for_turn_with_cue()
+        return frame
+
+    def current_for_tdm_with_cue(self) -> Tuple[Optional[str], str, bool, str]:
+        """Returns ``(base64, annotation_cue, was_pinned, source)`` for a 1 s TDM
+        ``mode=omni`` unit, consuming any waiting pinned/annotated photo."""
         if self.pinned_b64:
-            frame = (self.pinned_b64, self.pinned_mime, self.pinned_source)
+            b64 = self.pinned_b64
+            cue = format_annotation_cue(self.pinned_annotated, self.pinned_caption)
+            source = self.pinned_source
             self.pinned_b64 = None
-            return frame
+            self.pinned_annotated = False
+            self.pinned_caption = ""
+            return b64, cue, True, source
         if self.active and self.latest_b64 and (self.clock() - self.latest_at) <= VIDEO_FRAME_FRESH_S:
-            return (self.latest_b64, self.latest_mime, self.source or "camera")
-        return None
+            return self.latest_b64, "", False, self.source or "camera"
+        return None, "", False, ""
 
     def current_for_tdm(self) -> Optional[str]:
         """Returns the freshest base64 frame for a 1 s TDM ``mode=omni`` unit,
         or None when no fresh live frame or waiting still photo is present."""
-        if self.pinned_b64:
-            b64, self.pinned_b64 = self.pinned_b64, None
-            return b64
-        if self.active and self.latest_b64 and (self.clock() - self.latest_at) <= VIDEO_FRAME_FRESH_S:
-            return self.latest_b64
-        return None
+        b64, _, _, _ = self.current_for_tdm_with_cue()
+        return b64
 
 
 class UtteranceAudioBuffer:
@@ -517,7 +615,8 @@ def direct_omni_available(front_status: Dict[str, Any]) -> bool:
 
 
 def build_multimodal_user_content(text: str, wav_bytes: Optional[bytes],
-                                  video_frame: Optional[Tuple[str, str, str]]) -> Any:
+                                  video_frame: Optional[Tuple[str, str, str]], *,
+                                  annotation_cue: str = "") -> Any:
     """Builds the active user turn's ``content`` for ``/chat/completions``.
 
     Only the active turn ever receives ``input_audio`` or ``image_url``; prior
@@ -533,7 +632,11 @@ def build_multimodal_user_content(text: str, wav_bytes: Optional[bytes],
     if wav_bytes is not None:
         b64_wav = base64.b64encode(wav_bytes).decode("ascii")
         parts.append({"type": "input_audio", "input_audio": {"data": b64_wav, "format": "wav"}})
-    if text:
+    clean_cue = sanitize_video_caption(annotation_cue, limit=VIDEO_CAPTION_MAX_CHARS + 64)
+    if video_frame is not None and clean_cue:
+        combined = f"{clean_cue} {text}".strip() if text else clean_cue
+        parts.append({"type": "text", "text": combined})
+    elif text:
         parts.append({"type": "text", "text": text})
     return parts
 
@@ -686,6 +789,7 @@ class LocalLiveDirectOmniRelay:
         self.last_voice_at = 0.0
         self.pcm24_buf = bytearray()
         self.reply_task: Optional["asyncio.Task[None]"] = None
+        self.ready_task: Optional["asyncio.Task[None]"] = None
         self.reply_gen = 0
         self.open_responses: set[str] = set()
         self.hermes_turn: Any = None
@@ -709,6 +813,9 @@ class LocalLiveDirectOmniRelay:
         if self.reply_task is not None and not self.reply_task.done():
             self.reply_task.cancel()
         self.reply_task = None
+        if self.ready_task is not None and not self.ready_task.done():
+            self.ready_task.cancel()
+        self.ready_task = None
         hermes, self.hermes_turn = self.hermes_turn, None
         if hermes is not None:
             await self.call.cancel_turn(hermes)
@@ -742,20 +849,29 @@ class LocalLiveDirectOmniRelay:
                 })
         return True
 
-    async def _handle_ready(self, marker: str) -> None:
+    async def _handle_ready(self, marker: str, gen: Optional[int] = None) -> None:
+        if gen is None:
+            gen = self.reply_gen
         turn = await self.call.start_turn(marker)
         said: List[str] = []
         if turn is not None:
             deadline = time.monotonic() + 10.0
-            with contextlib.suppress(asyncio.TimeoutError):
+            try:
                 while True:
+                    if self.closed or gen != self.reply_gen:
+                        await self.call.cancel_turn(turn)
+                        return
                     kind, delta = await asyncio.wait_for(turn.frames.get(), max(0.05, deadline - time.monotonic()))
                     if kind == "done":
                         break
                     said.append(delta)
-        if self.closed:
+            except asyncio.TimeoutError:
+                await self.call.cancel_turn(turn)
+            except asyncio.CancelledError:
+                await self.call.cancel_turn(turn)
+                raise
+        if self.closed or gen != self.reply_gen:
             return
-        gen = self.reply_gen
         response_id = f"resp_omni_{uuid.uuid4().hex[:16]}"
         item_id = f"item_omni_{uuid.uuid4().hex[:16]}"
         await self.send_event({"type": "response.created", "response": {"id": response_id, "status": "in_progress"}})
@@ -806,6 +922,10 @@ class LocalLiveDirectOmniRelay:
         status = "completed"
         turn_box: List[Dict[str, Any]] = []
 
+        video_frame: Optional[Tuple[str, str, str]] = None
+        annotation_cue = ""
+        video_pinned = False
+
         async def _consume_transcript() -> str:
             nonlocal transcript_task
             if transcript_task is None:
@@ -814,11 +934,12 @@ class LocalLiveDirectOmniRelay:
             words = ""
             with contextlib.suppress(Exception):
                 words = await task
-            if words:
+            if words and not self.closed and gen == self.reply_gen:
                 agent.replace_user_message_text(
                     turn_box[0] if turn_box else None,
                     words,
                     had_visual=video_frame is not None,
+                    annotation_cue=annotation_cue,
                 )
                 await self.send_event({
                     "type": "conversation.item.input_audio_transcription.completed",
@@ -828,11 +949,10 @@ class LocalLiveDirectOmniRelay:
             return words
 
         try:
-            video_frame = None
             if (omni_cfg.get("vision") and video_epoch == self.call.video_epoch
                     and (self.call.video.active or self.call.video.pinned_b64)
                     and await self.call.video_permitted()):
-                video_frame = self.call.video.take_for_turn()
+                video_frame, annotation_cue, video_pinned = self.call.video.take_for_turn_with_cue()
             async with contextlib.aclosing(
                 agent.reply(
                     self.call,
@@ -840,6 +960,9 @@ class LocalLiveDirectOmniRelay:
                     target,
                     wav_bytes=wav_bytes if omni_cfg.get("audio_input") else None,
                     video_frame=video_frame,
+                    annotation_cue=annotation_cue,
+                    video_pinned=video_pinned,
+                    video_epoch=video_epoch,
                     turn_box=turn_box,
                 )
             ) as stream:
@@ -913,8 +1036,13 @@ class LocalLiveDirectOmniRelay:
             logger.warning("Direct omni reply failed: %s", type(exc).__name__)
             status = "failed"
         finally:
-            await _consume_transcript()
             final_status = "cancelled" if gen != self.reply_gen else status
+            if self.closed or final_status == "cancelled":
+                if transcript_task is not None and not transcript_task.done():
+                    transcript_task.cancel()
+                transcript_task = None
+            else:
+                await _consume_transcript()
             if response_id in self.open_responses and not self.closed:
                 self.open_responses.discard(response_id)
                 if final_status == "completed" and full_parts:
@@ -1026,11 +1154,20 @@ class LocalLiveDirectOmniRelay:
                         self.in_speech = False
                         self.pcm24_buf.clear()
                 elif kind == "response.cancel":
+                    self.in_speech = False
+                    self.pcm24_buf.clear()
                     await self._cancel_reply_async()
                     await self.send_event({"type": "output_audio_buffer.cleared"})
                 elif kind == "input_image_buffer.append":
                     if await self.call.video_permitted():
-                        self.call.video.add_frame(frame.get("image"), "image/jpeg", pinned=True, source="photo")
+                        self.call.video.add_frame(
+                            frame.get("image"),
+                            "image/jpeg",
+                            pinned=True,
+                            source="photo",
+                            annotated=frame.get("annotated") is True,
+                            caption=sanitize_video_caption(frame.get("caption")),
+                        )
                 elif kind == "conversation.item.create":
                     item = frame.get("item") if isinstance(frame.get("item"), dict) else {}
                     words = local_live_read_back._local_live_item_words(item)
@@ -1045,7 +1182,10 @@ class LocalLiveDirectOmniRelay:
                             w for w in (local_live_read_back._local_live_item_words(it) for it in inline) if w
                         )
                     if words.startswith(local_live_agent.LOCAL_LIVE_READY_PREFIX):
-                        asyncio.create_task(self._handle_ready(words[:local_live.LOCAL_LIVE_MAX_TURN_CHARS]))
+                        ready_gen = self.reply_gen
+                        self.ready_task = asyncio.create_task(
+                            self._handle_ready(words[:local_live.LOCAL_LIVE_MAX_TURN_CHARS], ready_gen)
+                        )
                     elif words or pending_text_turn:
                         turn_text = (words or pending_text_turn)[:local_live.LOCAL_LIVE_MAX_TURN_CHARS]
                         pending_text_turn = ""

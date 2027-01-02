@@ -557,8 +557,33 @@ class _LocalLiveCall:
 
     def revoke_video(self) -> Optional[str]:
         self.video_epoch += 1
-        self.video.pinned_b64 = None
-        return self.video.set_state(False)
+        return self.video.revoke()
+
+    async def record_visual_rollup(
+        self,
+        video_epoch: int,
+        *,
+        source: str = "photo",
+        annotation_cue: str = "",
+        answer_excerpt: str = "",
+    ) -> Optional[str]:
+        """Records a bounded visual memory rollup and emits an append-only
+        context note, gated on ``(self, video_epoch)`` and ``video_permitted()``."""
+        if self.closed or video_epoch != self.video_epoch:
+            return None
+        if not await self.video_permitted():
+            return None
+        if self.closed or video_epoch != self.video_epoch:
+            return None
+        note = self.video.record_rollup(
+            source=source,
+            annotation_cue=annotation_cue,
+            answer_excerpt=answer_excerpt,
+        )
+        if note and not self.closed and video_epoch == self.video_epoch:
+            await self._video_note(note)
+            return note
+        return None
 
     async def video_permitted(self) -> bool:
         # Serialized with other checks, not with speech. A stale result cannot
@@ -609,6 +634,11 @@ class _LocalLiveCall:
                 parsed_audio = json.loads(text)
                 if isinstance(parsed_audio, dict) and parsed_audio.get("type") == "input_audio_buffer.append":
                     self.utterance_audio.append_24k_b64(parsed_audio.get("audio"))
+        elif not self.speaks and '"input_audio_buffer.clear"' in text:
+            with contextlib.suppress(ValueError, RecursionError, AttributeError):
+                parsed_clear = json.loads(text)
+                if isinstance(parsed_clear, dict) and parsed_clear.get("type") == "input_audio_buffer.clear":
+                    self.utterance_audio.reset()
         elif not self.speaks and '"input_image_buffer.append"' in text:
             with contextlib.suppress(ValueError, RecursionError, AttributeError):
                 parsed_img = json.loads(text)
@@ -619,7 +649,14 @@ class _LocalLiveCall:
                         return True
                     if self._native_video():
                         return False
-                    self.video.add_frame(parsed_img.get("image"), "image/jpeg", pinned=True, source="photo")
+                    self.video.add_frame(
+                        parsed_img.get("image"),
+                        "image/jpeg",
+                        pinned=True,
+                        source="photo",
+                        annotated=parsed_img.get("annotated") is True,
+                        caption=local_live_omni.sanitize_video_caption(parsed_img.get("caption")),
+                    )
                     return True
         if '"conduit.' not in text:
             return False
@@ -658,11 +695,15 @@ class _LocalLiveCall:
         if kind == "conduit.video.frame":
             if not await self.video_permitted():
                 return True
+            annotated = frame.get("annotated") is True
+            caption = local_live_omni.sanitize_video_caption(frame.get("caption"))
             self.video.add_frame(
                 frame.get("data"),
                 frame.get("mime_type") or "image/jpeg",
-                pinned=frame.get("pinned") is True,
+                pinned=(frame.get("pinned") is True or annotated),
                 source=str(frame.get("source") or ""),
+                annotated=annotated,
+                caption=caption,
             )
             return True
         if kind.startswith(("conduit.agent", "conduit.tool.")):

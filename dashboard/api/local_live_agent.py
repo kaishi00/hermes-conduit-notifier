@@ -338,8 +338,7 @@ class _LocalLiveAgent:
             return max(text_len, 64)
         return len(json.dumps(message))
 
-    def _append(self, message: Dict[str, Any]) -> None:
-        self.history.append(message)
+    def _trim_history(self) -> None:
         total = sum(self._history_entry_chars(m) for m in self.history)
         while len(self.history) > 1 and (len(self.history) > LOCAL_LIVE_AGENT_MAX_HISTORY
                                          or total > LOCAL_LIVE_AGENT_MAX_HISTORY_CHARS):
@@ -348,6 +347,10 @@ class _LocalLiveAgent:
             # user message went: the server would refuse the conversation.
             while len(self.history) > 1 and self.history[0].get("role") != "user":
                 total -= self._history_entry_chars(self.history.pop(0))
+
+    def _append(self, message: Dict[str, Any]) -> None:
+        self.history.append(message)
+        self._trim_history()
 
     def resolve(self, call_id: str, output: str) -> bool:
         waiter = self.waiters.pop(call_id, None)
@@ -404,22 +407,33 @@ class _LocalLiveAgent:
         return (name, " ".join(raw.split()))
 
     @staticmethod
-    def replace_user_message_text(user_entry: Optional[Dict[str, Any]], text: str, *, had_visual: bool = False) -> None:
+    def replace_user_message_text(user_entry: Optional[Dict[str, Any]], text: str, *,
+                                  had_visual: bool = False, annotation_cue: str = "") -> None:
         """Normalizes a turn's user history entry to plain text once the turn
         finishes or off-path transcription completes, preserving multi-turn
         prefix caching and single-slot ``input_audio`` servers."""
         if not isinstance(user_entry, dict) or user_entry.get("role") != "user":
             return
         clean = " ".join((text or "").split())
-        if had_visual and clean and not clean.startswith("[Shared "):
-            clean = f"[Shared live video frame] {clean}"
-        elif had_visual and not clean:
-            clean = "[Shared live video frame]"
+        if had_visual:
+            cue = local_live_omni.sanitize_video_caption(annotation_cue, limit=local_live_omni.VIDEO_CAPTION_MAX_CHARS + 64)
+            if cue:
+                inner = local_live_omni._strip_cue_brackets(cue)
+                prefix = f"[Shared annotated frame: {inner}]" if inner else "[Shared annotated frame]"
+            else:
+                prefix = "[Shared live video frame]"
+            if clean and not clean.startswith("[Shared "):
+                clean = f"{prefix} {clean}"
+            elif not clean:
+                clean = prefix
         user_entry["content"] = clean or "[Spoken audio turn]"
 
     async def reply(self, call: Any, text: str, target: Tuple[str, str, str, Optional[str], Dict[str, str]],
                     *, wav_bytes: Optional[bytes] = None,
                     video_frame: Optional[Tuple[str, str, str]] = None,
+                    annotation_cue: str = "",
+                    video_pinned: bool = False,
+                    video_epoch: Optional[int] = None,
                     turn_box: Optional[List[Dict[str, Any]]] = None) -> Any:
         """The front model's spoken answer to ``text``, as it streams. Raises
         _LocalLiveFrontUnavailable when the model failed before saying or
@@ -428,7 +442,8 @@ class _LocalLiveAgent:
         words on could do again what a tool already did (notifier 1291)."""
         utterance_buf = getattr(call, "utterance_audio", None)
         video_buf = getattr(call, "video", None)
-        video_epoch = getattr(call, "video_epoch", None)
+        if video_epoch is None:
+            video_epoch = getattr(call, "video_epoch", None)
         if wav_bytes is None and video_frame is None and (utterance_buf is not None or video_buf is not None):
             has_buffered_audio = utterance_buf is not None and len(utterance_buf._pcm16_16k) > 0
             has_buffered_video = video_buf is not None and (video_buf.active or video_buf.pinned_b64 is not None)
@@ -447,18 +462,21 @@ class _LocalLiveAgent:
                     utterance_buf.reset()
                 if video_buf is not None and has_buffered_video:
                     if omni_cfg.get("vision"):
-                        video_frame = video_buf.take_for_turn()
+                        video_frame, annotation_cue, video_pinned = video_buf.take_for_turn_with_cue()
                     elif video_epoch is not None:
                         call.revoke_video()
 
         self.generation += 1
         generation = self.generation
-        user_content = local_live_omni.build_multimodal_user_content(text, wav_bytes, video_frame)
+        user_content = local_live_omni.build_multimodal_user_content(
+            text, wav_bytes, video_frame, annotation_cue=annotation_cue
+        )
         user_entry: Dict[str, Any] = {"role": "user", "content": user_content}
         if turn_box is not None:
             turn_box.append(user_entry)
         self._append(user_entry)
         said_anything = False
+        all_spoken: List[str] = []
         ran_a_tool = False
         seen_calls: set = set()
         budget = local_live.LOCAL_LIVE_MAX_REPLY_CHARS
@@ -491,6 +509,7 @@ class _LocalLiveAgent:
                                 value = value[:budget]
                                 budget -= len(value)
                                 spoken.append(value)
+                                all_spoken.append(value)
                                 said_anything = True
                                 yield value
                                 if budget <= 0:
@@ -527,7 +546,20 @@ class _LocalLiveAgent:
                                 for _, slot in sorted(tool_calls.items()) if slot["name"]]
                             if not message["tool_calls"]:
                                 del message["tool_calls"]
-                        self._append(message)
+                        if generation != self.generation:
+                            # A newer turn already started while this cancelled
+                            # turn was unwinding: place the partial assistant
+                            # message immediately after its own user turn so
+                            # role alternation is never corrupted.
+                            idx = next((i for i, item in enumerate(self.history) if item is user_entry), -1)
+                            if idx >= 0:
+                                insert_at = idx + 1
+                                while insert_at < len(self.history) and self.history[insert_at].get("role") != "user":
+                                    insert_at += 1
+                                self.history.insert(insert_at, message)
+                                self._trim_history()
+                        else:
+                            self._append(message)
                 calls = [slot for _, slot in sorted(tool_calls.items()) if slot["name"]]
                 if not calls:
                     if round_number == 0 and not said_anything:
@@ -558,12 +590,30 @@ class _LocalLiveAgent:
                 # re-sending raw audio tokens on round 1+ causes omni models (MiniCPM-o)
                 # to re-trigger the same tool call in a loop instead of answering the result.
                 if isinstance(user_entry.get("content"), list):
-                    self.replace_user_message_text(user_entry, text, had_visual=video_frame is not None)
+                    self.replace_user_message_text(
+                        user_entry, text, had_visual=video_frame is not None, annotation_cue=annotation_cue
+                    )
                 if generation != self.generation:
                     return
         finally:
             if isinstance(user_entry.get("content"), list):
-                self.replace_user_message_text(user_entry, text, had_visual=video_frame is not None)
+                self.replace_user_message_text(
+                    user_entry, text, had_visual=video_frame is not None, annotation_cue=annotation_cue
+                )
+            if (
+                video_frame is not None
+                and (video_pinned or annotation_cue)
+                and video_epoch is not None
+                and said_anything
+                and generation == self.generation
+                and hasattr(call, "record_visual_rollup")
+            ):
+                await call.record_visual_rollup(
+                    video_epoch,
+                    source=video_frame[2],
+                    annotation_cue=annotation_cue,
+                    answer_excerpt="".join(all_spoken),
+                )
 
 
 class _LocalLiveFrontUnavailable(Exception):
