@@ -3983,6 +3983,35 @@ run, and any other review reads the chat with Pulse's turns left out, so the
 items of a brief aren't copied into `USER.md` or `MEMORY.md` again and again.
 A review you ask for yourself still runs, with Pulse's turns left out.
 
+### Optional topics for a regular Pulse report
+
+If you once told your memory provider you liked pottery, and you mention
+a pottery class opening for registration today, Pulse can use that connection
+when weighing an interest card. It can still leave it out.
+
+This is off by default. You'll need an external memory provider that supports
+`pulse_interests`. In Settings, turn on Pulse and its memory and set reports
+to read only this profile. In the active profile's Hermes `config.yaml`,
+add the topics to the existing memory section, keeping your provider and
+other settings. For example, with a compatible provider already configured,
+add this line under `memory`:
+
+```yaml
+  pulse_topics: [pottery, astronomy]
+```
+
+Name 1 to 12 topics, each 2 to 48 characters long. Choose labels you're
+comfortable sharing with both the provider and your Pulse model. Remove
+`pulse_topics` to stop future hints. Check your provider's own sharing
+settings too.
+
+On a match in a recent chat line of yours or a recent interest quote already
+in the report, the plugin passes the active profile path and the configured
+labels to the provider. It sends no chat text. An earlier date for one of
+those labels can go into the report's usual candidate prompt with a reference
+to the recent evidence. This adds no model call or separate notification.
+A missing or slow provider leaves the report as it was.
+
 ## Long group room threads (plugin 0.77.6+)
 
 Hermes plans a gateway-hosted room's next turn from the last 24 messages of
