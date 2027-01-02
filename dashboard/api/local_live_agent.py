@@ -350,7 +350,9 @@ class _LocalLiveAgent:
                 total -= self._history_entry_chars(self.history.pop(0))
 
     def resolve(self, call_id: str, output: str) -> bool:
-        waiter = self.waiters.pop(call_id, None)
+        # Keep a resolved tool pending until run_tool has returned it to
+        # the reply loop. A Canvas note must not split the call and result.
+        waiter = self.waiters.get(call_id)
         if waiter is None or waiter.done():
             return False
         waiter.set_result(output[:LOCAL_LIVE_AGENT_MAX_TOOL_OUTPUT_CHARS])
@@ -368,16 +370,14 @@ class _LocalLiveAgent:
         call_id = call_id or f"ll{next(self.numbers)}"
         waiter: "asyncio.Future[str]" = asyncio.get_running_loop().create_future()
         self.waiters[call_id] = waiter
-        sent = await call.send({"type": "conduit.tool.call", "call_id": call_id, "name": name,
-                                "arguments": arguments or "{}"})
-        if not sent:
-            self.waiters.pop(call_id, None)
-            return json.dumps({"error": "Conduit isn't connected, so the tool couldn't run."})
         try:
+            sent = await call.send({"type": "conduit.tool.call", "call_id": call_id, "name": name,
+                                    "arguments": arguments or "{}"})
+            if not sent:
+                return json.dumps({"error": "Conduit isn't connected, so the tool couldn't run."})
             return await asyncio.wait_for(asyncio.shield(waiter), timeout=LOCAL_LIVE_AGENT_TOOL_TIMEOUT_S)
         except asyncio.TimeoutError:
             # Kept waiting: a late answer still reaches the phone as an update.
-            self.waiters.pop(call_id, None)
             return json.dumps({"status": "still_running",
                                "note": "No answer yet. If it comes, it arrives later as its own message."})
         except asyncio.CancelledError:
@@ -385,8 +385,10 @@ class _LocalLiveAgent:
                 return json.dumps({"error": "The call ended."})
             # The reply was dropped (the user talked over it): a later
             # answer is the phone's to say.
-            self.waiters.pop(call_id, None)
             raise
+        finally:
+            if self.waiters.get(call_id) is waiter:
+                self.waiters.pop(call_id)
 
     def _drop_unanswered(self, user_entry: Dict[str, Any]) -> None:
         if self.history and self.history[-1] is user_entry:
@@ -461,6 +463,7 @@ class _LocalLiveAgent:
         said_anything = False
         ran_a_tool = False
         seen_calls: set = set()
+        repeat_question = False
         budget = local_live.LOCAL_LIVE_MAX_REPLY_CHARS
         try:
             for round_number in range(LOCAL_LIVE_AGENT_MAX_ROUNDS):
@@ -469,6 +472,9 @@ class _LocalLiveAgent:
                 completed = False
                 failed = False
                 try:
+                    source = _local_live_front_stream
+                    if round_number == 0 and self.history and self.history[-1] is user_entry and any(_canvas_delegates(t) for t in self.tools):
+                        source = _canvas_first_response
                     # Tool rounds and HTTP retries can both outlive the grant
                     # for a photo. Carry its original epoch through to dispatch.
                     options = {}
@@ -477,7 +483,14 @@ class _LocalLiveAgent:
                     # Other turns may still be streaming. Their model copies
                     # belong only to those turns, not this request's history.
                     messages = [_without_photo(m) if m is not user_entry else m for m in self.messages()]
-                    async with contextlib.aclosing(_local_live_front_stream(target, messages, self.tools, **options)) as stream:
+                    if repeat_question:
+                        # A read did not change the Canvas. Preserve the question for
+                        # this one answer even on servers without transcription.
+                        # Do not persist the audio, or replay a mutating tool.
+                        prompt = {"type":"text", "text":"The Canvas read is complete. Use the returned data to answer the original spoken question exactly. Do not read it again. Only edit if the user explicitly requested it."}
+                        messages = [dict(m, content=user_content + [prompt]) if m is user_entry else m for m in messages]
+                        repeat_question = False
+                    async with contextlib.aclosing(source(target, messages, self.tools, **options)) as stream:
                         async for kind, value in stream:
                             if generation != self.generation:
                                 # A reconnect took over: the new connection
@@ -541,6 +554,11 @@ class _LocalLiveAgent:
                     if generation != self.generation:
                         return
                     sig = self._tool_call_signature(slot["name"], slot["arguments"])
+                    if round_number == 0 and not text and isinstance(user_content, list) and len(calls) == 1 and slot["name"] == "conduit_canvas":
+                        try:
+                            repeat_question = json.loads(slot["arguments"]).get("action") == "read"
+                        except (ValueError, AttributeError, TypeError):
+                            pass
                     if sig in seen_calls:
                         output = json.dumps({
                             "status": "already_sent",
@@ -552,6 +570,19 @@ class _LocalLiveAgent:
                         ran_a_tool = True
                         output = await self.run_tool(call, slot["name"], slot["arguments"])
                     self._append({"role": "tool", "tool_call_id": slot["id"], "content": output})
+                    # A confirmed Canvas submission has its own visual progress and
+                    # silent revision updates. Do not hold the mic for a second
+                    # inference and a lengthy spoken summary while Hermes works.
+                    if len(calls) == 1 and slot["name"] == "conduit_canvas" and not said_anything:
+                        try:
+                            delegated = json.loads(slot["arguments"]).get("action") == "delegate"
+                            admitted = json.loads(output).get("status") == "queued for Hermes, not yet saved"
+                        except (ValueError, TypeError, AttributeError):
+                            delegated = admitted = False
+                        if delegated and admitted:
+                            self._append({"role":"assistant","content":"Queued."})
+                            yield "Queued."
+                            return
                 if all_duplicate and said_anything:
                     return
                 # Normalize raw input_audio/image_url before the tool-result round:
@@ -630,6 +661,86 @@ def _redact_error_snippet(raw: bytes, limit: int = 200) -> str:
         return ""
     text = _SENSITIVE_ERROR_RE.sub("[redacted]", text)
     return text[:limit]
+
+
+def _canvas_delegates(tool: Dict[str, Any]) -> bool:
+    fn = tool.get("function") or {}
+    if fn.get("name") != "conduit_canvas":
+        return False
+    schema = fn.get("parameters")
+    for field in ("properties", "action", "enum"):
+        schema = schema.get(field) if isinstance(schema, dict) else None
+    return isinstance(schema, list) and "delegate" in schema
+
+
+# Small audio models sometimes speak a handoff instead of producing a tool
+# call. Only check the first response, before any side effect. No tool is
+# synthesized from an assistant's words. Keep normal conversation streaming.
+_PROMISE = re.compile(
+    r"\b(?:queu(?:e|ed|ing)|queueing|delegat(?:e|ed|ing)|send(?:ing)?|sent|hand(?:ing|ed)? (?:off|over)|"
+    r"ask(?:ing|ed)? hermes|forward(?:ing|ed)?|(?:am|now|currently) (?:checking|verifying))\b", re.I)
+
+
+async def _canvas_first_response(target, messages, tools, **options):
+    pending = []
+    streaming = False
+    async with contextlib.aclosing(_local_live_front_stream(target, messages, tools, **options)) as stream:
+        async for kind, value in stream:
+            if streaming:
+                yield kind, value
+                continue
+            if kind == "tool_call":
+                # Do not speak a premature promise. The tool result round
+                # will say whether the request really went through.
+                pending.clear()
+                streaming = True
+                yield kind, value
+                continue
+            pending.append(value)
+            prefix = "".join(pending).lstrip()
+            if not re.match(r"^(?:i|we|let|sure|ok|all right|yes|sending|queu|delegat|hermes)", prefix, re.I) or (
+                    len(prefix) > 80 and not _PROMISE.search(prefix)):
+                streaming = True
+                yield "text", "".join(pending)
+                pending.clear()
+    if not pending:
+        return
+    phrase = "".join(pending)
+    if (not _PROMISE.search(phrase) or re.search(r"\b(?:a|the|message) queue (?:node|box|connects|is|between)\b", phrase, re.I) or
+            not re.search(r"\b(?:hermes|canvas|box(?:es)?|diagram|tree|badge[s]?|cards?|nodes?|labels?|titles?)\b", phrase, re.I) or
+            re.search(r"\b(?:cannot|can't|not|unable|couldn't|didn't|don't)\b", phrase, re.I)):
+        yield "text", phrase
+        return
+
+    # One transient clarification appended to the original audio/text.
+    # Never alter cached history, resend a real job, or ask the model to
+    # treat its own ungrounded promise as the user's authorization.
+    instruction = ("If the user requested a Canvas enrichment, verification or correction, call conduit_canvas now, "
+                   "action delegate, goal the user's exact request. Do not speak first. "
+                   "If no change requested, do not call a tool.")
+    if not messages or messages[-1].get("role") != "user":
+        yield "text", "I couldn't confirm a Canvas request."
+        return
+    raw = messages[-1].get("content")
+    clarified = (raw + [{"type":"text", "text":instruction}] if isinstance(raw, list)
+                 else str(raw) + "\n" + instruction)
+    retry = messages[:-1] + [{"role":"user", "content":clarified}]
+    logger.info("Canvas handoff had no tool receipt. Checking the original request once.")
+    pieces = []
+    async with contextlib.aclosing(_local_live_front_stream(target, retry, tools, **options)) as stream:
+        async for kind, value in stream:
+            if kind == "tool_call":
+                pieces.append(value)
+    try:
+        if (pieces and {p["index"] for p in pieces} == {0}
+                and {p["name"] for p in pieces if p.get("name")} == {"conduit_canvas"}
+                and json.loads("".join(p.get("arguments","") for p in pieces)).get("action") == "delegate"):
+            for piece in pieces:
+                yield "tool_call", piece
+            return
+    except (ValueError, AttributeError, TypeError, KeyError):
+        pass
+    yield "text", "I couldn't confirm a Canvas request. Nothing was sent."
 
 
 def _without_photo(message: Dict[str, Any]) -> Dict[str, Any]:

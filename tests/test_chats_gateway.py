@@ -28,6 +28,7 @@ core = api.core
 # Every route that answers from the chats themselves. One added to the plugin
 # that reads or drives a live chat belongs here, marked follows_chats.
 FOLLOWS_CHATS = {
+    ("POST", "/canvas/{canvas_id}/commit"), ("POST", "/canvas/{canvas_id}/delegate"),
     ("POST", "/sessions/takeover"), ("POST", "/turn-surface"), ("POST", "/turn-surface/discard"),
     ("POST", "/browser/closed"), ("GET", "/predict"), ("POST", "/predict"), ("POST", "/side-question"),
     ("GET", "/sessions/desktop-views"), ("POST", "/sessions/replaced"),

@@ -158,6 +158,10 @@ keywords: [websocket, profile, plugin_api, isolation, consent, refused, ticket, 
 # What each integration point feeds in Conduit, for whoever reads an alert.
 # Feature map entries are in hermes-conduit docs/FEATURE_MAP.md.
 notes:
+  Canvas editing and visual context: >-
+    dashboard/api/canvas.py serves image assets, ink recognition, viewport observations,
+    delegation and revision handoff. Canvas uses the runtime provider and image routing
+    to select vision input, and image replay when available to retain matching previews.
   Pulse's chat kept small: >-
     pulse_transcript.py archives Pulse's older turns with the store's compaction (messages.compact with
     HeldCoverage and lineage.tip, or SessionDB's archive_and_compact and get_compression_tip) and heads the note in
@@ -1269,6 +1273,10 @@ imports:
     required: ["format_process_notification"]
   agent.delegation_context:
     optional: ["is_delegated_child_context"]
+  agent.image_replay:
+    optional: ["retain_tool_image"]
+  agent.image_routing:
+    required: ["decide_image_input_mode"]
   agent.memory_manager:
     required: ["MemoryManager"]
   agent.memory_provider:
@@ -1413,6 +1421,8 @@ imports:
     optional: ["get_active_profile_name", "list_profile_names"]
   hermes_cli.providers:
     optional: ["resolve_provider_full"]
+  hermes_cli.runtime_provider:
+    required: ["resolve_runtime_provider"]
   hermes_cli.tools_config:
     required: ["_get_platform_tools"]
     optional: ["_get_plugin_toolset_keys"]
@@ -1527,6 +1537,8 @@ module_paths:
   - agent/background_review
   - agent/completion_notices/rendering
   - agent/delegation_context
+  - agent/image_replay
+  - agent/image_routing
   - agent/memory_manager
   - agent/memory_provider
   - agent/model_metadata
@@ -1595,6 +1607,7 @@ module_paths:
   - hermes_cli/process_identity
   - hermes_cli/profiles
   - hermes_cli/providers
+  - hermes_cli/runtime_provider
   - hermes_cli/tools_config
   - hermes_cli/update_cmd_drain_report
   - hermes_cli/web_routers
@@ -1682,6 +1695,26 @@ routes:
   - POST /calls/watches
   - DELETE /calls/watches/{watch_id}
   - PUT /calls/watches/{watch_id}
+  - GET /canvas
+  - POST /canvas
+  - GET /canvas/assets/image/{image_id}
+  - GET /canvas/assets/library
+  - POST /canvas/assets/library
+  - DELETE /canvas/{canvas_id}
+  - GET /canvas/{canvas_id}
+  - POST /canvas/{canvas_id}/commit
+  - POST /canvas/{canvas_id}/delegate
+  - POST /canvas/{canvas_id}/handoff
+  - POST /canvas/{canvas_id}/raster
+  - POST /canvas/{canvas_id}/recognize
+  - POST /canvas/{canvas_id}/redo
+  - POST /canvas/{canvas_id}/restore
+  - POST /canvas/{canvas_id}/snapshot
+  - GET /canvas/{canvas_id}/stream
+  - GET /canvas/{canvas_id}/svg
+  - POST /canvas/{canvas_id}/undo
+  - POST /canvas/{canvas_id}/view
+  - POST /canvas/{canvas_id}/viewport
   - GET /capabilities
   - GET /chats/done
   - POST /chats/done

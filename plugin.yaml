@@ -40,6 +40,7 @@ provides_tools:
   - conduit_page_list
   - conduit_page_read
   - conduit_page_data
+  - conduit_canvas
   - conduit_pulse_add
   - conduit_react
   - conduit_health
@@ -77,6 +78,7 @@ provides_tools:
   - conduit_guest_phone
 provides_middleware:
   - tool_execution
+  - llm_request
 config_schema:
   cleanup_disbanded_rooms:
     type: str

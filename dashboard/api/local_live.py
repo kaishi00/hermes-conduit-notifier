@@ -498,6 +498,7 @@ class _LocalLiveCall:
         # server answers agent calls with its own model: it is told of the
         # agent's setup and notes.
         self.own_model: Any = None
+        self._canvas_task: Optional[asyncio.Task] = None
         self.video = local_live_omni.LocalLiveVideoState()
         self.video_epoch = 0
         self.video_lock = asyncio.Lock()
@@ -631,6 +632,9 @@ class _LocalLiveCall:
         kind = frame.get("type") if isinstance(frame, dict) else None
         if not isinstance(kind, str) or not kind.startswith("conduit."):
             return False
+        if kind == "conduit.canvas.bind":
+            self._bind_canvas(frame.get("session_id"))
+            return True
         if kind == "conduit.video.state":
             if frame.get("active") is True and not await self.video_permitted():
                 return True
@@ -681,6 +685,62 @@ class _LocalLiveCall:
             self.turns.pop(turn.turn_id, None)
             turn.frames.put_nowait(("done", ""))
         return True
+
+    def _bind_canvas(self, sid: Any) -> None:
+        """Opt in once per agent socket, including when a new chat gets its
+        ID mid-call. The call stays in that chat as the user browses others.
+        Clients sending their own revision notes never bind."""
+        if (self.closed or self.speaks or self.agent is None or self._canvas_task is not None
+                or not isinstance(sid, str) or not sid.strip() or len(sid) > 512):
+            return
+        try:
+            with core._profile_scope(self.profile or None):
+                home = core._calls_home()
+            cs = core._plugin_package_module("canvas_store")
+            # Capture the end before yielding, not when the task first runs.
+            offset = cs.events_offset(home)
+        except Exception:
+            logger.warning("Local Live: cannot subscribe to Canvas updates", exc_info=True)
+            return
+        self._canvas_task = asyncio.create_task(self._tail_canvas_events(cs, home, sid, offset))
+        self._canvas_task.add_done_callback(_local_live_task_done)
+
+    async def _tail_canvas_events(self, cs: Any, home: Path, sid: str, offset: int) -> None:
+        # One stream for both in-process edits and separate gateway writers.
+        seen = set()
+        while not self.closed:
+            await asyncio.sleep(0.25)
+            model = self.own_model
+            if isinstance(model, local_live_own_model._LocalLiveOwnModel) and not model.mine:
+                continue
+            if isinstance(model, local_live_minicpm.LocalLiveMiniCPM) and not model.created:
+                continue
+            events, offset = await asyncio.to_thread(cs.read_events_since, home, offset)
+            for event in events:
+                if self.closed:
+                    return
+                if event.get("actor") != "hermes" or event.get("session_id") != sid:
+                    continue
+                cid, rev, digest = event.get("canvas_id"), event.get("rev"), event.get("digest")
+                if (not isinstance(cid, str) or not isinstance(rev, int) or (cid, rev) in seen
+                        or not isinstance(digest, str) or not digest):
+                    continue
+                seen.add((cid, rev))
+                note = f"{digest} canvas_id={cid}"
+                if isinstance(model, local_live_own_model._LocalLiveOwnModel):
+                    model.queue_steer(note)
+                elif model is not None:
+                    await model.note(note)
+                elif self.agent is not None:
+                    await self._canvas_agent_note(note)
+
+    async def _canvas_agent_note(self, digest: str) -> None:
+        # A user item between an assistant tool call and its result makes
+        # the front model treat the tool as interrupted (including omni).
+        while not self.closed and self.agent is not None and self.agent.waiters:
+            await asyncio.sleep(0.05)
+        if not self.closed and self.agent is not None:
+            self.agent.note(digest)
 
     def _note_words(self, text: str) -> None:
         try:
@@ -734,6 +794,8 @@ class _LocalLiveCall:
 
     def close(self) -> None:
         self.closed = True
+        if self._canvas_task is not None:
+            self._canvas_task.cancel()
         for turn in list(self.turns.values()):
             turn.frames.put_nowait(("done", ""))
         self.turns.clear()
