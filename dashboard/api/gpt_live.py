@@ -99,6 +99,12 @@ GPT_LIVE_MAX_ANSWER_BYTES = 64 * 1024
 # blocks the readiness check.
 GPT_LIVE_REQUEST_TIMEOUT_S = GPT_LIVE_TIMEOUT_S + 2
 GPT_LIVE_NO_FALLBACK = "No API fallback was used."
+# The host switch: CONDUIT_GPT_LIVE=0 (or false/no/off) turns off every GPT-Live path. A GPT-Live
+# call connects the phone directly to OpenAI (WebRTC media; this host only exchanges the SDP), and
+# only lanes relayed through the host are offered.
+GPT_LIVE_ENV_VAR = "CONDUIT_GPT_LIVE"
+GPT_LIVE_OFF = ("GPT-Live is off on this host: a live call would connect the phone straight to "
+                "OpenAI, and only host-relayed lanes are offered (CONDUIT_GPT_LIVE=0).")
 # Both of Codex's endpoints turned the account away, the old one with a bare 404
 # (notifier issue 1426). Nothing says why, so this names the likeliest reason
 # without claiming it.
@@ -645,6 +651,17 @@ def gpt_live_nous_status(live: Dict[str, Any]) -> Dict[str, Any]:
     return {**status, "available": True, "reason": None}
 
 
+def gpt_live_off() -> bool:
+    """The host's switch: CONDUIT_GPT_LIVE=0 (or false/no/off) turns off every GPT-Live path —
+    the ChatGPT subscription, the API key and Nous — because a GPT-Live call connects the phone
+    directly to OpenAI and only host-relayed lanes are offered."""
+    try:
+        value = str(gemini_qwen_live._env_value(GPT_LIVE_ENV_VAR) or "").strip().lower()
+    except Exception:
+        return False  # an unreadable env is not the switch; the paths' own checks answer
+    return value in ("0", "false", "no", "off")
+
+
 def gpt_live_status() -> Dict[str, Any]:
     """Credential readiness only; the voice entitlement is checked when a call starts."""
     live = _gpt_live_settings()
@@ -655,6 +672,10 @@ def gpt_live_status() -> Dict[str, Any]:
     # fields stay the subscription's, which is all an older Conduit reads.
     status["api"] = gpt_live_api_status(live)
     status["nous"] = gpt_live_nous_status(live)
+    if gpt_live_off():
+        return {**status, "available": False, "reason": GPT_LIVE_OFF,
+                "api": {**status["api"], "available": False, "reason": GPT_LIVE_OFF},
+                "nous": {**status["nous"], "available": False, "reason": GPT_LIVE_OFF}}
     try:
         _codex_credentials(refresh_if_expiring=False, read_only=True)
     except core.TokenError as exc:
@@ -1560,6 +1581,8 @@ def create_gpt_live_session(
     billing: Any = None,
     start_id: Any = None,
 ) -> Dict[str, Any]:
+    if gpt_live_off():
+        raise core.TokenError(403, GPT_LIVE_OFF)
     if not isinstance(sdp, str) or not sdp.startswith("v=0"):
         raise core.TokenError(400, "sdp must be a WebRTC SDP offer")
     billing = _clean_billing(billing)

@@ -17,6 +17,7 @@ from typing import Dict
 MODULES = (
     "core",
     "gemini_qwen_live",
+    "gemini_live_relay",
     "memory",
     "gpt_live",
     "grok_live",

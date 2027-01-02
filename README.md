@@ -860,6 +860,37 @@ profile. The API key itself is never returned or logged. `?profile=<name>` resol
 default profile if it can't. Restart the dashboard (`hermes gateway restart`)
 after updating the plugin so the routes mount.
 
+## Gemini Live relayed through this host (opt-in)
+
+With `CONDUIT_GEMINI_LIVE_RELAY=1` in the gateway's environment, the token route still
+mints Google's single-use ephemeral token with the host key, but answers with a
+single-use relay ticket (valid 75 s) as `token` and this host's own socket as
+`websocket_url`: `wss://<this host>/api/plugins/conduit_push/gemini-live/relay`. Conduit
+adds the ticket as `access_token` and connects here; the plugin opens Google with the
+token it minted — the same `…BidiGenerateContentConstrained?access_token=` URL the phone
+would use — and forwards frames both ways without reading them. Google's token, like the
+API key, never leaves the host, and the phone needs no route to Google.
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/api/plugins/conduit_push/gemini-live/status` | adds `transport`: `relay` or `direct` |
+| POST | `/api/plugins/conduit_push/gemini-live/token` | with the relay on: `websocket_url` is this host's socket |
+| WebSocket | `/api/plugins/conduit_push/gemini-live/relay?access_token=<relay ticket>` | Google's Live socket, relayed |
+
+Caps: client frames 1 MiB (closes 1009), Google frames 16 MiB; 60 s with nothing from
+either side closes 1000 "Idle for too long"; 3 open relays per profile, 8 per host.
+Close codes follow the Grok Live table above (4401 unknown, expired or used ticket).
+`CONDUIT_GEMINI_LIVE_PUBLIC_ORIGIN=https://hermes.example` sets the origin the relay URL
+carries when the request's Host and `X-Forwarded-Proto` are not enough. Unset or `0`
+restores the phone-direct behaviour with a restart and no re-pin.
+
+On a gated gateway (the dashboard's sign-in gate engaged), Hermes' `PluginApiWebSocketGate`
+admits a plugin socket only with a one-use dashboard ticket: with
+`CONDUIT_GEMINI_LIVE_RELAY_DASHBOARD_TICKET=1` the token route also mints one
+(`hermes_cli.dashboard_auth.ws_tickets.mint_ticket`, scoped to `conduit_push`) and appends
+`?ticket=<it>` to `websocket_url`; Conduit keeps the query items the URL already carries.
+The ticket lives 30 s and is single use.
+
 ## Web search for voice lookups
 
 Gemini Live can answer quick questions (weather, news, facts) with a web
@@ -1112,6 +1143,13 @@ GPT-Live to the account and names both statuses. Status only checks that a
 sign-in exists; the account's voice entitlement is checked when a call starts.
 A sign-in, quota or connection failure is an error: **it never falls back to
 API billing**. Sessions are capped at 10 per minute per profile.
+
+`CONDUIT_GPT_LIVE=0` (or `false`, `no`, `off`) in the gateway's environment turns
+every GPT-Live path off on this host: the status route answers `available: false`
+with a reason (on the top level, `api` and `nous` alike) and the session route
+refuses with 403, before any credential is read. A GPT-Live call connects the
+phone directly to OpenAI (WebRTC media, end to end; this host only exchanges the
+SDP offer and answer), so a host that offers only relayed lanes sets it.
 
 Optional settings in the profile's `config.yaml`, the same keys upstream uses:
 
